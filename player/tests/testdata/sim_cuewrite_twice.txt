@@ -1,0 +1,17 @@
+# ms  event  args — two cue edits on one track, 3 s apart, with cue write-back off by choice (an MDJ_READONLY in the stick root, or
+#                  cue_write=0): each is logged, and the toast that says why shows once for the load, not at every edit (Addendum 58
+#                  second review S27: BRINGUP §6a's calibration presses pads with MDJ_READONLY on). The TRACEs are the ticks after
+#                  each edit's 1.5 s debounce, at which the sim tries the write-back; MEMORY stores the cue point, so each one is
+#                  set first (CUE down and up at the playhead), as on a CDJ.
+0     LOAD      134
+500   SEEK      30000
+600   CUE_DOWN
+700   CUE_UP
+800   MEM
+2500  TRACE
+3500  SEEK      60000
+3600  CUE_DOWN
+3700  CUE_UP
+3800  MEM
+5500  TRACE
+6000  END

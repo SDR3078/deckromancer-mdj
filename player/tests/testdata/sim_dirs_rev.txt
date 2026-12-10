@@ -1,0 +1,9 @@
+# tests/testdata/sim_dirs.txt with every turn the other way (verify.sh: without MDJ_KEYMAP.txt this must sound and look as
+# sim_dirs.txt does with BROWSE_DIR=1 and JOG_DIR=-1, BROWSE being reversed by default on the MDJ-900 since test player C)
+0     LOAD    134
+500   PLAY
+1000  PUSH    -180 300
+2000  DELTAS  -30 0
+2100  DELTAS  12 0
+2200  SHOT    dirs.ppm
+2500  END

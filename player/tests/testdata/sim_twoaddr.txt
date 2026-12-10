@@ -1,0 +1,7 @@
+# ms  event  args — the player on a network where its interface gets a second address, then a third (sim --net, paced to the wall clock:
+#                  tests/prolink_twoaddr.py runs it in a network namespace whose eth0 has a DHCP-style address, adds zcip's link-local one
+#                  and one more at 6 s, and at 9, 10 and 11 s plays the player's own keep-alive back from that last one;
+#                  tools/mdj_prolink_peer.py listens as player 4 on the DHCP subnet; FINDINGS Addendum 60). Track A (row 134) plays from 0.5 s.
+0     LOAD  134
+500   PLAY
+22000 END

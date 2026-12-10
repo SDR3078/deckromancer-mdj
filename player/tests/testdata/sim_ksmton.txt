@@ -1,0 +1,102 @@
+# ms  event  args — master tempo on and the key shifted every 300 ms (0, +1, -1, +2 ...) while track A plays: Addendum 58 second review
+#                  S2's session (the reviewer's), tests/testdata/sim_kssteps.txt until test player 5, whose Build A2 gave that name to the
+#                  scenarios aimed at the S2 and rest-2 rules (DECISIONS Q133, FINDINGS Addendum 76 §11); kept here, its events unchanged
+#                  (Addendum 76 §19), for what it still reaches: each step leaves up to ~95 ms of the stretcher's look-ahead rendered at
+#                  the pitch before it, which the deck takes at that pitch (mdj_kl_src_q16's runs, Addendum 76 §1); taken at the new
+#                  pitch, the heard position jumped by the look-ahead times the step and beat 47 went out 4.56 ms late. Run with
+#                  sync_trim_us=3000 and 20000 at the device's pass rate (MDJ_SIM_PERIOD=96) and at 20000 at the gate's (verify.sh):
+#                  tests/stall_check.py --trim --seams 0 requires every beat at its trimmed heard time, none superseded, none lost.
+0 LOAD 134
+300 PLAY
+500 MT 1
+1000 KEYSHIFT 0
+1300 KEYSHIFT 1
+1600 KEYSHIFT -1
+1900 KEYSHIFT 2
+2200 KEYSHIFT 0
+2500 KEYSHIFT 1
+2800 KEYSHIFT -1
+3100 KEYSHIFT 2
+3400 KEYSHIFT 0
+3700 KEYSHIFT 1
+4000 KEYSHIFT -1
+4300 KEYSHIFT 2
+4600 KEYSHIFT 0
+4900 KEYSHIFT 1
+5200 KEYSHIFT -1
+5500 KEYSHIFT 2
+5800 KEYSHIFT 0
+6100 KEYSHIFT 1
+6400 KEYSHIFT -1
+6700 KEYSHIFT 2
+7000 KEYSHIFT 0
+7300 KEYSHIFT 1
+7600 KEYSHIFT -1
+7900 KEYSHIFT 2
+8200 KEYSHIFT 0
+8500 KEYSHIFT 1
+8800 KEYSHIFT -1
+9100 KEYSHIFT 2
+9400 KEYSHIFT 0
+9700 KEYSHIFT 1
+10000 KEYSHIFT -1
+10300 KEYSHIFT 2
+10600 KEYSHIFT 0
+10900 KEYSHIFT 1
+11200 KEYSHIFT -1
+11500 KEYSHIFT 2
+11800 KEYSHIFT 0
+12100 KEYSHIFT 1
+12400 KEYSHIFT -1
+12700 KEYSHIFT 2
+13000 KEYSHIFT 0
+13300 KEYSHIFT 1
+13600 KEYSHIFT -1
+13900 KEYSHIFT 2
+14200 KEYSHIFT 0
+14500 KEYSHIFT 1
+14800 KEYSHIFT -1
+15100 KEYSHIFT 2
+15400 KEYSHIFT 0
+15700 KEYSHIFT 1
+16000 KEYSHIFT -1
+16300 KEYSHIFT 2
+16600 KEYSHIFT 0
+16900 KEYSHIFT 1
+17200 KEYSHIFT -1
+17500 KEYSHIFT 2
+17800 KEYSHIFT 0
+18100 KEYSHIFT 1
+18400 KEYSHIFT -1
+18700 KEYSHIFT 2
+19000 KEYSHIFT 0
+19300 KEYSHIFT 1
+19600 KEYSHIFT -1
+19900 KEYSHIFT 2
+20200 KEYSHIFT 0
+20500 KEYSHIFT 1
+20800 KEYSHIFT -1
+21100 KEYSHIFT 2
+21400 KEYSHIFT 0
+21700 KEYSHIFT 1
+22000 KEYSHIFT -1
+22300 KEYSHIFT 2
+22600 KEYSHIFT 0
+22900 KEYSHIFT 1
+23200 KEYSHIFT -1
+23500 KEYSHIFT 2
+23800 KEYSHIFT 0
+24100 KEYSHIFT 1
+24400 KEYSHIFT -1
+24700 KEYSHIFT 2
+25000 KEYSHIFT 0
+25300 KEYSHIFT 1
+25600 KEYSHIFT -1
+25900 KEYSHIFT 2
+26200 KEYSHIFT 0
+26500 KEYSHIFT 1
+26800 KEYSHIFT -1
+27100 KEYSHIFT 2
+27400 KEYSHIFT 0
+27700 KEYSHIFT 1
+29000 END

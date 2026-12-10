@@ -1,0 +1,3 @@
+#ifndef _KSHIM_COMPILER_GCC_H
+#define _KSHIM_COMPILER_GCC_H
+#endif

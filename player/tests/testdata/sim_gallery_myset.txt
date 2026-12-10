@@ -1,0 +1,7 @@
+# screen gallery with rekordbox's reference My Settings on the stick: blue waveform, HALF overview, REMAIN, VINYL, +-10 %
+0     LOAD  522
+100   PLAY
+2000  SHOT  g20_myset_blue_half_remain.ppm
+2100  MYSETTINGS
+2200  SHOT  g21_myset_toast.ppm
+2300  END

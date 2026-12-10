@@ -1,0 +1,55 @@
+# What this repository must never take in (docs/DEVELOPING.md §5): Gemini's firmware in any form, anyone's music or
+# rekordbox data, Deep Symmetry's captures, a unit's reports and diag folders, build and sim output.
+
+# Python caches and crash dumps
+__pycache__/
+*.pyc
+core
+core.[0-9]*
+
+# Gemini's firmware: update files and images, and the firmware copies and boot-area dumps a v2 report carries
+*.gci
+*.sb
+mtd*.bin
+*.img
+*.ubi
+*.ubifs
+*.cpio
+*.cpio.gz
+
+# a unit's reports and the stick's own folders (diag dumps, settings)
+MDJ_DEBUG/
+MDJ/
+
+# Pro DJ Link captures (Deep Symmetry's are EPL-1.0 and fetched for the gate, never committed)
+*.pcap
+*.pcapng
+
+# sim output (raw PCM and screenshots, which can come from real tracks)
+*.raw
+*.ppm
+
+# music, rekordbox exports and artwork: only the synthetic test fixtures belong here
+*.mp3
+*.flac
+*.wav
+*.aif
+*.aiff
+*.m4a
+*.aac
+*.ogg
+*.jpg
+*.jpeg
+*.pdb
+*.DAT
+*.EXT
+*.2EX
+!player/tests/testdata/synth_*
+!player/tests/testdata/mysetting/PIONEER/*.DAT
+
+# archives (the delivery zip, the inputs' archives)
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z

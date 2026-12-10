@@ -1,0 +1,7 @@
+# boot_soak.py --boots 480 --seed 2026 --jobs 4, CK_BUSYBOX_ROOT = the stock rootfs (2026-10-11, Addendum 47).
+# The first attempt stopped at boot 138 with a harness error, not a checker failure: the world drew the hatch both as
+# a file and as a folder named MDJ_STOCK, which no volume can hold, and the builder tried to make the folder over the
+# file. boot_soak.py now keeps the file (both mean "hatched" to the checker and to the model); this is the rerun.
+== boot soak: 480 randomised boots, seed 2026, real BusyBox 1.15 ash (qemu-arm), 4 at a time, each in its own PID namespace
+   outcomes: running:override 15, running:player 160, stock 305
+BOOT SOAK PASSED: 480/480 boots matched the model in 1317 s, 0 failure(s)

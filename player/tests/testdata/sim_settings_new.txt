@@ -1,0 +1,6 @@
+# a settings save on a stick without MDJ/ (Addendum 58 third review): a setting changed, no cue edited. The sim writes the settings
+# at its end, and that save makes MDJ/ (app_settings_flush, app_mdj_dir): the mkdir, then PIONEER/ and the stick root fsync'd
+# before anything is opened in MDJ/ (tests/replace_order.py --mdj-new reads the ARM player's qemu-arm -strace)
+0     LOAD      134
+500   ZOOM
+2000  END

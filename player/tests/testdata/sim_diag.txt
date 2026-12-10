@@ -1,0 +1,4 @@
+# first-boot diagnostics (MDJ_DIAG on the stick): no --track, so app_diag runs and writes MDJ/diag/<n>/ (Addendum 58 sixth review
+# stick-1: each new folder level made durable before anything is written in it). The sim just ends.
+0     TRACE
+500   END

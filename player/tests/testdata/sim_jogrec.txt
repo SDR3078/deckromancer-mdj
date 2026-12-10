@@ -1,0 +1,17 @@
+# the jog recorder through the player (test player 6a, FINDINGS Addendum 78 §2; verify.sh runs it on the synthetic track with --unit
+# 0x0d, tests/jogrec_check.py reads the file): JOGREC 1 stands in for the flag file /tmp/mdj_jogrec appearing, JOGREC 0 for its
+# removal; every raw record (DELTAS rotary jog [touched], LADDER) is a read of the 1 ms reader and is recorded, with the deck's
+# state when it changes (playing, VINYL, the tempo). The records after JOGREC 0 are not.
+0     PLAY
+50    DELTAS  0 4
+100   JOGREC  1
+110   DELTAS  0 5
+120   DELTAS  0 -3 1
+130   DELTAS  0 0 1
+140   DELTAS  0 0
+150   LADDER  0 2095 4
+200   PITCH   3
+210   DELTAS  0 7
+300   JOGREC  0
+400   DELTAS  0 9
+500   END

@@ -1,0 +1,11 @@
+# the browser on an export with tracks and no playlists (Addendum 55 review finding 1; verify.sh writes the stick's export with its
+# playlist tables hidden through lib_test --no-playlists): MENU's playlist view is empty, BROWSE there (OPEN) opens nothing — it read
+# the freed playlist table through NULL — at the first row and after a turn of the encoder; then track A (row 134) loads and plays.
+0     SCREEN browse
+50    PLAYLISTS
+100   OPEN
+150   ROTARY 1
+200   OPEN
+250   LOAD  134
+300   PLAY
+1500  END

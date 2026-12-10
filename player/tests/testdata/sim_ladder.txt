@@ -1,0 +1,13 @@
+# the buttons as resistor ladders (Addendum 58; verify.sh, run with --unit 0x05 --save-cues on the stick layout): track A (row 134) plays and the
+# control surface reports 3 s of idle records (every ladder 0xFFFFFFFF): no key may go down — the word:bit decode before took every
+# mapped key for held, and a press released and pressed others, the cue write-back following (FINDINGS Addendum 57). Then HOT1, bank 0
+# at 1835 (the stock app's position for hot cue 1): track A's hot cue A is set, so it is called; HOT4, bank 0 at 1065, an empty pad:
+# hot cue D is stored, one cue write; then a button the defaults do not name (bank 1 at 1832, SOURCE SELECT USB, which has no
+# function yet; this was bank 1 at 540 until the MDJ-900's panel became the defaults of 0x05/0x0d: BROWSE's push now): nothing.
+0     LOAD    134
+500   PLAY
+1000  LADDER  -1 0 3000
+5000  LADDER  0 1835 200
+5500  LADDER  0 1065 200
+6000  LADDER  1 1832 200
+9000  END

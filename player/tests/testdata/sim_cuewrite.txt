@@ -1,0 +1,9 @@
+# cue write-back on a stick (Addendum 58), run with --save-cues on a copy of the stick whose MDJ/mdj_settings.txt says
+# cue_write=0: a memory cue stored on the first mount, and nothing may be written (the setting was read after the flag was set,
+# so at power-on write-back was on)
+0     LOAD      134
+500   SEEK      30000
+600   CUE_DOWN
+700   CUE_UP
+800   MEM
+3000  END

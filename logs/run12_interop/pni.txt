@@ -1,0 +1,3 @@
+up: mdjA eth0 169.254.10.1 <-> mdjB eth0 169.254.10.2
+PRO DJ LINK INTEROP FAILED:
+  not locked to player 2 from 10 s: [(12000, 1, 1, 0.015)]

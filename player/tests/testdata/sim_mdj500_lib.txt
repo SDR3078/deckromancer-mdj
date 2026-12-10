@@ -1,0 +1,7 @@
+# MDJ-500 (--unit 0x15) on the stick layout: 4 wide pads, an 8-beat loop, a press on a pad the unit does not have
+0     LOAD  522
+100   PLAY
+2000  LOOP  8
+3000  HOT   5 0
+3100  SHOT  mdj500_deck.ppm
+3200  END

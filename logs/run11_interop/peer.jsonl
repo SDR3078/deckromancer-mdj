@@ -1,0 +1,102 @@
+{"t": 0.0, "ev": "start", "number": 2, "ip": "169.254.10.2", "bcast": "169.254.255.255", "bpm": 128.0, "master": 1}
+{"t": 3.605, "ev": "claimed", "number": 2, "ip": "169.254.10.2"}
+{"t": 3.744, "ev": "rx_beat", "frm": 1, "at": 3.7437, "next_ms": 492, "bb": 3}
+{"t": 3.798, "ev": "status", "number": 1, "name": "MDJ", "master": 0, "sync": 0, "playing": 1, "mh": 255, "sync_n": 0, "bpm": 122.0, "pitch": 0.0, "p1": 3, "beat": 7, "length": 284}
+{"t": 3.891, "ev": "device", "number": 1, "name": "MDJ", "ip": "169.254.10.1", "devtype": 1}
+{"t": 4.236, "ev": "rx_beat", "frm": 1, "at": 4.2357, "next_ms": 492, "bb": 4}
+{"t": 4.608, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 0, "playing": 1, "eff_bpm": 122.0, "mh": 255, "offsets_ms": [-37.44, -14.26], "beat_iv_ms": [491.93]}}}
+{"t": 4.728, "ev": "rx_beat", "frm": 1, "at": 4.7277, "next_ms": 491, "bb": 1}
+{"t": 5.219, "ev": "rx_beat", "frm": 1, "at": 5.2187, "next_ms": 492, "bb": 2}
+{"t": 5.272, "ev": "status", "number": 1, "name": "MDJ", "master": 0, "sync": 1, "playing": 1, "mh": 255, "sync_n": 0, "bpm": 122.0, "pitch": 9.999, "p1": 3, "beat": 10, "length": 284}
+{"t": 5.608, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 134.199, "mh": 255, "offsets_ms": [8.96, 31.27], "beat_iv_ms": [491.93, 491.97, 491.06]}}}
+{"t": 5.673, "ev": "rx_beat", "frm": 1, "at": 5.673, "next_ms": 492, "bb": 3}
+{"t": 6.13, "ev": "rx_beat", "frm": 1, "at": 6.1294, "next_ms": 492, "bb": 4}
+{"t": 6.597, "ev": "rx_beat", "frm": 1, "at": 6.5972, "next_ms": 492, "bb": 1}
+{"t": 6.608, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.279, "mh": 255, "offsets_ms": [16.76, 4.42, 3.49], "beat_iv_ms": [491.06, 454.24, 456.41, 467.83]}}}
+{"t": 7.065, "ev": "rx_beat", "frm": 1, "at": 7.0652, "next_ms": 491, "bb": 2}
+{"t": 7.533, "ev": "rx_beat", "frm": 1, "at": 7.5325, "next_ms": 492, "bb": 3}
+{"t": 7.61, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.152, "mh": 255, "offsets_ms": [2.81, 1.33], "beat_iv_ms": [456.41, 467.83, 468.06, 467.27]}}}
+{"t": 8.002, "ev": "rx_beat", "frm": 1, "at": 8.0014, "next_ms": 492, "bb": 4}
+{"t": 8.47, "ev": "rx_beat", "frm": 1, "at": 8.47, "next_ms": 492, "bb": 1}
+{"t": 8.611, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.085, "mh": 255, "offsets_ms": [1.5, 1.31], "beat_iv_ms": [468.06, 467.27, 468.92, 468.56]}}}
+{"t": 8.939, "ev": "rx_beat", "frm": 1, "at": 8.9388, "next_ms": 492, "bb": 2}
+{"t": 9.408, "ev": "rx_beat", "frm": 1, "at": 9.4076, "next_ms": 491, "bb": 3}
+{"t": 9.611, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.087, "mh": 255, "offsets_ms": [1.31, 1.4], "beat_iv_ms": [468.92, 468.56, 468.75, 468.84]}}}
+{"t": 9.875, "ev": "rx_beat", "frm": 1, "at": 9.8753, "next_ms": 492, "bb": 4}
+{"t": 10.344, "ev": "rx_beat", "frm": 1, "at": 10.3442, "next_ms": 492, "bb": 1}
+{"t": 10.609, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.39, 0.48], "beat_iv_ms": [468.75, 468.84, 467.73, 468.84]}}}
+{"t": 10.813, "ev": "rx_beat", "frm": 1, "at": 10.8131, "next_ms": 492, "bb": 2}
+{"t": 11.282, "ev": "rx_beat", "frm": 1, "at": 11.282, "next_ms": 492, "bb": 3}
+{"t": 11.61, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.66, 0.77], "beat_iv_ms": [467.73, 468.84, 468.93, 468.86]}}}
+{"t": 11.751, "ev": "rx_beat", "frm": 1, "at": 11.7509, "next_ms": 491, "bb": 4}
+{"t": 12.219, "ev": "rx_beat", "frm": 1, "at": 12.2191, "next_ms": 492, "bb": 1}
+{"t": 12.61, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [1.01, 0.43], "beat_iv_ms": [468.93, 468.86, 468.99, 468.17]}}}
+{"t": 12.688, "ev": "rx_beat", "frm": 1, "at": 12.6876, "next_ms": 492, "bb": 2}
+{"t": 13.157, "ev": "rx_beat", "frm": 1, "at": 13.1567, "next_ms": 492, "bb": 3}
+{"t": 13.61, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.19, 0.55], "beat_iv_ms": [468.99, 468.17, 468.52, 469.11]}}}
+{"t": 13.626, "ev": "rx_beat", "frm": 1, "at": 13.6256, "next_ms": 492, "bb": 4}
+{"t": 14.095, "ev": "rx_beat", "frm": 1, "at": 14.0945, "next_ms": 491, "bb": 1}
+{"t": 14.563, "ev": "rx_beat", "frm": 1, "at": 14.5625, "next_ms": 492, "bb": 2}
+{"t": 14.607, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 0}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.69, 0.85, 0.09], "beat_iv_ms": [469.11, 468.89, 468.91, 467.98]}}}
+{"t": 15.031, "ev": "rx_beat", "frm": 1, "at": 15.0314, "next_ms": 492, "bb": 3}
+{"t": 15.269, "ev": "rx_request", "frm": 1}
+{"t": 15.269, "ev": "tx_yield", "to": 1}
+{"t": 15.28, "ev": "status", "number": 1, "name": "MDJ", "master": 1, "sync": 1, "playing": 1, "mh": 255, "sync_n": 0, "bpm": 122.0, "pitch": 4.918, "p1": 3, "beat": 31, "length": 284}
+{"t": 15.28, "ev": "master_dropped", "to": 1}
+{"t": 15.5, "ev": "rx_beat", "frm": 1, "at": 15.5003, "next_ms": 492, "bb": 4}
+{"t": 15.607, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.17, 0.38], "beat_iv_ms": [468.91, 467.98, 468.83, 468.96]}}}
+{"t": 15.97, "ev": "rx_beat", "frm": 1, "at": 15.9695, "next_ms": 492, "bb": 1}
+{"t": 16.438, "ev": "rx_beat", "frm": 1, "at": 16.4382, "next_ms": 491, "bb": 2}
+{"t": 16.61, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.76, 0.81], "beat_iv_ms": [468.83, 468.96, 469.13, 468.8]}}}
+{"t": 16.906, "ev": "rx_beat", "frm": 1, "at": 16.9062, "next_ms": 492, "bb": 3}
+{"t": 17.375, "ev": "rx_beat", "frm": 1, "at": 17.3751, "next_ms": 492, "bb": 4}
+{"t": 17.625, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.02, 0.14], "beat_iv_ms": [469.13, 468.8, 467.96, 468.87]}}}
+{"t": 17.844, "ev": "rx_beat", "frm": 1, "at": 17.8441, "next_ms": 492, "bb": 1}
+{"t": 18.316, "ev": "rx_beat", "frm": 1, "at": 18.3135, "next_ms": 492, "bb": 2}
+{"t": 18.611, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.42, 1.05], "beat_iv_ms": [467.96, 468.87, 469.02, 469.38]}}}
+{"t": 18.782, "ev": "rx_beat", "frm": 1, "at": 18.7819, "next_ms": 491, "bb": 3}
+{"t": 19.251, "ev": "rx_beat", "frm": 1, "at": 19.251, "next_ms": 492, "bb": 4}
+{"t": 19.607, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.73, 1.05], "beat_iv_ms": [469.02, 469.38, 468.43, 469.07]}}}
+{"t": 19.72, "ev": "rx_beat", "frm": 1, "at": 19.7196, "next_ms": 492, "bb": 1}
+{"t": 20.607, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.86], "beat_iv_ms": [469.38, 468.43, 469.07, 468.56]}}}
+{"t": 20.657, "ev": "rx_beat", "frm": 1, "at": 20.6567, "next_ms": 492, "bb": 3}
+{"t": 21.126, "ev": "rx_beat", "frm": 1, "at": 21.126, "next_ms": 491, "bb": 4}
+{"t": 21.594, "ev": "rx_beat", "frm": 1, "at": 21.5937, "next_ms": 492, "bb": 1}
+{"t": 21.609, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.52, 1.1, 0.04], "beat_iv_ms": [468.56, 937.16, 469.32, 467.7]}}}
+{"t": 22.063, "ev": "rx_beat", "frm": 1, "at": 22.0627, "next_ms": 492, "bb": 2}
+{"t": 22.532, "ev": "rx_beat", "frm": 1, "at": 22.5317, "next_ms": 492, "bb": 3}
+{"t": 22.61, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.25, 0.48], "beat_iv_ms": [469.32, 467.7, 468.95, 468.98]}}}
+{"t": 23.001, "ev": "rx_beat", "frm": 1, "at": 23.0005, "next_ms": 492, "bb": 4}
+{"t": 23.47, "ev": "rx_beat", "frm": 1, "at": 23.4694, "next_ms": 491, "bb": 1}
+{"t": 23.609, "ev": "report", "me": {"master": 0, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 1, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.58, 0.68], "beat_iv_ms": [468.95, 468.98, 468.85, 468.85]}}}
+{"t": 23.938, "ev": "rx_beat", "frm": 1, "at": 23.9374, "next_ms": 492, "bb": 2}
+{"t": 24.006, "ev": "tx_request", "to": 1}
+{"t": 24.011, "ev": "rx_response", "frm": 1, "yield_": 1}
+{"t": 24.011, "ev": "status", "number": 1, "name": "MDJ", "master": 1, "sync": 1, "playing": 1, "mh": 2, "sync_n": 0, "bpm": 122.0, "pitch": 4.918, "p1": 3, "beat": 50, "length": 284}
+{"t": 24.011, "ev": "master_taken", "named_by": 1}
+{"t": 24.023, "ev": "status", "number": 1, "name": "MDJ", "master": 0, "sync": 1, "playing": 1, "mh": 255, "sync_n": 2, "bpm": 122.0, "pitch": 4.62, "p1": 3, "beat": 50, "length": 284}
+{"t": 24.407, "ev": "rx_beat", "frm": 1, "at": 24.4073, "next_ms": 492, "bb": 3}
+{"t": 24.611, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [-0.03, 1.06], "beat_iv_ms": [468.85, 468.85, 468.04, 469.84]}}}
+{"t": 24.876, "ev": "rx_beat", "frm": 1, "at": 24.8763, "next_ms": 492, "bb": 4}
+{"t": 25.345, "ev": "rx_beat", "frm": 1, "at": 25.345, "next_ms": 492, "bb": 1}
+{"t": 25.606, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.093, "mh": 255, "offsets_ms": [1.31, 1.3], "beat_iv_ms": [468.04, 469.84, 469.0, 468.73]}}}
+{"t": 25.814, "ev": "rx_beat", "frm": 1, "at": 25.8138, "next_ms": 491, "bb": 2}
+{"t": 26.282, "ev": "rx_beat", "frm": 1, "at": 26.2815, "next_ms": 492, "bb": 3}
+{"t": 26.609, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [1.32, 0.33], "beat_iv_ms": [469.0, 468.73, 468.78, 467.75]}}}
+{"t": 26.751, "ev": "rx_beat", "frm": 1, "at": 26.7504, "next_ms": 492, "bb": 4}
+{"t": 27.22, "ev": "rx_beat", "frm": 1, "at": 27.2194, "next_ms": 492, "bb": 1}
+{"t": 27.61, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.49, 0.71], "beat_iv_ms": [468.78, 467.75, 468.91, 468.97]}}}
+{"t": 27.688, "ev": "rx_beat", "frm": 1, "at": 27.6883, "next_ms": 492, "bb": 2}
+{"t": 28.157, "ev": "rx_beat", "frm": 1, "at": 28.1573, "next_ms": 491, "bb": 3}
+{"t": 28.606, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.83, 1.08], "beat_iv_ms": [468.91, 468.97, 468.86, 469.0]}}}
+{"t": 28.626, "ev": "rx_beat", "frm": 1, "at": 28.6253, "next_ms": 492, "bb": 4}
+{"t": 29.094, "ev": "rx_beat", "frm": 1, "at": 29.0942, "next_ms": 492, "bb": 1}
+{"t": 29.563, "ev": "rx_beat", "frm": 1, "at": 29.5632, "next_ms": 492, "bb": 2}
+{"t": 29.608, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.37, 0.46, 0.76], "beat_iv_ms": [469.0, 468.04, 468.85, 469.04]}}}
+{"t": 30.032, "ev": "rx_beat", "frm": 1, "at": 30.0321, "next_ms": 492, "bb": 3}
+{"t": 30.608, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [0.92], "beat_iv_ms": [468.04, 468.85, 469.04, 468.91]}}}
+{"t": 31.618, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [], "beat_iv_ms": [468.85, 469.04, 468.91]}}}
+{"t": 32.607, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [], "beat_iv_ms": []}}}
+{"t": 33.609, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [], "beat_iv_ms": []}}}
+{"t": 34.608, "ev": "report", "me": {"master": 1, "mh": 255, "sync_n": 1}, "players": {"1": {"name": "MDJ", "master": 0, "sync": 1, "playing": 1, "eff_bpm": 128.0, "mh": 255, "offsets_ms": [], "beat_iv_ms": []}}}
+{"t": 35.708, "ev": "end"}

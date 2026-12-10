@@ -1,0 +1,21 @@
+# real track session (track B, the export's row 522, VBR LAME): play from the first beat, hot cue A (loop), beat loop, 3-band screenshots, seek far, scratch, master tempo
+100   CUE_DOWN
+200   CUE_UP
+300   PLAY
+2500  SHOT  real_rgb.ppm
+2600  WAVE
+2700  SHOT  real_3band.ppm
+3000  LOOP  4
+5000  LOOP_EXIT
+5100  HOT   1 0
+7000  PITCH 6
+9000  MT 1
+11000 SEEK  90000
+11200 SHOT  real_3band_90s.ppm
+12000 JOG   -40 1
+12050 JOG   -40 1
+12100 JOG   -40 1
+12500 TOUCH 0
+14000 MT 0
+14100 PITCH 0
+15000 END

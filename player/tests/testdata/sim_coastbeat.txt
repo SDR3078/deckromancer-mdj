@@ -1,0 +1,15 @@
+# no beat packet and no PLAY in phase while the platter drives the track (test player 6c's app_pl_next_beat and app_sync_align, given a test
+# by its follow-up: FINDINGS Addendum 80 §10): verify.sh runs it with --unit 0x0d, MDJ_SIM_TRACE=1 and MDJ_SIM_PERIOD=256 on the synthetic
+# track, beside tests/backspin_check.py's traces (--make); tests/coast_check.py --beats reads the log. The sim's Pro DJ Link player 2 (PEER)
+# plays 128 BPM as master; our beats go to the sim's beat thread ("sim: beat N sent").
+0     PLAY
+100   KNOB 127 127 0          # START and STOP at 330 ms (127: the CDJ's 128 on the default 0-254, test player 6d)
+200   PEER 12800 300 1 1 15   # the sim's player 2: 128 BPM, playing, master, its grid from 300 ms
+1000  JOGFILE fwdspin.csv     # a forward spin to 3x let go 450 ms in: the coast, faster than the tempo, until the platter slows to it
+5000  JOGFILE rest.csv        # a hand resting 1 s on the playing deck, 300-1300 ms in: the touch's brake, then the start
+9000  SYNC                    # BEAT SYNC: we follow player 2
+9500  KNOB 0 0 0              # START and STOP instant: PLAY starts at once (a start ramp takes no PLAY in phase, as before)
+10000 JOGFILE flick.csv       # a backspin let go 500 ms in, coasting back to about 2.5 s
+11000 PLAY                    # PLAY during the coast: paused at once (mdj_coast_pause), nothing to start in phase
+12000 PLAY                    # PLAY on the paused deck: in phase with player 2
+14000 END

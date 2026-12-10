@@ -1,0 +1,32 @@
+# the BROWSE knob turned fast to the right, without false counts (test player 4, FINDINGS Addendum 75): verify.sh runs this and
+# sim_rotary.txt, the same turn with bursts the other way, with --unit 0x0d on copies of the stick layout. DELTAS rotary jog is one raw
+# record through the real decode and input handler (each a read 2 ms long; the MDJ-900 counts negative turned right, which is down the
+# list). The first count opens the browser (rot_a.ppm); 24 more, 12 ms apart, move it down (rot_b.ppm).
+80    DELTAS  -1 0
+90    SHOT    rot_a.ppm
+100   DELTAS  -1 0
+112   DELTAS  -1 0
+124   DELTAS  -1 0
+136   DELTAS  -1 0
+148   DELTAS  -1 0
+160   DELTAS  -1 0
+172   DELTAS  -1 0
+184   DELTAS  -1 0
+196   DELTAS  -1 0
+208   DELTAS  -1 0
+220   DELTAS  -1 0
+232   DELTAS  -1 0
+244   DELTAS  -1 0
+256   DELTAS  -1 0
+268   DELTAS  -1 0
+280   DELTAS  -1 0
+292   DELTAS  -1 0
+304   DELTAS  -1 0
+316   DELTAS  -1 0
+328   DELTAS  -1 0
+340   DELTAS  -1 0
+352   DELTAS  -1 0
+364   DELTAS  -1 0
+376   DELTAS  -1 0
+500   SHOT    rot_b.ppm
+600   END

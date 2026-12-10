@@ -1,0 +1,108 @@
+# test player 4's deck fixes through the sim (FINDINGS Addendum 75; verify.sh runs this with --unit 0x0d and MDJ_SIM_TRACE=1 on the
+# synthetic 128 BPM track, tests/transport_check.py reads the log):
+#   CUE held, PLAY pressed (the DJ review's TRANSPORT-1): the preview plays on, and the CUE release does not return to the cue; once by
+#   the sim's events (CUE_DOWN, PLAY, CUE_UP), once by the panel (CUE held on its ladder, bank 0; then PLAY, bank 2: the sim's LADDER
+#   idles the other banks, so the record that presses PLAY lets CUE go, and the input handler takes PLAY first);
+#   SLIP from a paused deck (TRANSPORT-5 and its check's M3): SLIP on, a hot cue held 0.5 s on a paused deck plays on from the cue when
+#   let go; a hand on the paused platter 1 s, still, leaves the deck where it was, paused;
+#   KEYLOCK (the MDJ-900's MASTER TEMPO, bank 0 at 2345) pressed twice: on, then off, each in the log;
+#   the jog on a paused deck (PLATTER-8, TRANSPORT-6): a tenth of a platter turn, 384 of the MDJ-900's 3840 counts in one record
+#   through the real decode and input handler, moves the paused playhead 0.18 s (7939 frames), the deck staying paused; CUE then sets
+#   the cue there, its release back to it;
+#   AUTO LOOP with QUANTIZE pressed 0.4 beat before beat 9 (TRANSPORT-3, M2): AUTO LOOP 4 is played into, not jumped to; a 1/8 beat
+#   loop is kept (a relocation before), played into and looped;
+#   KEYLOCK off while playing (PLATTER-6): the clock gives back the look-ahead the stretcher had not played (16-55 ms), so playback
+#   goes on from what was heard instead of skipping it.
+# test player 5 (FINDINGS Addendum 76), by the panel's buttons (VINYL bank 0 at 2095, SLIP bank 2 at 2595, PLAY bank 2 at 2):
+#   SLIP PAUSE in VINYL mode only (DECISIONS Q116): VINYL pressed (CDJ mode), SLIP on, PLAY/PAUSE: a plain pause, nothing running on for
+#   1 s, PLAY plays on from where it stopped; VINYL again, PLAY/PAUSE: the SLIP PAUSE as before, PLAY 0.5 s later lands where the track
+#   would have been;
+#   a loop set on a plain pause slips from PLAY on (DECISIONS Q121): CDJ mode, a plain pause, a 1-beat loop set (QUANTIZE off), 0.5 s,
+#   PLAY, 1.5 s round the loop, LOOP EXIT: where the track would have been since that PLAY;
+#   and PLAY in phase carries that slip (Addendum 76 §3; its check since §19): CDJ mode, a plain pause, the sim's player 2 (128 BPM, master,
+#   its grid from 300 ms) and SYNC on, a 1-beat loop set on the pause, 0.5 s, PLAY: the playhead moves into phase with player 2 (0.23 beat
+#   on, app_sync_align) and the slip's background with it (mdj_deck_seek_in_phase), 1.5 s round the loop, LOOP EXIT: where the track,
+#   started in phase, would have been, in phase with player 2 (left at the paused position, the background landed 0.28 beat out).
+0     SEEK      2000
+100   CUE_DOWN
+600   PLAY
+1100  CUE_UP
+1300  TRACE
+1400  PLAY
+1500  SEEK      4000
+1600  LADDER    0 8 -1
+2100  LADDER    2 2 100
+2300  TRACE
+2400  PLAY
+2500  SEEK      1000
+2550  HOT       0 0
+2600  SEEK      6000
+2650  SLIP      1
+2700  HOT       0 0
+3200  HOT_UP    0
+3400  TRACE
+3500  SLIP      0
+3550  PLAY
+3600  SLIP      1
+3650  TRACE
+3700  TOUCH     1
+4700  TOUCH     0
+4800  TRACE
+4850  LADDER    0 2345 100
+4900  LADDER    0 2345 100
+5000  SLIP      0
+5050  QUANT     0
+5100  SEEK      5000
+5150  TRACE
+5200  DELTAS    0 384
+5700  TRACE
+5750  CUE_DOWN
+5850  CUE_UP
+5900  TRACE
+5950  QUANT     1
+6000  SEEK      3985
+6050  PLAY
+6100  LOOP      4
+6150  TRACE
+6500  TRACE
+6550  LOOP_EXIT
+6600  SEEK      3985
+6650  LOOP      -8
+6700  TRACE
+6900  TRACE
+6950  LOOP_EXIT
+7000  MT        1
+8000  TRACE
+8050  MT        0
+8100  TRACE
+8150  LADDER    0 2095 100
+8200  LADDER    2 2595 100
+8250  LADDER    2 2 100
+9250  TRACE
+9300  LADDER    2 2 100
+9500  TRACE
+9550  LADDER    0 2095 100
+9600  LADDER    2 2 100
+10100 TRACE
+10150 LADDER    2 2 100
+10200 TRACE
+10250 LADDER    0 2095 100
+10300 LADDER    2 2 100
+10350 QUANT     0
+10400 LOOP      1
+10900 TRACE
+10950 LADDER    2 2 100
+11000 TRACE
+12450 LOOP_EXIT
+12500 TRACE
+12550 PLAY
+12600 PEER      12800 300 1 1 15
+12650 SYNC
+12700 LOOP      1
+13200 TRACE
+13250 PLAY
+13300 TRACE
+14750 LOOP_EXIT
+14800 TRACE
+14900 TRACE
+15000 END

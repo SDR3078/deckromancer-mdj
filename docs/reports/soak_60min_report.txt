@@ -1,0 +1,60 @@
+== soak: 60 min sessions, output in $OUT/2026-10-11/run60
+  ok   host player builds
+  ok   mp3dump builds
+  ok   anlz_read builds
+  ok   reference decode of [track A's file name]
+[1] track soak
+        track60: # soak: 60 min, seed 1, mode track, 42888 events, 70 SEEKs, 150 hot cue presses, 0 LOADs, 0 USB pulls
+        track60: 60.0 min rendered in 53 s, 37 underruns (70 far SEEKs), rc 0, peak RSS 85 MB
+  ok   track60: the session ran to END (rc 0)
+  ok   track60: every block at 1.0 outside loops/jog equals the sequential decode
+  ok   track60: underruns (37) <= far jumps (70): one period of silence at most per needle jump, none anywhere else
+  ok   track60: 0 cue write errors
+        track60: 26 cue write-backs to the ANLZ copies
+  ok   track60: the rewritten ANLZ copies still parse (anlz_read -> cross.xml)
+[1b] track soak on the FLAC copy (dr_flac, probe-table seeks)
+        flac60: # soak: 20 min, seed 1, mode track, 13418 events, 24 SEEKs, 44 hot cue presses, 0 LOADs, 0 USB pulls
+        flac60: 20.0 min rendered in 11 s, 9 underruns (24 far SEEKs), rc 0, peak RSS 0 MB
+  ok   flac60: the session ran to END (rc 0)
+  ok   flac60: every block at 1.0 outside loops/jog equals the sequential decode
+  ok   flac60: underruns (9) <= far jumps (24): one period of silence at most per needle jump, none anywhere else
+  ok   flac60: 0 cue write errors
+[2] library soak (stick layout, LOADs, browser, My Settings)
+        $OUT/2026-10-11/run60/stick/Contents/[track A's artist]/[track A's album]/[track A's file name] <- FLAC
+        lib60: # soak: 60 min, seed 2, mode library, 39163 events, 58 SEEKs, 155 hot cue presses, 37 LOADs, 17 USB pulls
+        lib60: 60.0 min rendered in 29 s, 23 underruns (58 far SEEKs), rc 0, peak RSS 20 MB
+  ok   lib60: the session ran to END (rc 0)
+  ok   lib60: underruns (23) <= far jumps (130): one period of silence at most per needle jump, none anywhere else
+  ok   lib60: 0 cue write errors
+  ok   lib60: 38 track loads through the library, 0 failed
+  ok   lib60: 17 USB pulls, the track reopened after each (17); the deck paused itself 28 time(s) when the window ran dry
+  ok   lib60: rekordbox My Settings loaded 31 time(s)
+  ok   lib60: settings persisted on the stick copy
+[3] determinism
+  ok   the same 60-min session twice renders byte-identical audio
+[4] ASan/UBSan + LeakSanitizer, 60 min
+  ok   ASan build
+  ok   asan10: no ASan/UBSan/LeakSanitizer report in 60 min (163 s)
+        asan10: # soak: 60 min, seed 3, mode track, 42777 events, 69 SEEKs, 159 hot cue presses, 0 LOADs, 0 USB pulls
+        asan10: 60.0 min rendered in 163 s, 52 underruns (69 far SEEKs), rc 0, peak RSS 0 MB
+  ok   asan10: the session ran to END (rc 0)
+  ok   asan10: every block at 1.0 outside loops/jog equals the sequential decode
+  ok   asan10: underruns (52) <= far jumps (69): one period of silence at most per needle jump, none anywhere else
+  ok   asan10: 0 cue write errors
+[5] ARMv5 under qemu-arm, 60 min
+  ok   ARM builds
+  ok   ARM reference decode
+        arm10: # soak: 60 min, seed 5, mode track, 45972 events, 58 SEEKs, 162 hot cue presses, 0 LOADs, 0 USB pulls
+        arm10: 60.0 min rendered in 304 s, 37 underruns (58 far SEEKs), rc 0, peak RSS 0 MB
+  ok   arm10: the session ran to END (rc 0)
+  ok   arm10: every block at 1.0 outside loops/jog equals the sequential decode
+  ok   arm10: underruns (37) <= far jumps (58): one period of silence at most per needle jump, none anywhere else
+  ok   arm10: 0 cue write errors
+[6] memory
+        peak RSS: 60 min 85 MB, 60 min 85 MB (both include the 70 MiB reference decode the self-check loads)
+        peak RSS of the player alone (64-bit glibc host build): track session 14 MB, library session 20 MB
+  ok   peak RSS of the 60-min run within 5 % of the 60-min run (no growth)
+        peak RSS of the player alone (32-bit static musl, the box's allocator): library session 17 MB
+  ok   32-bit musl player peaks under 24 MB (17 MB) over the 60-min library session, on the 64 MB box's ~40 MB of free RAM (Addendum 34)
+        11 screenshots -> $OUT/2026-10-11/run60/soak_sheet.png
+PASSED: 0 failure(s)  (details in $OUT/2026-10-11/run60)

@@ -1,0 +1,124 @@
+# a seam of the output clock with the trim at its limit (the check of Addendum 58 review's fixes, F4; tests/stall_check.py --trim
+# --seams, run with sync_trim_us=20000), test player 5's scenario (Sander's decision of 2026-11-21, DECISIONS Q133; FINDINGS
+# Addendum 76 §11): track A (122 BPM) plays, master tempo off; before each beat it can be aimed at (tests/stall_gen.py seams), a
+# blip of KEYSHIFT -3 for 2048 frames: the stretcher starts afresh, plays its first sequence frame for frame, and KEYSHIFT 0 lands
+# the clock on the frame heard, 326 frames (7.4 ms) behind the output clock's estimate (the stretcher's nominal read position): a
+# seam of the output clock, no jump, a stretch of its own. The landing is placed so that the first pass after the DAC passes the
+# beat sees the seam queued ahead of it: the walk passes the beat before it is heard (the trim) and its successor shows past the
+# seam: the beat must be kept and go at its time (it was cancelled, uncounted: the rule looked in the first stretch only). Every
+# beat must go out as it is heard: none early or late, none lost. (The session before test player 5, KEYSHIFT -3 with the fader
+# stepping every 36 ms, left seams only through the WSOLA-era book-keeping and reaches none with the SoundTouch keylock.)
+#
+0     LOAD   134
+300   PLAY
+766   KEYSHIFT -3
+812   KEYSHIFT 0  # beat 2: its first pass after the DAC passes it sees the seam queued, 754 frames on: not heard yet, the successor past the seam (-325 frames)
+1265  KEYSHIFT -3
+1311  KEYSHIFT 0  # beat 3: its first pass after the DAC passes it sees the seam queued, 747 frames on: not heard yet, the successor past the seam (-325 frames)
+1764  KEYSHIFT -3
+1811  KEYSHIFT 0  # beat 4: its first pass after the DAC passes it sees the seam queued, 785 frames on: not heard yet, the successor past the seam (-325 frames)
+2263  KEYSHIFT -3
+2310  KEYSHIFT 0  # beat 5: its first pass after the DAC passes it sees the seam queued, 779 frames on: not heard yet, the successor past the seam (-325 frames)
+2763  KEYSHIFT -3
+2809  KEYSHIFT 0  # beat 6: its first pass after the DAC passes it sees the seam queued, 771 frames on: not heard yet, the successor past the seam (-325 frames)
+3262  KEYSHIFT -3
+3308  KEYSHIFT 0  # beat 7: its first pass after the DAC passes it sees the seam queued, 763 frames on: not heard yet, the successor past the seam (-325 frames)
+3761  KEYSHIFT -3
+3808  KEYSHIFT 0  # beat 8: its first pass after the DAC passes it sees the seam queued, 757 frames on: not heard yet, the successor past the seam (-325 frames)
+4260  KEYSHIFT -3
+4307  KEYSHIFT 0  # beat 9: its first pass after the DAC passes it sees the seam queued, 749 frames on: not heard yet, the successor past the seam (-325 frames)
+4760  KEYSHIFT -3
+4806  KEYSHIFT 0  # beat 10: its first pass after the DAC passes it sees the seam queued, 786 frames on: not heard yet, the successor past the seam (-325 frames)
+5259  KEYSHIFT -3
+5305  KEYSHIFT 0  # beat 11: its first pass after the DAC passes it sees the seam queued, 780 frames on: not heard yet, the successor past the seam (-325 frames)
+5758  KEYSHIFT -3
+5804  KEYSHIFT 0  # beat 12: its first pass after the DAC passes it sees the seam queued, 773 frames on: not heard yet, the successor past the seam (-325 frames)
+6257  KEYSHIFT -3
+6304  KEYSHIFT 0  # beat 13: its first pass after the DAC passes it sees the seam queued, 765 frames on: not heard yet, the successor past the seam (-325 frames)
+6757  KEYSHIFT -3
+6803  KEYSHIFT 0  # beat 14: its first pass after the DAC passes it sees the seam queued, 758 frames on: not heard yet, the successor past the seam (-325 frames)
+7256  KEYSHIFT -3
+7302  KEYSHIFT 0  # beat 15: its first pass after the DAC passes it sees the seam queued, 795 frames on: not heard yet, the successor past the seam (-325 frames)
+7755  KEYSHIFT -3
+7801  KEYSHIFT 0  # beat 16: its first pass after the DAC passes it sees the seam queued, 789 frames on: not heard yet, the successor past the seam (-325 frames)
+8254  KEYSHIFT -3
+8301  KEYSHIFT 0  # beat 17: its first pass after the DAC passes it sees the seam queued, 783 frames on: not heard yet, the successor past the seam (-325 frames)
+8753  KEYSHIFT -3
+8800  KEYSHIFT 0  # beat 18: its first pass after the DAC passes it sees the seam queued, 774 frames on: not heard yet, the successor past the seam (-325 frames)
+9253  KEYSHIFT -3
+9299  KEYSHIFT 0  # beat 19: its first pass after the DAC passes it sees the seam queued, 768 frames on: not heard yet, the successor past the seam (-325 frames)
+9752  KEYSHIFT -3
+9798  KEYSHIFT 0  # beat 20: its first pass after the DAC passes it sees the seam queued, 805 frames on: not heard yet, the successor past the seam (-325 frames)
+10251 KEYSHIFT -3
+10298 KEYSHIFT 0  # beat 21: its first pass after the DAC passes it sees the seam queued, 797 frames on: not heard yet, the successor past the seam (-325 frames)
+10750 KEYSHIFT -3
+10797 KEYSHIFT 0  # beat 22: its first pass after the DAC passes it sees the seam queued, 790 frames on: not heard yet, the successor past the seam (-325 frames)
+11250 KEYSHIFT -3
+11296 KEYSHIFT 0  # beat 23: its first pass after the DAC passes it sees the seam queued, 783 frames on: not heard yet, the successor past the seam (-325 frames)
+11749 KEYSHIFT -3
+11795 KEYSHIFT 0  # beat 24: its first pass after the DAC passes it sees the seam queued, 776 frames on: not heard yet, the successor past the seam (-325 frames)
+12248 KEYSHIFT -3
+12294 KEYSHIFT 0  # beat 25: its first pass after the DAC passes it sees the seam queued, 813 frames on: not heard yet, the successor past the seam (-325 frames)
+12747 KEYSHIFT -3
+12794 KEYSHIFT 0  # beat 26: its first pass after the DAC passes it sees the seam queued, 806 frames on: not heard yet, the successor past the seam (-325 frames)
+13246 KEYSHIFT -3
+13293 KEYSHIFT 0  # beat 27: its first pass after the DAC passes it sees the seam queued, 800 frames on: not heard yet, the successor past the seam (-325 frames)
+13746 KEYSHIFT -3
+13792 KEYSHIFT 0  # beat 28: its first pass after the DAC passes it sees the seam queued, 792 frames on: not heard yet, the successor past the seam (-325 frames)
+14245 KEYSHIFT -3
+14291 KEYSHIFT 0  # beat 29: its first pass after the DAC passes it sees the seam queued, 784 frames on: not heard yet, the successor past the seam (-325 frames)
+14744 KEYSHIFT -3
+14791 KEYSHIFT 0  # beat 30: its first pass after the DAC passes it sees the seam queued, 822 frames on: not heard yet, the successor past the seam (-325 frames)
+15243 KEYSHIFT -3
+15290 KEYSHIFT 0  # beat 31: its first pass after the DAC passes it sees the seam queued, 816 frames on: not heard yet, the successor past the seam (-325 frames)
+15743 KEYSHIFT -3
+15789 KEYSHIFT 0  # beat 32: its first pass after the DAC passes it sees the seam queued, 808 frames on: not heard yet, the successor past the seam (-325 frames)
+16242 KEYSHIFT -3
+16288 KEYSHIFT 0  # beat 33: its first pass after the DAC passes it sees the seam queued, 801 frames on: not heard yet, the successor past the seam (-325 frames)
+16741 KEYSHIFT -3
+16788 KEYSHIFT 0  # beat 34: its first pass after the DAC passes it sees the seam queued, 794 frames on: not heard yet, the successor past the seam (-325 frames)
+17240 KEYSHIFT -3
+17287 KEYSHIFT 0  # beat 35: its first pass after the DAC passes it sees the seam queued, 831 frames on: not heard yet, the successor past the seam (-325 frames)
+17740 KEYSHIFT -3
+17786 KEYSHIFT 0  # beat 36: its first pass after the DAC passes it sees the seam queued, 824 frames on: not heard yet, the successor past the seam (-325 frames)
+18239 KEYSHIFT -3
+18285 KEYSHIFT 0  # beat 37: its first pass after the DAC passes it sees the seam queued, 817 frames on: not heard yet, the successor past the seam (-325 frames)
+18738 KEYSHIFT -3
+18784 KEYSHIFT 0  # beat 38: its first pass after the DAC passes it sees the seam queued, 811 frames on: not heard yet, the successor past the seam (-325 frames)
+19237 KEYSHIFT -3
+19284 KEYSHIFT 0  # beat 39: its first pass after the DAC passes it sees the seam queued, 803 frames on: not heard yet, the successor past the seam (-325 frames)
+19736 KEYSHIFT -3
+19783 KEYSHIFT 0  # beat 40: its first pass after the DAC passes it sees the seam queued, 839 frames on: not heard yet, the successor past the seam (-325 frames)
+20236 KEYSHIFT -3
+20282 KEYSHIFT 0  # beat 41: its first pass after the DAC passes it sees the seam queued, 832 frames on: not heard yet, the successor past the seam (-325 frames)
+20735 KEYSHIFT -3
+20781 KEYSHIFT 0  # beat 42: its first pass after the DAC passes it sees the seam queued, 826 frames on: not heard yet, the successor past the seam (-325 frames)
+21234 KEYSHIFT -3
+21281 KEYSHIFT 0  # beat 43: its first pass after the DAC passes it sees the seam queued, 820 frames on: not heard yet, the successor past the seam (-325 frames)
+21733 KEYSHIFT -3
+21780 KEYSHIFT 0  # beat 44: its first pass after the DAC passes it sees the seam queued, 812 frames on: not heard yet, the successor past the seam (-325 frames)
+22233 KEYSHIFT -3
+22279 KEYSHIFT 0  # beat 45: its first pass after the DAC passes it sees the seam queued, 849 frames on: not heard yet, the successor past the seam (-325 frames)
+22732 KEYSHIFT -3
+22778 KEYSHIFT 0  # beat 46: its first pass after the DAC passes it sees the seam queued, 842 frames on: not heard yet, the successor past the seam (-325 frames)
+23231 KEYSHIFT -3
+23278 KEYSHIFT 0  # beat 47: its first pass after the DAC passes it sees the seam queued, 834 frames on: not heard yet, the successor past the seam (-325 frames)
+23730 KEYSHIFT -3
+23777 KEYSHIFT 0  # beat 48: its first pass after the DAC passes it sees the seam queued, 827 frames on: not heard yet, the successor past the seam (-325 frames)
+24230 KEYSHIFT -3
+24276 KEYSHIFT 0  # beat 49: its first pass after the DAC passes it sees the seam queued, 821 frames on: not heard yet, the successor past the seam (-325 frames)
+24729 KEYSHIFT -3
+24775 KEYSHIFT 0  # beat 50: its first pass after the DAC passes it sees the seam queued, 858 frames on: not heard yet, the successor past the seam (-325 frames)
+25228 KEYSHIFT -3
+25274 KEYSHIFT 0  # beat 51: its first pass after the DAC passes it sees the seam queued, 850 frames on: not heard yet, the successor past the seam (-325 frames)
+25727 KEYSHIFT -3
+25774 KEYSHIFT 0  # beat 52: its first pass after the DAC passes it sees the seam queued, 843 frames on: not heard yet, the successor past the seam (-325 frames)
+26226 KEYSHIFT -3
+26273 KEYSHIFT 0  # beat 53: its first pass after the DAC passes it sees the seam queued, 837 frames on: not heard yet, the successor past the seam (-325 frames)
+26726 KEYSHIFT -3
+26772 KEYSHIFT 0  # beat 54: its first pass after the DAC passes it sees the seam queued, 829 frames on: not heard yet, the successor past the seam (-325 frames)
+27225 KEYSHIFT -3
+27271 KEYSHIFT 0  # beat 55: its first pass after the DAC passes it sees the seam queued, 866 frames on: not heard yet, the successor past the seam (-325 frames)
+27724 KEYSHIFT -3
+27771 KEYSHIFT 0  # beat 56: its first pass after the DAC passes it sees the seam queued, 860 frames on: not heard yet, the successor past the seam (-325 frames)
+29000 END

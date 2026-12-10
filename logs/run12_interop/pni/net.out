@@ -1,0 +1,178 @@
+settings: /tmp/tmp.uuLuBwV600/pni/stick/MDJ/mdj_settings.txt (0 keys)
+library: [the library's size] tracks, [a count] playlists; keymap overrides: 0; cue write-back on
+auto cue: first sound at 0.208 s (level dB)
+loaded /tmp/tmp.uuLuBwV600/pni/stick/Contents/[track A's artist]/[track A's album]/[track A's file name]: MP3 44100 Hz 16-bit, 417.8 s, case A, 850 beats, 62671 wave entries, 2 cues, rss 3860 kB (peak 3860 kB)
+sim: LOAD 134 -> '[track A's title]' / '[track A's artist]' (artwork yes): ok
+sim: ev 0 LOAD 134 0 -> pos 9185 playing 0 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 65536 sync 0 master 0 key 0 bpm 12200 err 0 locked 0 num 0 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+prolink: ports 50000-50002 open; timer resolution 1 ns
+prolink: 169.254.10.1: announcing "MDJ", claiming the lowest free player number
+sim: ev 500 PLAY 0 0 -> pos 9185 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 65536 sync 0 master 0 key 0 bpm 12200 err 0 locked 0 num 0 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+prolink: we are player 1 (0 other devices on the network)
+prolink: player 1: 0 devices, rx 22 tx 12 (0 failed), 0 unparsed, 0 without a kernel time; beats sent 0, late (> 2 ms) 0, dropped 0, latest 0 us
+sim: beat 7 (3/4) due 18834516161 us, next 492 ms, bpm 122.00, pitch +0.00%, frame 139400
+sim: beat 7 sent (due 18834516161 us)
+prolink: player 2 (CDJ-2000nexus) at 169.254.10.2
+sim: beat 8 (4/4) due 18835008077 us, next 492 ms, bpm 122.00, pitch +0.00%, frame 161097
+sim: beat 8 sent (due 18835008077 us)
+sim: beat 9 (1/4) due 18835500067 us, next 491 ms, bpm 122.00, pitch +0.00%, frame 182794
+sim: beat 9 sent (due 18835500067 us)
+sim: beat 10 (2/4) due 18835991047 us, next 492 ms, bpm 122.00, pitch +0.00%, frame 204447
+sim: beat 10 sent (due 18835991047 us)
+toast: BEAT SYNC ON
+sync: SYNC ON (1 player heard)
+sim: ev 5000 SYNC 0 0 -> pos 207329 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 65536 sync 1 master 0 key 0 bpm 12200 err 0 locked 0 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sync: following player 2 (CDJ-2000nexus) at 128.00 bpm: pitch +10.00%, phase -0.094 beat (catching)
+sim: beat 11 (3/4) due 18836445253 us, next 492 ms, bpm 122.00, pitch +10.00%, frame 226144
+sim: beat 11 sent (due 18836445253 us)
+sim: beat 12 (4/4) due 18836894122 us, next 492 ms, bpm 122.00, pitch +7.85%, frame 247842
+sim: beat 12 sent (due 18836894122 us)
+sim: ev 6000 TRACE 0 0 -> pos 255424 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68943 sync 1 master 0 key 0 bpm 12200 err -588 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 13 (1/4) due 18837359219 us, next 492 ms, bpm 122.00, pitch +5.14%, frame 269539
+sim: beat 13 sent (due 18837359219 us)
+sim: beat 14 (2/4) due 18837827199 us, next 491 ms, bpm 122.00, pitch +5.09%, frame 291236
+sim: beat 14 sent (due 18837827199 us)
+sim: ev 7000 TRACE 0 0 -> pos 301714 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68862 sync 1 master 0 key 0 bpm 12200 err -331 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 15 (3/4) due 18838294472 us, next 492 ms, bpm 122.00, pitch +5.06%, frame 312889
+sim: beat 15 sent (due 18838294472 us)
+sim: beat 16 (4/4) due 18838763068 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 334586
+sim: beat 16 sent (due 18838763068 us)
+sim: ev 8000 TRACE 0 0 -> pos 348488 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -122 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 17 (1/4) due 18839231786 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 356283
+sim: beat 17 sent (due 18839231786 us)
+sim: beat 18 (2/4) due 18839700556 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 377981
+sim: beat 18 sent (due 18839700556 us)
+sim: ev 9000 TRACE 0 0 -> pos 394706 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68799 sync 1 master 0 key 0 bpm 12200 err -133 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 19 (3/4) due 18840169268 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 399678
+sim: beat 19 sent (due 18840169268 us)
+sim: beat 20 (4/4) due 18840637147 us, next 492 ms, bpm 122.00, pitch +4.98%, frame 421331
+sim: beat 20 sent (due 18840637147 us)
+sim: ev 10000 TRACE 0 0 -> pos 440913 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -11 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sync: following player 2 (CDJ-2000nexus) at 128.00 bpm: pitch +4.92%, phase -0.000 beat (locked)
+sim: beat 21 (1/4) due 18841105947 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 443028
+sim: beat 21 sent (due 18841105947 us)
+sim: beat 22 (2/4) due 18841574788 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 464725
+sim: ev 10500 TRACE 0 0 -> pos 464014 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -23 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 22 sent (due 18841574788 us)
+sim: beat 23 (3/4) due 18842043658 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 486423
+sim: ev 11000 TRACE 0 0 -> pos 487124 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err 5 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 23 sent (due 18842043658 us)
+sim: beat 24 (4/4) due 18842512468 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 508120
+sim: beat 24 sent (due 18842512468 us)
+sim: ev 11500 TRACE 0 0 -> pos 510226 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -73 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 25 (1/4) due 18842980125 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 529773
+sim: beat 25 sent (due 18842980125 us)
+sim: ev 12000 TRACE 0 0 -> pos 533343 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68449 sync 1 master 0 key 0 bpm 12200 err 985 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 26 (2/4) due 18843450311 us, next 492 ms, bpm 122.00, pitch +4.53%, frame 551470
+sim: beat 26 sent (due 18843450311 us)
+sim: ev 12500 TRACE 0 0 -> pos 556377 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68799 sync 1 master 0 key 0 bpm 12200 err -132 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 27 (3/4) due 18843919267 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 573167
+sim: beat 27 sent (due 18843919267 us)
+sim: ev 13000 TRACE 0 0 -> pos 579481 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68803 sync 1 master 0 key 0 bpm 12200 err -143 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 28 (4/4) due 18844388065 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 594864
+sim: beat 28 sent (due 18844388065 us)
+sim: ev 13500 TRACE 0 0 -> pos 602589 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68806 sync 1 master 0 key 0 bpm 12200 err -151 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 29 (1/4) due 18844856678 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 616562
+sim: beat 29 sent (due 18844856678 us)
+sim: ev 14000 TRACE 0 0 -> pos 625699 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68800 sync 1 master 0 key 0 bpm 12200 err -135 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 30 (2/4) due 18845324560 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 638215
+sim: beat 30 (2/4) due 18845337820 us, next 492 ms, bpm 122.00, pitch +5.87%, frame 638215
+sim: beat 30 (2/4) due 18845326306 us, next 492 ms, bpm 122.00, pitch +5.09%, frame 638215
+sim: beat 30 (2/4) due 18845324504 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 638215
+sim: beat 30 sent (due 18845324504 us)
+sim: ev 14500 TRACE 0 0 -> pos 648806 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -5 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 31 (3/4) due 18845793430 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 659912
+sim: beat 31 sent (due 18845793430 us)
+toast: MASTER: ASKING PLAYER 2
+sync: MASTER: asking player 2 (CDJ-2000nexus) to hand it over
+sim: ev 15000 MASTER 0 0 -> pos 671905 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -26 locked 1 num 1 mh 255 req 2 want 0 peer_master 0 peer_mh 255
+sync: player 2 (CDJ-2000nexus) yields master
+toast: MASTER
+sync: master taken (handoff with player 2): the tempo stays, the fader takes over where it passes through it
+sim: beat 32 (4/4) due 18846262533 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 681609
+sim: beat 32 sent (due 18846262533 us)
+sim: beat 33 (1/4) due 18846731238 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 703306
+sim: beat 33 sent (due 18846731238 us)
+sim: ev 16000 TRACE 0 0 -> pos 718639 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 34 (2/4) due 18847200206 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 725004
+sim: beat 34 sent (due 18847200206 us)
+sim: beat 35 (3/4) due 18847668308 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 746657
+sim: beat 35 sent (due 18847668308 us)
+sim: ev 17000 TRACE 0 0 -> pos 764837 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 36 (4/4) due 18848137040 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 768354
+sim: beat 36 sent (due 18848137040 us)
+sim: beat 37 (1/4) due 18848606035 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 790051
+sim: beat 37 sent (due 18848606035 us)
+sim: beat 38 (2/4) due 18849074963 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 811748
+sim: ev 18000 TRACE 0 0 -> pos 811034 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 38 sent (due 18849074963 us)
+sim: beat 39 (3/4) due 18849543887 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 833445
+sim: beat 39 sent (due 18849543887 us)
+sim: beat 40 (4/4) due 18850011941 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 855099
+sim: beat 40 sent (due 18850011941 us)
+sim: ev 19000 TRACE 0 0 -> pos 857232 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 41 (1/4) due 18850480785 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 876796
+sim: beat 41 sent (due 18850480785 us)
+sim: beat 42 (2/4) due 18850949929 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 898493
+sim: beat 42 sent (due 18850949929 us)
+sim: ev 20000 TRACE 0 0 -> pos 903429 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 43 (3/4) due 18851418692 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 920190
+sim: beat 43 sent (due 18851418692 us)
+sim: beat 44 (4/4) due 18851887587 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 941887
+sim: beat 44 sent (due 18851887587 us)
+sim: ev 21000 TRACE 0 0 -> pos 949626 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 45 (1/4) due 18852355623 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 963540
+sim: beat 45 sent (due 18852355623 us)
+sim: beat 46 (2/4) due 18852824622 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 985238
+sim: beat 46 sent (due 18852824622 us)
+sim: ev 22000 TRACE 0 0 -> pos 995824 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 47 (3/4) due 18853293518 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1006935
+sim: beat 47 sent (due 18853293518 us)
+sim: beat 48 (4/4) due 18853762436 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1028632
+sim: beat 48 sent (due 18853762436 us)
+sim: ev 23000 TRACE 0 0 -> pos 1042559 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 0 master 1 key 0 bpm 12200 err -25 locked 0 num 1 mh 255 req 0 want 1 peer_master 0 peer_mh 255
+sim: beat 49 (1/4) due 18854231471 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 1050329
+sim: beat 49 sent (due 18854231471 us)
+sim: beat 50 (2/4) due 18854699958 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1071982
+sim: beat 50 sent (due 18854699958 us)
+sync: player 2 (CDJ-2000nexus) asks for master: handing it over
+toast: MASTER MOVED: SYNC FOLLOWS IT
+sync: master moved to player 2 (CDJ-2000nexus): our SYNC is on, we follow it
+sync: following player 2 (CDJ-2000nexus) at 128.00 bpm: pitch +4.92%, phase +0.000 beat (locked)
+sim: ev 24000 TRACE 0 0 -> pos 1088757 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err 8 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 51 (3/4) due 18855168293 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1093680
+sim: beat 51 sent (due 18855168293 us)
+sim: beat 52 (4/4) due 18855637261 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1115377
+sim: beat 52 sent (due 18855637261 us)
+sim: ev 25000 TRACE 0 0 -> pos 1134957 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -28 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 53 (1/4) due 18856106121 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1137074
+sim: beat 53 sent (due 18856106121 us)
+sim: beat 54 (2/4) due 18856575044 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 1158771
+sim: beat 54 sent (due 18856575044 us)
+sim: beat 55 (3/4) due 18857042993 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1180424
+sim: ev 26000 TRACE 0 0 -> pos 1181154 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -83 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 55 sent (due 18857042993 us)
+sim: beat 56 (4/4) due 18857512103 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1202121
+sim: beat 56 sent (due 18857512103 us)
+sim: beat 57 (1/4) due 18857981035 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1223819
+sim: beat 57 sent (due 18857981035 us)
+sim: ev 27000 TRACE 0 0 -> pos 1227352 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -38 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 58 (2/4) due 18858449832 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1245516
+sim: beat 58 sent (due 18858449832 us)
+sim: beat 59 (3/4) due 18858918891 us, next 491 ms, bpm 122.00, pitch +4.92%, frame 1267213
+sim: beat 59 sent (due 18858918891 us)
+sim: ev 28000 TRACE 0 0 -> pos 1273550 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -98 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 60 (4/4) due 18859386842 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1288866
+sim: beat 60 sent (due 18859386842 us)
+sync: following player 2 (CDJ-2000nexus) at 128.00 bpm: pitch +4.92%, phase -0.001 beat (locked)
+sim: beat 61 (1/4) due 18859855921 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1310563
+sim: beat 61 sent (due 18859855921 us)
+sim: ev 29000 TRACE 0 0 -> pos 1319747 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -15 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 62 (2/4) due 18860326648 us, next 492 ms, bpm 122.00, pitch +5.05%, frame 1332261
+sim: beat 62 (2/4) due 18860324653 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1332261
+sim: beat 62 sent (due 18860324653 us)
+sim: ev 29500 TRACE 0 0 -> pos 1342847 playing 1 loop 0 [4294967295,4294967295) slip 0 slipping 0 shadow 0 rev 0 cue 9185 pitch 68759 sync 1 master 0 key 0 bpm 12200 err -34 locked 1 num 1 mh 255 req 0 want 0 peer_master 0 peer_mh 255
+sim: beat 63 (3/4) due 18860793620 us, next 492 ms, bpm 122.00, pitch +4.92%, frame 1353958
+sim: beat 63 sent (due 18860793620 us)
+sim: 1323008 frames (30.0 s) rendered, 0 screenshots, 0 window underruns, rss 14228 kB (peak 14228 kB)
+sim: 0 cue write(s), 0 error(s)
+sim: prolink: rx 299 tx 170 (0 failed), 0 unparsed, 0 without a kernel time; beats sent 57, late (> 2 ms) 2, dropped 0, latest 6902 us

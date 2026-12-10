@@ -1,0 +1,32 @@
+# our beat packets inside loops (Addendum 55 review finding 5; tests/loopbeat_check.py): track A (122 BPM) plays; a 2-beat loop, a
+# 1-beat loop pressed 0.33 beat before its beat (QUANTIZE snaps it to the beat ahead; since test player 4, FINDINGS Addendum 75 §12,
+# the playhead plays into it — it jumped forward onto it before), a half-beat loop that starts on a beat, each exited;
+# then (the second review) a quarter-, an eighth- and a sixteenth-beat loop, each pressed just after a beat (the in-point that beat,
+# the playhead inside the loop: 11, 9 and 5 ms in; each held 2.5 s), and a thirty-second-beat loop (15 ms: shorter than the 40 ms a
+# beat is posted ahead, so its next wrap is posted while a beat is about to go) pressed 11 ms before its beat, which the playhead plays
+# into (it was pulled onto it), held 10 s; and a 2-beat loop held 30 s (a beat just sent, still a hair ahead by the latest estimate,
+# went out twice in a loop of 2 beats or more).
+# Since Addendum 75 §12 the events after the 1-beat loop are 141-159 ms later than they were: played into, that loop no longer skips
+# the 161 ms before its in-point, and each later loop is pressed where it was pressed relative to its beat (within 2 ms), held as long.
+# Inside a loop the next beat HEARD is sent, as the playhead wraps: the loop's beats
+# over and over (their number and place in the bar), never the grid beat past the loop's end that is not reached; a loop shorter than
+# a beat sends its beat at the wraps a whole beat apart (every other wrap of the half-beat loop, every fourth of the quarter-beat one...).
+0     LOAD  134
+300   PLAY
+3000  LOOP  2
+6000  LOOP_EXIT
+8000  LOOP  1
+10000 LOOP_EXIT
+12156 LOOP  -2
+14156 LOOP_EXIT
+16533 LOOP  -4
+19033 LOOP_EXIT
+20957 LOOP  -8
+23457 LOOP_EXIT
+25380 LOOP  -16
+27880 LOOP_EXIT
+29327 LOOP  -32
+39327 LOOP_EXIT
+41947 LOOP  2
+71947 LOOP_EXIT
+74447 END

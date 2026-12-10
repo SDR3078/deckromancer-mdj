@@ -1,0 +1,16 @@
+# VINYL switched off during a backspin's coast, by the VINYL key and by a settings push (the independent check's medium, fixed in test player
+# 6c's follow-up: FINDINGS Addendum 80 §10; src/mdj_deck.h mdj_vinyl_set): verify.sh runs it with --unit 0x0d and MDJ_SIM_PERIOD=256 on a 20 s
+# 48 kHz synthetic WAV (tests/knob_check.py --wav48: the two backspins need the room) with --stick DIR, whose PIONEER/MYSETTING*.DAT say JOG
+# MODE CDJ (tests/coast_check.py --mysetting DIR), beside tests/backspin_check.py's traces (--make); tests/coast_check.py --vinyl reads the log.
+# The VINYL key is the MDJ-900's ladder bank 0 at 2095 (LADDER: raw records through the real decode and input handler; -1: one record, the
+# trace's next one lets it go, so that no other read comes between the trace's: 20 empty reads of 2 ms would make the platter's meter see it
+# stand). Each press comes 2.2 s into its trace, the platter coasting back at about 1x: the coast would end below 11 degrees a second at about
+# 2.48 s and run VINYL's start from 0.05x.
+0     PLAY
+100   KNOB 191 191 0          # START and STOP at 1,411 ms (191: the CDJ's 192 on the default 0-254, test player 6d): a start ramp would be seen
+5000  JOGFILE flick.csv       # a backspin flick: the hand lets go 500 ms in, the coast runs to about 2.5 s
+7200  LADDER 0 2095 -1        # VINYL pressed 2.2 s into the trace, during the coast: CDJ mode, the coast over at once, no start ramp after it
+9500  LADDER 0 2095 40        # VINYL again: VINYL mode
+12000 JOGFILE flick.csv       # the flick again
+14200 MYSETTINGS              # the stick's My Settings, JOG MODE CDJ, loaded during the coast (app_push_settings): the same
+19000 END

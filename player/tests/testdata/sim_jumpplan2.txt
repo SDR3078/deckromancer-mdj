@@ -1,0 +1,40 @@
+# the jump plan's second part (test player 6f's check, its lows 4 and 5; FINDINGS Addendum 85 §11): the VINYL lights in CDJ mode and on the
+# units with the HT1621 glass, and the two recorders one at a time; since DECISIONS Q211 (Addendum 85 §12) no recording above 48 kHz, from
+# 3900 ms, and since test player 6f2 on an 88.2 kHz track too (4900 ms); since DECISIONS Q220 (Addendum 86 §13) none above 44.1 kHz: a
+# 44.1 kHz track at 4400 ms (a 48 kHz one until Q220) and 5000 ms records, a 48 kHz one (5100 ms) pauses.
+# verify.sh runs it as it runs sim_jumpplan.txt (MDJ_SIM_TRACE=1, MDJ_SIM_PERIOD=512, MDJ_SIM_FPS=30, fillorder_check.py --make's
+# 100 s synthetic WAV; the TRACK events' WAVs beside it, tests/jumpplan_check.py --make's), once with --unit 0x0d (the MDJ-900's LED ring) and
+# once with --unit 0x05 (the glass); tests/jumpplan_check.py --part2 LOG [--glass] reads the log. VINYL mode (the settings' default) at the start.
+0     QUANT 0
+0     PLAY
+100   SEEK 60000              # a far jump in VINYL mode: the ring's two lights blink until 12 s behind are ready; the glass's icon stays lit
+1500  LADDER 0 2095 100       # VINYL pressed (bank 0 at 2095 on every unit type): CDJ mode, the lights off
+1700  SEEK 30000              # a far jump in CDJ mode: the lights stay off (not ready for a while: 12 s behind 30 s)
+2300  LADDER 0 2095 100       # VINYL again: VINYL mode, the lights on (blinking first on the ring while not ready)
+3000  JOGREC 1                # the jog recorder on
+3100  FRAMEREC 1              # the per-frame record's flag while the jog recorder records: it waits, said once (SAFETY D4)
+3200  TRACE                   # a look: still waiting, not said again
+3300  JOGREC 0                # the jog recorder written; at the same look the per-frame record starts
+3400  JOGREC 1                # the jog recorder's flag while the per-frame record runs: it waits
+3600  FRAMEREC 0              # the per-frame record written
+3700  TRACE                   # the next look: the jog recorder starts
+3800  JOGREC 0                # the jog recorder written
+3900  JOGREC 1                # DECISIONS Q211, no recording above 48 kHz: the jog recorder on, the track 44.1 kHz
+3950  DELTAS 0 0              # a read of /dev/keyb, nothing changed: recorded, with the deck's state
+4000  TRACK q96.wav           # a 96 kHz track: at this look the jog recorder stops, its file written whole; paused, said once
+4100  FRAMEREC 1              # the per-frame record's flag with the 96 kHz track: it waits, said once
+4200  TRACK q192.wav          # 192 kHz: both still paused, neither said again
+4300  JOGREC 0                # the jog recorder's flag gone while paused: nothing written (its file stays the one of 4000)
+4400  TRACK q44.wav           # 44.1 kHz (since DECISIONS Q220; 48 kHz until then): at this look the per-frame record starts
+4500  TRACK q96.wav           # 96 kHz again: at this look the per-frame record stops, its file written whole; paused, said once
+4600  FRAMEREC 0              # its flag gone while paused: nothing written (its file stays the one of 4500)
+4700  JOGREC 1                # the jog recorder's flag with the 96 kHz track: it waits, said once
+4800  TRACK none.wav          # no such file: the track unloaded, none loaded: at this look the jog recorder starts
+4850  DELTAS 0 0              # a read of /dev/keyb: recorded (no deck: no deck state)
+4900  TRACK q88.wav           # (test player 6f2; 6f's second check, its low 2) 88.2 kHz, above 48 kHz too: at this look the jog recorder stops,
+                              # its file written whole; paused, said once
+5000  TRACK q44.wav           # (DECISIONS Q220) 44.1 kHz: at this look the jog recorder (its flag there since 4700) starts again
+5050  DELTAS 0 0              # a read of /dev/keyb: recorded, with the deck's state
+5100  TRACK q48.wav           # (Q220) 48 kHz, above 44.1 kHz: at this look the jog recorder stops, its file written whole; paused, said once
+5200  FRAMEREC 1              # (Q220) the per-frame record's flag with the 48 kHz track: it waits, paused, said once
+5300  END

@@ -1,0 +1,18 @@
+# the silent stop through the player (test player 6f2; Sander's decision of 2026-12-04, DECISIONS Q215, which decides Q204): playing backwards
+# into the window's lowest frame the sound fades out and the deck holds there, silent, until it goes forwards (or 0.8 s is decoded below it).
+# verify.sh runs it with MDJ_SIM_TRACE=1, MDJ_SIM_PERIOD=512 and MDJ_SIM_FPS=30, --unit 0x0d, on tests/fillorder_check.py --make's 100 s synthetic WAV with
+# the synthetic analysis; tests/fillorder_check.py --stop LOG reads the log. The stick pulled after the window filled round 50 s, so that
+# nothing more is decoded: REV plays back to the window's lowest frame (about 22 s) and stops there, silent, with no window underrun and no
+# re-centre; forwards again, it plays on from the held frame.
+0     QUANT 0
+0     PLAY
+100   SEEK 50000              # the needle to 50 s: the window re-centres there and fills (behind and ahead)
+3000  USB 0                   # the stick pulled: nothing more decoded, the window holds what it has
+2000  FRAMEREC 1              # the per-frame record on (its frames count the renders the silent stop holds)
+3100  REV 1                   # backwards at 1x to the window's lowest frame
+27000 ZOOM                    # (its trace line: held there)
+27500 ZOOM                    # (still held: silent, nothing decoded below)
+28000 REV 0                   # forwards from the held frame
+29000 ZOOM                    # (a second later: played on from there)
+29200 FRAMEREC 0              # the record written beside the shots
+29500 END

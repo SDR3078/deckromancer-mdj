@@ -1,0 +1,13 @@
+# MDJ_KEYMAP.txt in the player (Addendum 58 review F6, F22, F36; verify.sh writes the file into a copy of the stick and runs this
+# with --unit 0x05 and MDJ_SIM_TRACE=1). The file is as Notepad saves it, a UTF-8 BOM and CRLF line ends: it maps CUE=B0:0 (bank 0
+# at ADC 0, a position of the stock app's play control) on line 1, unmaps LOOP_IN with a tab and a comment after the '-', and has
+# a value with trailing junk and an LED bit out of range, each logged by its line number. The unit type's defaults come after
+# the file, as on the device, and must leave LOOP_IN unmapped: its position (bank 2 at 805) presses nothing (F6). The first
+# record is idle, and the state before it must be idle too: a zeroed one is bank 0 at ADC 0, and CUE had an edge there (F36).
+#   expected key edges, in order: CUE down, CUE up, HOT1 down, HOT1 up
+0     LOAD    134
+500   LADDER  -1 0 200
+1000  LADDER  2 805 200
+1500  LADDER  0 0 200
+2000  LADDER  0 1835 200
+2500  END

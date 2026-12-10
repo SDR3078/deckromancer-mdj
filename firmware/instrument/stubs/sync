@@ -1,0 +1,4 @@
+#!/bin/sh
+# TEST STUB for the sync applet (never shipped): counts the calls (SAFETY B5: each sync commits the settings UBIFS).
+{ echo "CALL sync"; echo "END"; } >> /stub_all.log
+exit 0

@@ -1,0 +1,17 @@
+# ms  event  args        — MEMORY / DELETE / hot loop + write-back on the synthetic 128 BPM track
+#   expected: 2 cue writes (debounced one ~1.5 s after the last change, then one at unload)
+200   SEEK  2000
+300   CUE_DOWN
+400   CUE_UP
+500   MEM
+600   PLAY
+1500  LOOP  4
+1600  HOT   2 0
+1700  MEM
+1800  LOOP_EXIT
+2000  HOT   0 0
+2100  SHOT  sim_cues_set.ppm
+4000  SEEK  2010
+4100  MEMDEL
+4200  SHOT  sim_cues_del.ppm
+4300  END

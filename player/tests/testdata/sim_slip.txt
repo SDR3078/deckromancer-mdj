@@ -1,0 +1,15 @@
+# SLIP PAUSE (FINDINGS Addendum 52) on the synthetic track (--track ...), trace on (MDJ_SIM_TRACE=1):
+#   slip on, play, hot cue A set at 1.5 s; PLAY at 2.0 s = slip pause: the position holds while the shadow runs on (SLIP shown red); a hot cue
+#   pressed meanwhile plays from it and its release goes back to silence; PLAY at 4.0 s lands ~2.0 s further on, playing.
+#   expected (trace lines): pos at 2.5 s == pos at 2.0 s, shadow ahead; after the PLAY at 4.0 s pos ~= pos(2.0 s) + 2.0 s of frames, playing 1, slipping 0
+300   PLAY
+1000  SLIP  1
+1500  HOT   0 0
+2000  PLAY
+2500  TIME
+3000  HOT   0 0
+3200  HOT_UP 0
+3400  TIME
+4000  PLAY
+4100  TIME
+4500  END

@@ -1,0 +1,66 @@
+# the screen copied to the panel only where it changed (test player C). verify.sh runs it with MDJ_SIM_FPS=25 --unit 0x0d on a copy of
+# the stick layout: a frame every 40 ms of the sim's time, drawn by the player and presented through mdj_fb_flip to a model of fb0,
+# turned 180 degrees as on the MDJ-900; FRAMES logs the flips since the last FRAMES, and after every flip the model must hold the frame.
+# tests/frames_check.py reads the log: track A playing 10 s (the waveform moving), paused 5 s, the browser 5 s with BROWSE turned a row
+# every 100 ms, then 5 s idle.
+0     LOAD    134
+200   FRAMES
+300   PLAY
+10300 FRAMES
+10400 PLAY
+15400 FRAMES
+15500 SCREEN  browse
+16000 FRAMES
+16100 ROTARY  1
+16200 ROTARY  1
+16300 ROTARY  1
+16400 ROTARY  1
+16500 ROTARY  1
+16600 ROTARY  1
+16700 ROTARY  1
+16800 ROTARY  1
+16900 ROTARY  1
+17000 ROTARY  1
+17100 ROTARY  1
+17200 ROTARY  1
+17300 ROTARY  1
+17400 ROTARY  1
+17500 ROTARY  1
+17600 ROTARY  1
+17700 ROTARY  1
+17800 ROTARY  1
+17900 ROTARY  1
+18000 ROTARY  1
+18100 ROTARY  1
+18200 ROTARY  1
+18300 ROTARY  1
+18400 ROTARY  1
+18500 ROTARY  1
+18600 ROTARY  1
+18700 ROTARY  1
+18800 ROTARY  1
+18900 ROTARY  1
+19000 ROTARY  1
+19100 ROTARY  1
+19200 ROTARY  1
+19300 ROTARY  1
+19400 ROTARY  1
+19500 ROTARY  1
+19600 ROTARY  1
+19700 ROTARY  1
+19800 ROTARY  1
+19900 ROTARY  1
+20000 ROTARY  1
+20100 ROTARY  1
+20200 ROTARY  1
+20300 ROTARY  1
+20400 ROTARY  1
+20500 ROTARY  1
+20600 ROTARY  1
+20700 ROTARY  1
+20800 ROTARY  1
+20900 ROTARY  1
+21000 ROTARY  1
+21100 FRAMES
+26100 FRAMES
+26200 END

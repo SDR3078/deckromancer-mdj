@@ -1,0 +1,83 @@
+# key blips at the device's pass rate (Addendum 58 second review S2 and third review rest-2; tests/stall_check.py --trim --unjudged,
+# run with sync_trim_us=3000 and 20000 at MDJ_SIM_PERIOD=96 and at 20000 at the gate's 512-frame blocks), test player 5's
+# scenario (Sander's decision of 2026-11-21, DECISIONS Q133; FINDINGS Addendum 76 §11): track A (122 BPM) plays, master tempo
+# off, every event on a grid of 1536 frames (a block end at 96 and at 512 frames: the three runs land alike). Aimed at beats by
+# tests/stall_gen.py (kssteps): KEYSHIFT +7 for 3072 frames, the stretcher's first sequence played frame for frame, KEYSHIFT 0
+# landing the clock on the frame heard, 1531 frames (34.7 ms) ahead of the output clock's estimate — a seam — 932-1018 frames
+# after the beat: the first pass after the DAC passes the beat sees it queued, the successor past it, and the beat heard by that
+# estimate 34.7 ms before (more than either trim): it must be left unjudged and go at its time, before the seam reaches the DAC
+# (judged at that seam it was dropped as superseded although on time: S2). Steering blips between beats (KEYSHIFT +5 to +12,
+# no beat pending) move the next beat on the grid. Last, rest-2: MASTER TEMPO on at key 0 and KEYSHIFT +6 before the
+# stretcher's first splice: from it the input rendered before the step plays at 0.71 of the track's rate, a period 1/16 or more
+# off the tempo, reaching the DAC 640-740 frames after a beat (the trim 20 ms): judged at that rate the beat came out heard
+# already and was dropped as superseded although on time. Every beat must go out as it is heard: none early or late, none lost,
+# none superseded. (The session before test player 5, the key stepped every 300 ms with master tempo on, left seams only through
+# the WSOLA-era book-keeping and reaches neither rule with the SoundTouch keylock.)
+#
+0     LOAD   134
+313   PLAY
+1915  KEYSHIFT 8
+1985  KEYSHIFT 0  # (a steering blip: no beat near it)
+2194  KEYSHIFT 7
+2263  KEYSHIFT 0  # beat 5: its first pass after the DAC passes it sees the seam queued, 999 frames on: heard 1531 frames earlier by it -> not judged
+3308  KEYSHIFT 9
+3378  KEYSHIFT 0  # (a steering blip: no beat near it)
+3587  KEYSHIFT 7
+3657  KEYSHIFT 0  # beat 8: its first pass after the DAC passes it sees the seam queued, 972 frames on: heard 1531 frames earlier by it -> not judged
+4702  KEYSHIFT 9
+4771  KEYSHIFT 0  # (a steering blip: no beat near it)
+4980  KEYSHIFT 7
+5050  KEYSHIFT 0  # beat 11: its first pass after the DAC passes it sees the seam queued, 990 frames on: heard 1531 frames earlier by it -> not judged
+6095  KEYSHIFT 9
+6164  KEYSHIFT 0  # (a steering blip: no beat near it)
+6373  KEYSHIFT 7
+6443  KEYSHIFT 0  # beat 14: its first pass after the DAC passes it sees the seam queued, 965 frames on: heard 1531 frames earlier by it -> not judged
+7488  KEYSHIFT 9
+7558  KEYSHIFT 0  # (a steering blip: no beat near it)
+7767  KEYSHIFT 7
+7836  KEYSHIFT 0  # beat 17: its first pass after the DAC passes it sees the seam queued, 983 frames on: heard 1531 frames earlier by it -> not judged
+8881  KEYSHIFT 9
+8951  KEYSHIFT 0  # (a steering blip: no beat near it)
+9160  KEYSHIFT 7
+9229  KEYSHIFT 0  # beat 20: its first pass after the DAC passes it sees the seam queued, 999 frames on: heard 1531 frames earlier by it -> not judged
+10274 KEYSHIFT 9
+10344 KEYSHIFT 0  # (a steering blip: no beat near it)
+10553 KEYSHIFT 7
+10623 KEYSHIFT 0  # beat 23: its first pass after the DAC passes it sees the seam queued, 972 frames on: heard 1531 frames earlier by it -> not judged
+11668 KEYSHIFT 9
+11737 KEYSHIFT 0  # (a steering blip: no beat near it)
+11946 KEYSHIFT 7
+12016 KEYSHIFT 0  # beat 26: its first pass after the DAC passes it sees the seam queued, 992 frames on: heard 1531 frames earlier by it -> not judged
+13061 KEYSHIFT 9
+13130 KEYSHIFT 0  # (a steering blip: no beat near it)
+13339 KEYSHIFT 7
+13409 KEYSHIFT 0  # beat 29: its first pass after the DAC passes it sees the seam queued, 965 frames on: heard 1531 frames earlier by it -> not judged
+14454 KEYSHIFT 9
+14524 KEYSHIFT 0  # (a steering blip: no beat near it)
+14733 KEYSHIFT 7
+14802 KEYSHIFT 0  # beat 32: its first pass after the DAC passes it sees the seam queued, 983 frames on: heard 1531 frames earlier by it -> not judged
+15847 KEYSHIFT 9
+15917 KEYSHIFT 0  # (a steering blip: no beat near it)
+16126 KEYSHIFT 7
+16195 KEYSHIFT 0  # beat 35: its first pass after the DAC passes it sees the seam queued, 999 frames on: heard 1531 frames earlier by it -> not judged
+17240 KEYSHIFT 9
+17310 KEYSHIFT 0  # (a steering blip: no beat near it)
+17519 KEYSHIFT 7
+17589 KEYSHIFT 0  # beat 38: its first pass after the DAC passes it sees the seam queued, 975 frames on: heard 1531 frames earlier by it -> not judged
+18634 KEYSHIFT 9
+18703 KEYSHIFT 0  # (a steering blip: no beat near it)
+18912 KEYSHIFT 7
+18982 KEYSHIFT 0  # beat 41: its first pass after the DAC passes it sees the seam queued, 992 frames on: heard 1531 frames earlier by it -> not judged
+20027 KEYSHIFT 9
+20096 KEYSHIFT 0  # (a steering blip: no beat near it)
+20305 KEYSHIFT 7
+20375 KEYSHIFT 0  # beat 44: its first pass after the DAC passes it sees the seam queued, 966 frames on: heard 1531 frames earlier by it -> not judged
+21420 KEYSHIFT 9
+21490 KEYSHIFT 0  # (a steering blip: no beat near it)
+21699 KEYSHIFT 7
+21768 KEYSHIFT 0  # beat 47: its first pass after the DAC passes it sees the seam queued, 984 frames on: heard 1531 frames earlier by it -> not judged
+22813 KEYSHIFT 6
+22848 KEYSHIFT 0  # (a steering blip: no beat near it)
+23127 MT     1
+23161 KEYSHIFT 6  # beat 50: heard 715 frames before the stretcher's first splice, from which it plays the input rendered before the step at 0.71 of the track's rate: rest-2
+29000 END

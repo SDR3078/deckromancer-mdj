@@ -1,0 +1,6 @@
+# ms  event  args  — run as an MDJ-500 (--unit 0x15, the driver's "MDJ_250"; 0x11 = MDJ-600 behaves the same): 4 hot cue pads, no jog display; pads E-H do not exist
+300   PLAY
+2000  HOT   0 0
+2500  HOT   5 0
+3000  SHOT  mdj500_deck.ppm
+3500  END

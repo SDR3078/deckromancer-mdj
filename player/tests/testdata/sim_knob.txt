@@ -1,0 +1,26 @@
+# the START and STOP TIME knobs through the player (test player 6c; DECISIONS W46, Q180, and Q181 since its follow-up: two knobs, like the CDJ;
+# src/mdj_knob.h; FINDINGS Addendum 80 §5, §10): verify.sh runs it on the synthetic track with --unit 0x0d (an MDJ-900: the knobs count) and
+# MDJ_SIM_PERIOD=256, beside tests/backspin_check.py's traces (--make), whose pause.csv is a PAUSE 300 ms in and a PLAY 1.7 s later, and once
+# more on a 48 kHz track (the ramps counted in output frames); tests/knob_check.py reads the log. KNOB k0 k1 k2 puts the three knob bytes into
+# every record from then on and reads one; KNOBCAL text puts text into the calibration's file beside the shots (/tmp/mdj_knobcal on the unit)
+# and the main loop looks at it; KNOBCALGONE removes it; VSA m sets VINYL SPEED ADJUST, which routes nothing on a unit with the knobs. Since
+# test player 6d (FINDINGS Addendum 81 §5) each knob's default range is 0-254, the ends the unit reads: its bytes 127 and 191 are the CDJ's 128
+# and 192 (v = 255 k / 254, rounded); with 6c's 0-255 they were 127 and 191 (329 and 1,367 ms).
+0     PLAY
+100   KNOB 127 0 0           # START (knob[0]) at 127, the CDJ's 128: 330 ms; STOP (knob[1]) at 0: instant; the raw line
+300   KNOB 128 0 0           # moved within the second: no line yet
+600   KNOB 127 0 0           # back to what was logged: none
+900   KNOB 64 0 0            # within the second still: none
+1300  KNOB 64 0 0            # a read more than a second after the last line: the line for 64 0 0 (START 60 ms, STOP instant)
+1500  JOGFILE pause.csv      # the brake at once, the start at 60 ms
+5300  KNOB 64 191 7          # STOP at 191, the CDJ's 192: 1,411 ms
+5600  VSA 1                  # VINYL SPEED ADJUST on TOUCH: nothing on an MDJ-900 (the CDJ-2000NXS2 has no such setting)
+5800  JOGFILE pause.csv      # the brake at 1,411 ms, the start at 60 ms
+9500  KNOBCAL start 3 0 255  # not a calibration (a byte 3): ignored
+9550  KNOBCAL 1 0 255        # 6c's one-knob line: ignored
+9600  KNOBCAL start 1 128 0  # START reads knob[1] (191), turned round on 128-0: below its 0, instant; STOP at its default (knob[1], 0-254)
+9700  VSA 0
+9800  JOGFILE pause.csv      # the brake at 1,411 ms, the start at once
+13500 KNOBCALGONE            # the file gone: the defaults again, START knob[0] at 64 (60 ms), STOP knob[1] at 191 (1,411 ms)
+13800 JOGFILE pause.csv      # the brake at 1,411 ms, the start at 60 ms
+17500 END
