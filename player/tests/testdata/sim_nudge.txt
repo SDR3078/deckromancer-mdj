@@ -1,0 +1,25 @@
+# the nudge through the player, level A only (test player 6b's, DECISIONS Q154, Q155, Q170; since test player 6c the one level, exactly the
+# CDJ, Q174); verify.sh runs it on the synthetic track with --unit 0x0d and MDJ_SIM_PERIOD=256, the device's period; tests/nudge_check.py
+# reads the log and the jog recorder's file. PUSH dps ms turns the jog at dps degrees a second for ms, read every 1 ms through the real
+# decode and the reader's step, its count the driver's every 6 ms. NUDGELEVEL and NUDGEGONE drove 6b's level switch (its file in /tmp,
+# letters shown blind); the switch is gone, so they are unknown events here and every push stays at level A (6b's player switched to B
+# and C at them). The jog recorder runs throughout: its state records carry the level, A. Only the PUSHes read the jog, so the nudge's
+# clock, whose fixed 60 ms blocks the movement check counts in, starts each push 550 ms after the last one's start (the player's line names it).
+0     PLAY
+100   JOGREC  1
+200   PUSH    180 400       # the CDJ's 4.8 %
+1000  NUDGELEVEL 2 K        # 6b's level B: gone, nothing changes
+1100  PUSH    180 400       # still level A, 4.8 % (6b's B: 6.6 %)
+1850  NUDGEGONE             # gone too
+2300  NUDGELEVEL 3 q        # 6b's level C: gone
+2400  PUSH    180 400       # still level A (6b's C: 3.2 %)
+3300  PUSH    90 400        # under the dead zone: nothing at all
+4100  NUDGELEVEL 2 Z        # 6b's level B again: gone
+4200  PUSH    90 400        # still nothing (6b's B bent it 1.2 %)
+5100  MT      1
+5200  PUSH    180 400       # with keylock: the same shift, the key kept (the tempo through the stretcher)
+6000  MT      0
+6100  PUSH    -180 400      # a turn back: the same, back
+6800  PUSH    180 1000      # 1 s: against the CDJ's own shift for it, 46.2 ms (the emulator; the main tree's FINDINGS Addendum 68)
+8100  JOGREC  0
+8200  END

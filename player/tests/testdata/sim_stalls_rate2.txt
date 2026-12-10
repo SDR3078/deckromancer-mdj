@@ -1,0 +1,54 @@
+# the same with a jog nudge in the window (the platter turned untouched while playing), from the stall's start (Addendum 58's fourth
+# review, player4-1; tests/stall_check.py --rate). Since test player 6b the nudge is the CDJ's (src/mdj_nudge.h): it bends only while the
+# last whole 60 ms block of the reads' clock saw the jog turn 4.67 degrees (27 counts of the 2048 a turn), faster than 100 degrees a
+# second, so the single JOG of 10 counts that gave the old nudge its +10 % bent nothing: the platter turns here at 4 counts every 2 ms
+# (352 degrees a second: +15.12 %) from 2670 ms, the nudge's clock starting at the first read, so that its first block ends at 2728 ms
+# and the bend runs from there to ~20 ms after the last count, inside the stall's window as before
+0     LOAD      134
+300   PLAY
+2670  JOG       4 0
+2672  JOG       4 0
+2674  JOG       4 0
+2676  JOG       4 0
+2678  JOG       4 0
+2680  JOG       4 0
+2682  JOG       4 0
+2684  JOG       4 0
+2686  JOG       4 0
+2688  JOG       4 0
+2690  JOG       4 0
+2692  JOG       4 0
+2694  JOG       4 0
+2696  JOG       4 0
+2698  JOG       4 0
+2700  JOG       4 0
+2702  JOG       4 0
+2704  JOG       4 0
+2706  JOG       4 0
+2708  JOG       4 0
+2710  JOG       4 0
+2712  JOG       4 0
+2714  JOG       4 0
+2716  JOG       4 0
+2718  JOG       4 0
+2720  JOG       4 0
+2722  JOG       4 0
+2724  JOG       4 0
+2726  JOG       4 0
+2728  STALL     5     # beat 6 at 2785217 us: comes 783 us before the stall ends -> superseded, counted
+2728  JOG       4 0
+2730  JOG       4 0
+2732  JOG       4 0
+2734  JOG       4 0
+2736  JOG       4 0
+2738  JOG       4 0
+2740  JOG       4 0
+2742  JOG       4 0
+2744  JOG       4 0
+2746  JOG       4 0
+2748  JOG       4 0
+2750  JOG       4 0
+2752  JOG       4 0
+2754  JOG       4 0
+2756  JOG       4 0
+3600  END

@@ -1,0 +1,9 @@
+# a stall with a fader step in its window (Addendum 58's fourth review, player4-1): sim_stalls.txt's first STALL, master tempo
+# off, and PITCH +10 % 38 ms into it. Before the stretch-0 rate check was limited to the stretcher in the render path, the step
+# (at the DAC a buffer later) read as the stretcher's transient, the beat was not judged, and it went out as late as the stall
+# (tests/stall_check.py --rate)
+0     LOAD      134
+300   PLAY
+2728  STALL     5     # beat 6 at 2785217 us: comes 783 us before the stall ends -> superseded, counted
+2766  PITCH     10
+3600  END

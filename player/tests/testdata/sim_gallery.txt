@@ -1,0 +1,48 @@
+# screen gallery on the stick layout (default settings): browser, playlists, deck in every state. --shots DIR, --stick DIR
+0     SCREEN browse
+10    SHOT  g01_browser.ppm
+20    ROTARY 6
+30    SHOT  g02_browser_scrolled.ppm
+40    SORT
+50    SHOT  g03_browser_by_artist.ppm
+60    PLAYLISTS
+70    SHOT  g04_playlists.ppm
+80    OPEN
+90    SHOT  g05_playlist.ppm
+100   LOAD  522
+110   SCREEN deck
+120   SHOT  g06_loaded_autocue.ppm
+200   PLAY
+2000  SHOT  g07_playing_rgb.ppm
+2100  WAVE
+2200  SHOT  g08_playing_3band.ppm
+2300  LOOP  4
+3000  SHOT  g09_loop_4beats.ppm
+3100  LOOP_EXIT
+3200  WAVE
+3300  MT 1
+3400  PITCH 6
+4400  SHOT  g10_master_tempo.ppm
+4500  MT 0
+4600  PITCH -4
+4700  SLIP 1
+4800  TOUCH 1
+4850  JOG   -60 1
+4900  JOG   -60 1
+4950  JOG   -60 1
+5000  SHOT  g11_slip_scratch.ppm
+5050  TOUCH 0
+5100  SLIP 0
+5200  PITCH 0
+5300  ZOOMSET 0
+5400  SHOT  g12_zoom_8s.ppm
+5500  ZOOMSET 3
+5600  SHOT  g13_zoom_3s.ppm
+5700  ZOOMSET 1
+5800  HOT   0 0
+6300  SHOT  g14_hotcue_a.ppm
+6400  LOAD  134
+6500  SHOT  g15_trackA_cued.ppm
+6600  PLAY
+8000  SHOT  g16_trackA_playing.ppm
+8100  END

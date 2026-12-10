@@ -1,0 +1,113 @@
+# ms  event  args — BEAT SYNC / MASTER / KEY SYNC over Pro DJ Link (Addendum 55) against the sim's player 2 (a CDJ as far as the sync goes:
+#                  its status every 200 ms, a beat packet at each of its beats, the master handoff answers — src/mdj_player.c app_sim_peer_step).
+#                  PEER bpm x100, grid origin ms, playing, master, key index (15 = C), key shift; PEERREQ = its MASTER button while we are master;
+#                  PEERCTL = a mixer's sync control (0x10 SYNC on, 0x20 off, 0x01 become master); PEERGONE = it falls silent; TRACE = a trace point.
+#   Track A (id 134: 122 BPM, Fm) plays; player 2 plays 128 BPM as master. SYNC while playing (the tempo catch); pause, PLAY in phase; KEY SYNC
+#   (Fm -> Am, the relative of C); pause, PLAY in phase with the key shift on; the fader parked while synced, SYNC off arms the takeover, the
+#   fader through it takes over; MASTER while player 2 has it: the request, its yield, our takeover, it lets go; KEY SYNC off, a key shift by
+#   hand; MASTER released (nobody master); SYNC with no master asks player 2 to be master (sync control 01) and follows it; player 2's track
+#   ends: it hands master to us (the unsolicited handoff) at the synced tempo, the fader takes over only through it; player 2 plays a new
+#   track; MASTER released with our SYNC button still on: we ask it to be master and follow; the master jumps half a beat while playing (the
+#   hold band, no 8 % swing); SYNC off then MASTER: the parked tempo kept exactly (the takeover stays armed), the fader moved away from it
+#   leaves it, moved through it takes over; player 2 asks for master (PEERREQ): we yield and stay free at our tempo; a mixer: SYNC on,
+#   become master, SYNC off (kept while master); MASTER released, SYNC again; player 2 falls silent while master: 8 s later (not 7) we take
+#   master (Addendum 55 review finding 2: a player of ours loading a long track is silent for seconds).
+0     LOAD  134
+100   PEER  12800 100 1 1 15
+300   PLAY
+1000  SYNC
+1400  TRACE
+1800  TRACE
+2200  TRACE
+2600  TRACE
+3000  TRACE
+3400  TRACE
+3800  TRACE
+4200  TRACE
+4600  TRACE
+4900  TRACE
+5000  PLAY
+5300  TRACE
+5500  PLAY
+5700  TRACE
+6000  SHOT  sync_locked.ppm
+6100  KEYSYNC 1
+6500  TRACE
+6900  TRACE
+7000  SHOT  sync_key.ppm
+7200  PLAY
+7300  TRACE
+7600  PLAY
+7700  TRACE
+8000  PITCH 3
+8100  SYNC
+8200  PITCH 6
+8500  TRACE
+9000  MASTER
+9300  TRACE
+9500  SHOT  sync_master.ppm
+10000 KEYSYNC 0
+10100 KEYSHIFT -3
+10200 MASTER
+10300 SYNC
+10500 TRACE
+10900 TRACE
+11300 TRACE
+11700 TRACE
+12100 TRACE
+12500 TRACE
+12900 TRACE
+13300 TRACE
+13700 TRACE
+14100 TRACE
+14500 TRACE
+14900 TRACE
+15300 TRACE
+15700 TRACE
+16000 PEER  0 -1 0 1 15
+16100 SHOT  sync_handover.ppm
+16200 PITCH 7
+16300 PITCH 4
+16500 PEER  12800 100 1 0 15
+16600 MASTER
+16700 TRACE
+17100 TRACE
+17500 TRACE
+17900 TRACE
+18000 PEER  12800 330 1 1 15
+18400 TRACE
+18800 TRACE
+19200 TRACE
+19600 TRACE
+20000 TRACE
+20400 TRACE
+20800 TRACE
+21000 SYNC
+21100 MASTER
+21200 SHOT  sync_master_kept.ppm
+21300 PITCH 5
+21400 PITCH 2
+21500 PEERREQ
+21600 TRACE
+21700 PEERCTL 0x10
+21800 TRACE
+22200 PEERCTL 0x01
+22400 TRACE
+22500 PEERCTL 0x20
+22600 MASTER
+22700 SYNC
+23000 TRACE
+23400 TRACE
+23800 TRACE
+24200 TRACE
+24600 TRACE
+25000 TRACE
+25400 TRACE
+25800 TRACE
+26000 PEERGONE
+26400 TRACE
+27600 TRACE
+28600 TRACE
+33000 TRACE
+34500 TRACE
+35500 END

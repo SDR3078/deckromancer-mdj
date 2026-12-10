@@ -1,0 +1,39 @@
+# ms  event  args — the player on a real network (sim --net, paced to the wall clock: tests/prolink_interop.py runs it in a network namespace
+#                  against tools/mdj_prolink_peer.py as player 2, a CDJ at 128 BPM that is MASTER; Addendum 55). track A (122 BPM) plays from
+#                  0.5 s; our number is claimed meanwhile; SYNC at 5 s (follow player 2: its status and beat packets over UDP, kernel
+#                  receive times); MASTER at 15 s (the takeover request, its yield, our status takes over); player 2 asks for master back at
+#                  24 s (its --request-at): we yield and, our SYNC button being on, follow it again.
+0     LOAD  134
+500   PLAY
+5000  SYNC
+6000  TRACE
+7000  TRACE
+8000  TRACE
+9000  TRACE
+10000 TRACE
+10500 TRACE
+11000 TRACE
+11500 TRACE
+12000 TRACE
+12500 TRACE
+13000 TRACE
+13500 TRACE
+14000 TRACE
+14500 TRACE
+15000 MASTER
+16000 TRACE
+17000 TRACE
+18000 TRACE
+19000 TRACE
+20000 TRACE
+21000 TRACE
+22000 TRACE
+23000 TRACE
+24000 TRACE
+25000 TRACE
+26000 TRACE
+27000 TRACE
+28000 TRACE
+29000 TRACE
+29500 TRACE
+30000 END

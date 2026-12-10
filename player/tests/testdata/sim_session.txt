@@ -1,0 +1,25 @@
+# ms  event  args        — a scripted session on the synthetic 128 BPM track (12 s)
+0     PLAY
+500   SHOT  sim_playing.ppm
+1500  LOOP  4
+3000  SHOT  sim_loop.ppm
+3500  LOOP_EXIT
+4000  HOT   0 0
+4500  SHOT  sim_hot_a.ppm
+5000  PITCH 8
+5500  MT    1
+6500  SHOT  sim_mt.ppm
+7000  TOUCH 1
+7010  JOG   -40 1
+7100  JOG   -40 1
+7200  TOUCH 0
+7800  SLIP  1
+8000  LOOP  2
+9000  LOOP_EXIT
+9200  SHOT  sim_slip.ppm
+9500  CUE_DOWN
+9800  CUE_UP
+10000 ZOOM
+10200 SHOT  sim_zoom.ppm
+10500 SEEK  11500
+11800 END

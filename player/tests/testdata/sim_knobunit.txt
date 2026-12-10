@@ -1,0 +1,11 @@
+# the START and STOP TIME knobs on a unit with them and on one without (test player 6c and its follow-up; DECISIONS Q181; src/mdj_knob.h): verify.sh
+# runs it with --unit 0x0d (the MDJ-900: the STOP knob's 330 ms brake and the START knob's 1,411 ms start, VINYL SPEED ADJUST routing nothing)
+# and with --unit 0x15 (the MDJ-500: the settings' brake_ms 500 and start_ms 250, and their VINYL SPEED ADJUST, as before), beside
+# tests/backspin_check.py's traces (--make); tests/knob_check.py --unit reads the two logs.
+0     PLAY
+100   KNOB 191 127 0         # START (knob[0]) at 191, the CDJ's 192 on the default 0-254 (test player 6d): 1,411 ms; STOP (knob[1]) at 127: 330 ms
+200   BRAKE 500 250          # the settings' times
+300   VSA 1                  # VINYL SPEED ADJUST on TOUCH: on the MDJ-500 the let-go plays at once; on the MDJ-900 nothing
+1500  JOGFILE pause.csv      # a PAUSE 300 ms in, a PLAY 1.7 s later
+5500  JOGFILE rest.csv       # a hand resting 1 s on the playing deck (300-1300 ms in): the brake, then the let-go
+9000  END

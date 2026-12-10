@@ -1,0 +1,13 @@
+# Memory of the 240-minute library session, sampled every second (2026-10-12, Addendum 47).
+# The 4-hour soak reported the 64-bit glibc host build's library-session peak at 27 MB (20 MB in the 60-minute run).
+# The same session, its VmRSS sampled once a second, four ways:
+#   glibc_default     125 samples: 25%  19312 kB, 50%  19312 kB, 75%  27204 kB, last  27204 kB, max  27204 kB
+#   glibc_arena1      125 samples: 25%  19312 kB, 50%  19312 kB, 75%  27204 kB, last  27204 kB, max  27204 kB
+#   glibc_fixed_mmap  127 samples: 25%  16264 kB, 50%  17016 kB, 75%  16596 kB, last   9540 kB, max  17556 kB
+#   musl32            163 samples: 25%  16332 kB, 50%  16552 kB, 75%  16560 kB, last  16564 kB, max  16664 kB
+# glibc_default: ~19.3 MB, then ONE step to 27.2 MB about 80 s into the 125-s run (two thirds in), flat after it.
+# glibc_arena1 (MALLOC_ARENA_MAX=1): the same step: not per-thread arenas.
+# glibc_fixed_mmap (GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072): no step; RSS goes up and down, ends at 9.5 MB.
+# musl32 (the 32-bit static musl build, the box's allocator): flat at ~16.5 MB for the whole 4 hours.
+# So the step is glibc's dynamic mmap threshold (after the first large block is freed, later ones stay in the heap),
+# not a leak; the box's allocator shows no growth. soak_run.py's comment in its memory leg says the same.

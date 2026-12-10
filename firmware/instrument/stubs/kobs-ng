@@ -1,0 +1,14 @@
+#!/bin/sh
+# TEST STUB for /usr/bin/kobs-ng (never shipped): records the exact argv, one line each, and the cwd; fakes output.
+L="CALL kobs-ng
+CWD `pwd`"; for a in "$@"; do L="$L
+ARG<$a>"; done; L="$L
+END"
+echo "$L" >> /stub_calls.log; echo "$L" >> /stub_all.log      # the box's BusyBox has no tee
+case "$1" in
+  dump)    echo "mtd: opening: \"/dev/mtd0\""; echo "Firmware: image #0 @ 0x80000 size 0xb22000 - available 0x9c0000"
+           echo "Firmware: image #1 @ 0xa40000 size 0xb22000 - available 0x9c0000"; exit 0 ;;
+  extract) eval "out=\${$#}"; echo "startpage=1280, size=5700"; sleep 1
+           echo "FAKE BOOTSTREAM argv: $*" > "$out"; echo "$out: is a valid bootstream for key '00000000000000000000000000000000'"; exit 0 ;;
+esac
+echo "usage: kobs-ng [COMMAND] [ARGS]"; exit 5

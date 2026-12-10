@@ -1,0 +1,156 @@
+# verify.sh of the tree as delivered with Addendum 46 (2026-10-11): a release run with every leg required (no MDJ_DEV;
+# MDJ_CLEAR=player). Inputs: Gemini's stock cdmpnext_update_6.10.gci (d0983e3f...), the export.pdb and [track A's title]'s
+# ANLZ0000.EXT/.DAT from your_uploads/rekordbox_export, and MDJ_REAL = the real-track corpus (mdj900-real-tracks.zip)
+# laid out by player/tests/real_dir.py. Tree manifest before and after the run, as verify.sh's tree_sums computes it
+# (logs/ excluded): sha256 cfcc775f2848b6c4311f5b2caefa5694f254d4579ecb3a136a2b744d9db8dbb3.
+== 0. toolchain and inputs ==
+  PASS  the stock image is Gemini's 6.10 file (sha256 d0983e3f...)
+  PASS  zig 0.17.0 (clang 22.1.8): the compiler the released ARM binaries came from (the cross-build is deterministic)
+  PASS  the stock rootfs unpacks with the kernel's own code (firmware/extract_rootfs.sh: Linux 2.6.31 unpack_to_rootfs)
+  PASS  qemu-arm-static present (the box's BusyBox, kobs-ng and our ARM builds run under it)
+== 1. no-brick gates (docs/SAFETY.md) ==
+  PASS  brick audit (C1-C5, D1): no NAND or memory device, no flash/UBI tool, no kobs-ng/regutil, no reboot, no never-send ioctl, no ROM-bit or fuse register, no dd of= or /proc,/sys write, in anything that runs on the unit; the logger passes its pinned rules
+  PASS  the brick audit catches each of its 73 planted violations by the rule it breaks (both independent reviews' sets included: /sbin/reboot, kill -s TERM 1, killall init, ioctl numbers in any spelling or from argv, lower-case registers, device names pieced together, /proc,/sys writes through a variable, a helper or a constant, the settings UBIFS, Gemini's u and create_ubi.sh, pfiflash ...) and passes the clean tree
+  PASS  R2's list covers every flash, NAND and UBI tool the stock rootfs ships (brick_audit.py --stockroot)
+  PASS  the instrumentation rc.local (the stock one + firmware/instrument/mdj_logger.sh) passes static_rules.py: stock prefix unchanged, no $(( )), no special-built-in redirection, stock applets only, regutil with one allowlisted literal address, kobs-ng only dump/extract, mtd0 only read, writes only into the report folder
+  PASS  the static rules catch each of 31 planted mutations of the logger by the rule it breaks (arithmetic, special built-in redirection, foreign or forbidden applets, regutil writes, kobs-ng init (also after a log call), mtd0 writes, /dev/mem, '..' into the settings UBIFS, cp or mkdir outside the report folder, $( ) or `...` inside a log message, eval, env, time, nice or sh -c running another command, a sync too many, the start-only guard removed)
+== 2. ARMv5 cross-builds (musl static; deterministic) ==
+  PASS  the five binaries that go into images build: mdj_player (+libmad FPM_ARM), mdj_probe, mdj_netd, mdj_input_test, mdj_output_test
+  PASS  each is a static ARM EABI binary
+  PASS  a second build of each of the five is byte-identical (deterministic: an image's hash identifies its sources)
+  PASS  tests/deck_test.armv5 builds (static ARM EABI)
+  PASS  tests/keylock_test.armv5 builds (static ARM EABI)
+  PASS  tests/ui_test.armv5 builds (static ARM EABI)
+  PASS  tests/cues_test.armv5 builds (static ARM EABI)
+  PASS  tests/jog_test.armv5 builds (static ARM EABI)
+  PASS  tests/resample_test.armv5 builds (static ARM EABI)
+  PASS  tests/art_test.armv5 builds (static ARM EABI)
+  PASS  tests/mysetting_test.armv5 builds (static ARM EABI)
+  PASS  tests/ledproto_test.armv5 builds (static ARM EABI)
+  PASS  tests/hatch_test.armv5 builds (static ARM EABI)
+  PASS  tests/stick_test.armv5 builds (static ARM EABI)
+  PASS  stream_test.armv5 builds (libmad FPM_ARM)
+== 3. firmware images (firmware/) ==
+  PASS  SB v2 unpack + repack of stock is byte-identical; an edited section round-trips; a plain-sum checksum and a stale trailer are refused (sbv2_pack --selftest)
+  PASS  the image tooling fails closed (firmware/test_firmware.py): a non-stock input is refused; verify() catches ROM-valid changes outside the initramfs and a changed header; the cpio is read the way the kernel reads it; a build that fails verification writes nothing; the stock file is never overwritten
+  PASS  the instrumentation image builds from this tree (build_instrument_fw.py: stock rc.local from the image + the logger, the probe just built, the checker and wrapper under non-boot names)
+  PASS  ... and is BYTE-IDENTICAL to the released mdj_instrument_v2.gci (sha256 d99cfa89..., docs/RELEASES.md: the image cleared to flash)
+  PASS  the player TEST image builds and verifies (build_player_fw.py --test-only; deterministic build id): every last member == its source, kernel bytes outside the initramfs identical
+        player test image sha256 67ebe3c53eec73b1b47b9e9b46380a2f959b8090f6cb5d9867cdd8760d3b67b0 (TEST ONLY, docs/RELEASES.md)
+  PASS  the player builder refuses to run without --test-only and refuses an output name the unit's updater would list (no player image is cleared: docs/RELEASES.md)
+  PASS  both builders refuse to write over the stock file, and the instrument builder refuses an updater name too (rename the copy on the stick)
+  PASS  compared with stock, each image changes exactly its own members and removes nothing (SAFETY A5: kernel, inittab, rcS, cdmp_next, BusyBox, kobs-ng, the driver untouched)
+  PASS  the members the kernel will leave are this tree's sources and fresh builds (reviewer finding A1)
+  PASS  every image satisfies every boot-ROM rule (sbv2_pack --check: header SHA-1, zero-key DEK, 0x5a-seeded command checksums, LOAD CRCs, file SHA-1 trailer, size)
+  PASS  independent verification (firmware/imgverify, vendored, offline): Rockbox sbtoelf (two revisions) accepts every stream with the zero key; an independent tomcrypt decrypt agrees; the byte diff vs stock is confined to the initramfs; the Linux 2.6.31 kernel's OWN unpack_to_rootfs() unpacks each initramfs cleanly, last member wins
+  PASS  the unit's OWN updater accepts every image: the stock kobs-ng imgverify under qemu-arm (firmware/kobs_imgverify.sh), and refuses a copy with a damaged trailer and one with a damaged header
+  PASS  tools/mdj_report_check.py answers the Addendum 43 §4.3 gate on synthetic v2 reports: copy #1 recovered across a bad block (G1 PASS), copy #1 erased (G1 FAIL), NAND_SECONDARY_BOOT set (ALERT)
+== 4. the instrumentation logger, as the box runs it (firmware/instrument/test_logger.sh) ==
+  PASS  the members are taken out of the built image (what ships is what is tested)
+  PASS  46 checks: the stock rootfs in a chroot, the box's BusyBox ash via qemu/binfmt, rc.local start as rcS calls it, each run in its own PID namespace; no write anywhere without a stick listed in /proc/mounts as /dev/sd* rw with MDJ_DEBUG (the v1 trap: /tmp/0 and /tmp/1 as RAM dirs); the full report with exact kobs-ng/regutil argv; next boot, pulled and swapped sticks, the stock updater running, low RAM, big mtd0, a small stick, shutdown
+== 5. player: host builds + tests (player/) ==
+  PASS  deck_test builds
+  PASS  deck_test: all checks pass
+        (68 checks)
+  PASS  keylock_test builds
+  PASS  keylock: tempo 1.08 (duration, pitch) and 1.0 identity SNR >= 30 dB
+  PASS  ui_test builds
+  PASS  ui_test renders deck + browser from the real export
+  PASS  mdj_input_test / mdj_output_test compile
+  PASS  ledproto_test (Addendum 38): /dev/keyb 14-byte records are SET/CLEAR masks (not a state bitmap) replayed through a model of the driver's activeLeds; every record carries USB mux = 1 (the stick), MIDI only on request; LED walk; LED_NAME=bit keymap lines
+  PASS  cues_test: cue write-back reproduces rekordbox's own bytes, deck MEMORY/DELETE/hot-loop round trip
+  PASS  jog_test: jog center display (HT1621 rings / LED ring) frames + stock segment map
+  PASS  resample_test: 16-tap windowed sinc bit-transparent at 0%, >= 55 dB SNR, images < -45 dB
+  PASS  sinc table regenerates identically (gen/mksinc.py)
+  PASS  art_test: JPEG decoder vs Pillow (63 files, PSNR >= 38 dB), progressive rejected, scaler
+  PASS  art_test: JPEG decoder fuzz under ASan+UBSan (5 files x 300 mutations)
+  PASS  ui_test with artwork: artwork table parsed (all its rows), JPEG decoded into the deck + browser tiles (renders differ from the no-art ones)
+  PASS  the independent ANLZ reader builds (tests/anlz_read.c, used by the soak)
+  PASS  the export.pdb read by an independent reader (tests/pdb_read.py) has the [the library's size] tracks mdj_library.h reads
+  PASS  rewritten ANLZ files parse with pyrekordbox (independent parser)
+  PASS  parser fuzz (ASan+UBSan, 3x300 mutations of the real files)
+  PASS  audio-reader fuzz (Addendum 41): 500x WAV/AIFF/FLAC + ID3 + raw-header mutations through mdj_src_open/decode/seek under ASan+UBSan (a corrupt stick file must reject or play garbage, never crash)
+  PASS  TSan (Addendum 41): the lock-free SPSC audio ring (C11 __atomic acquire/release) is race-free with NO suppression; the PCM window handoff is suppressed as uniprocessor-correct-by-design (tests/tsan.supp); without the suppression TSan DOES flag the window, so the gate is real
+  PASS  fonts regenerate identically from Spleen 2.1.0 (gen/mkfonts.py)
+  PASS  mdj_checker.sh + checker_wrapper.sh syntax (host /bin/sh); the MDJ_DRYRUN decision path runs and changes nothing (Addendum 40/42)
+  PASS  mdj_probe (Addendum 40) builds warning-free and runs on the host with 0 failures (CLOCK_MONOTONIC, the SPSC ring's barrier across threads, pthreads, mmap/mprotect; SCHED_FIFO may WARN without privilege; its 12 MB malloc line is vacuous in this build: Addendum 44 §1)
+  PASS  mdj_netd (Addendum 39) builds warning-free and passes over loopback: file service (PUT/GET/LS byte-exact), log stream (backlog + live), beacon, framebuffer SHOT (exact pixels), RESTART (SIGTERMs mdj_player, arms the override), shell on a pty
+  PASS  tools/mdj_net.py (the PC client) parses and lists its commands
+  PASS  tools/mdj_net.py end to end (Addendum 41): find/ls/get/put/deploy+restart/shot(PNG)/dmesg/diag against a loopback mdj_netd
+  PASS  the boot emulator under the box's REAL BusyBox 1.15 ash + applets (Addendum 42, tests/checker_test.sh): stock boot parity, the MDJ_STOCK hatch as people write it on FAT/NTFS/superfloppy sticks that appear late, an exFAT stick not waited for in full, rc 42/43, the hand-over note surviving a crash or a watchdog kill, crash loops, the heartbeat watchdog, the override chain, a stick player over the RAM limit, a foreign 254 major, unwritable logs, nothing left mounted for stock, checker_wrapper.sh reaching stock when the checker dies (parse error, missing, killed with a player running), no special-builtin redirection
+  PASS  boot soak under the REAL BusyBox (Addendum 42, tests/boot_soak.py): 24 randomised boots end where an independent model of the policy says
+  PASS  the boot emulator under dash with ONLY the stock BusyBox applet set (the same scenarios)
+  PASS  libmad + mdj_mp3: stream_test (window 8/3, 12/4, 60/20) passes
+  PASS  mdj_player builds (host) and the scripted session self-checks against a sequential decode
+  PASS  hatch_test (Addendum 42): EJECT/SHIFT active-low, TOUCH driver-inverted; SHIFT+EJECT held 3 s hands over on the RELEASE (never while held), or at 10 s if never released; armed only after both were seen released; MDJ_STOCK* matched as people write it, ._MDJ_STOCK not
+  PASS  stick_test (Addendum 42): the player's walk over the stick's block devices = the checker's: every sd* disk in name order, partitions in number order, the whole disk only without partitions, udev's node only with sysfs' numbers else our own, never mtd/loop/mmc
+  PASS  the player hands the unit back through its REAL input path (sim BUTTONS: raw 43-byte records): SHIFT+EJECT 3.2 s then released -> 'RELEASE' prompt, exit 42; held 4.5 s and NOT released -> no hand-over yet; never armed -> none; held 10 s -> exit 42; MDJ_STOCK on the stick -> exit 42
+  PASS  the device path fails FAST when it cannot drive the hardware (Addendum 42): exit 43 naming what is missing, the heartbeat file gone at exit (MDJ_SYSBLOCK: the host's own disks are never looked at)
+  PASS  /dev/keyb and /dev/vfd are opened ONCE each (reviewer finding B1: every cdmp_drv device is single-open); with keyb held elsewhere it exits 43 naming EBUSY; while this device-path run lasts, no open/fopen/creat of a NAND or memory device happens, by any path spelling, symlink or device number, and nothing is opened for writing under /proc or /sys (tests/single_open_test.sh + shim, whose own refusals are tested first; the brick audit covers the code as a whole)
+  PASS  src_test (Addendum 36): WAV/AIFF readers on a written matrix (8/16/24/32-bit, float32, mono, LE/BE, AIFF-C sowt, EXTENSIBLE), exact seeks, offline/reopen; FLAC + 24-bit AIFF decode bit-exactly to the WAV of the same audio, 300 exact seeks without a seek table
+  PASS  second session (reverse, beat jump, beat loop sizes, settings persist + reload)
+  PASS  cue write-back session: MEM/MEMDEL/hot loop written to the ANLZ copies (debounced + on unload)
+  PASS  jog display in the sim: HT1621 frames written, audio identical to the run without it
+  PASS  MDJ-500 profile in the sim (--unit 0x15 and 0x11): 4 pads (pad F ignored), no jog-display frames, screen renders
+  PASS  cues_test under ASan+UBSan
+  PASS  deck/stream/player under ASan+UBSan (libmad with -fwrapv)
+  PASS  mysetting_test: rekordbox My Settings files (rekordcrate reference export) parse field-exact, CRC-16/XMODEM rejects corruption, the writer reproduces them byte for byte, key names classic<->alphanumeric
+== 6. real rekordbox export (MDJ_REAL=dir with [track A's title]|[track C's title]|[track B's artist] .mp3/.DAT/.EXT/.2EX, a46[_m].jpg, a179[_m].jpg, stick/) ==
+  PASS  axis_test: the player's MP3 time axis == rekordbox's on cases A, B and D (|lag| <= 2 ms, r >= 0.8)
+  PASS  mp3seek_test: 300 random seeks bit-exact on the 3 real files (VBR with tiny silent frames included)
+  PASS  stream_test on the real VBR file (window 12/4)
+  PASS  real session (cue, hot loop, 3-band, far seek, scratch, master tempo) self-checks on the real VBR track; <= 2 underruns
+  PASS  ui_test: 3-band waveform (PWV7/PWV6/PWVC) from the real .2EX renders
+  PASS  library session on the stick layout: LOAD 522 / LOAD 134 resolve title, artist, artwork and ANLZ+.2EX from the pdb rows (at most the far SEEK's one underrun over both tracks)
+  PASS  settings persist on the stick (MDJ/mdj_settings.txt, 28 keys): the library session's WAVE toggles end at wave=0 and a second run loads the file; MDJ_READONLY blocks the write
+  PASS  My Settings sim: PIONEER/MYSETTING*.DAT on the stick load at mount, AUTO CUE parks at the first sound, SHIFT+MENU/MYSETTINGS reloads, MYSETTINGS_SAVE writes rekordbox's files back byte-identical
+  PASS  AUTO CUE at a dB level: the -36 dB cue is at or after the -78 dB one; auto cue off / rb_settings=0 logs nothing
+  PASS  USB hot-plug sim (Addendum 35): a 5 s pull inside the buffered audio is inaudible (bit-exact across it); a long pull plays the window out then the deck pauses itself once; the stick back -> the track reopens, PLAY resumes at the same frame, far jumps and LOADs work
+  PASS  lossless copies of the real track (ffmpeg from the reference decode): FLAC, WAV, AIFF and a 48 kHz FLAC
+  PASS  the hot-plug session on the flac copy: bit-exact against the reference across the pulls, the track reopens twice (Addendum 36)
+  PASS  the hot-plug session on the wav copy: bit-exact against the reference across the pulls, the track reopens twice (Addendum 36)
+  PASS  the hot-plug session on the aiff copy: bit-exact against the reference across the pulls, the track reopens twice (Addendum 36)
+  PASS  a 48 kHz FLAC plays at the right speed through the clock's base ratio: 100 s of output consume 4.80 M source frames (+-1 %)
+  PASS  diagnostics dump (Addendum 35): MDJ_DIAG on the stick -> MDJ/diag/0/ with report, dmesg, cpuinfo, meminfo, devices, /dev listing, sysfs attributes; the flag is renamed into the folder (one-shot); the capture prompt renders
+  PASS  CDJ behaviours sim (Addendum 35): EJECT/LOAD LOCK refuses a load while playing; play mode CONTINUE loads the next track, SINGLE stops; the end-of-track alert renders; a 500 ms vinyl brake decelerates, then pauses
+  PASS  soak (tests/soak_run.py, 5-minute sessions: random DJ traffic on the real track and the library; self-check, underruns <= far jumps, determinism, ASan+LSan, ARM under qemu, no RSS growth)
+  PASS  ui_test resolves each track's own artwork through the library ([track B's artist] -> a179, [track A's title] -> a46, [track C's title] -> none)
+  PASS  real rekordbox artwork (a46, a179, 80x80 + 240x240) decodes at >= 45 dB vs Pillow
+== 7. player: 32-bit (ILP32, like the ARM target) ==
+  PASS  deck_test as 32-bit binary passes
+  PASS  src_test as 32-bit binary passes (matrix + FLAC/AIFF pairs)
+  PASS  keylock_test as 32-bit binary passes (1.08 and 1.0)
+  PASS  cues_test as 32-bit binary passes
+  PASS  jog_test + resample_test as 32-bit binaries
+  PASS  ledproto_test as 32-bit binary passes
+  PASS  JPEG decode as 32-bit binary == 64-bit decode (bit-exact)
+  PASS  parser fuzz as 32-bit binary (3x300)
+  PASS  ui_test 32-bit render == 64-bit render
+  PASS  stream_test + mdj_player sim as 32-bit binaries; sim audio == 64-bit sim audio
+== 8. ARMv5 binaries under qemu-arm ==
+  PASS  ARMv5 jog_test, resample_test pass; JPEG decode bit-exact vs host
+  PASS  ARMv5 mdj_probe (the one in the image) runs with 0 failures: the player's startup syscalls work under this kernel (the box's is older; WARN allowed for SCHED_FIFO)
+  PASS  ARMv5 mysetting_test passes
+  PASS  ARMv5 hatch_test and stick_test pass (the hand-over gesture, the button polarity and the stick walk, as compiled for the unit)
+  PASS  ARMv5 ledproto_test passes (the records the unit will see, little-endian masks, mux = 1)
+  PASS  ARMv5 mdj_netd (the one in the image) passes netd_test: file service, log stream, beacon, framebuffer SHOT, RESTART answer as the host build does
+  PASS  ARMv5 src_test: WAV/AIFF matrix + FLAC/AIFF pairs bit-exact (dr_flac integer path, big-endian readers)
+  PASS  ARMv5 deck_test, cues_test, stream_test pass
+  PASS  ARMv5 mdj_player (the one in the image) sim self-checks against the ARM libmad decode (FPM_ARM differs from x86 by <= 1 LSB), jog frames == host
+  PASS  ARMv5 player: the real-track session self-checks against the ARM decode; ARM mp3seek_test passes
+  PASS  ARMv5 syscall audit (Addendum 41): every syscall the player/probe/netd issue exists in Linux 2.6.31, or is a musl time64 call with a legacy fallback
+        helpers needed by the headers (tests/arm_audit.c): __aeabi_idiv, __aeabi_ldivmod, __aeabi_uidiv, __aeabi_uidivmod, __aeabi_uldivmod, __aeabi_unwind_cpp_pr0, __aeabi_unwind_cpp_pr1
+  PASS  no soft-float helpers in the render/draw/parse paths (the ARM926 has no FPU)
+== 9. CPU budget on the ARM926: exact instruction counts under qemu-arm (bench/armcount.sh, Addendum 29) ==
+  PASS  cpu_bench builds for ARMv5 with symbols (per-function table)
+  PASS  deck screen frame (RGB waveform, 25 fps on the box): 614671 ARM instructions (<= 1.0 M; 2.4 M before Addendum 29)
+  PASS  master tempo (WSOLA) per second of audio: 39005133 instructions (<= 60 M; 146 M before Addendum 29)
+  PASS  MP3 decode (libmad FPM_ARM) per second of audio: 18809125 instructions (<= 30 M)
+  PASS  FLAC decode (dr_flac, integer) per second of audio: 10810643 instructions (<= 15 M; [track A's title]: 6.8 M)
+  PASS  the linked memcpy/memset/memmove are the word-wise ones from src/atomics.c, not compiler_rt's byte loops
+== 10. docs ==
+  PASS  every player file is listed in player/README.md
+  PASS  every firmware/ and tools/ script is listed in README.md
+  PASS  the run left the tree as it found it (no file, directory or link added, changed or removed outside logs/)
+
+== done: 0 failure(s), 0 skip(s) — no leg skipped: the verify.sh gate holds for any image, a player image included (docs/RELEASES.md lists what else clearing one takes) ==

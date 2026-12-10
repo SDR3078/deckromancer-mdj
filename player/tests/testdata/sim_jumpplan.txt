@@ -1,0 +1,23 @@
+# the jump plan through the player (test player 6f; DECISIONS Q199's first item, Q200's first item, Q203; FINDINGS Addendum 85): the urgency
+# rule's switch, the per-frame record, the 4 s kept before a hot cue copied into the window at a far jump onto it, and the VINYL lights.
+# verify.sh runs it with MDJ_SIM_TRACE=1, MDJ_SIM_PERIOD=512, MDJ_SIM_FPS=30 and --unit 0x0d (the MDJ-900's LED ring) on
+# tests/fillorder_check.py --make's 100 s synthetic WAV and its bigspin.csv (beside the shots), with the synthetic analysis;
+# tests/jumpplan_check.py LOG SHOTS_DIR reads the log and the record. VINYL mode (the settings' default).
+0     QUANT 0
+0     PLAY
+100   SEEK 60000              # the needle to 60 s
+200   HOT 0                   # hot cue A set there (about 60.1 s): its pre-roll built in the background, its 4 s before it too
+300   SEEK 5000               # back to 5 s, a far jump: the window re-centres there (the window from the track's start: the lights steady)
+400   URGENCY B Q # rule B, its toast the letter only (the file holds what comes before the comment)
+500   URGENCY B R # the same rule, another letter: its toast again
+600   URGENCY C K # no such rule: ignored
+700   URGENCY N K # rule N
+800   URGENCY A K # rule A, its letter K
+850   URGENCY U W # rule U (test player 6f2, DECISIONS Q217), its letter W
+900   URGENCYGONE # the file gone: the default, rule U since test player 6f2, no toast
+1000  FRAMEREC 1              # the per-frame record on (its frames those MDJ_SIM_FPS draws)
+9000  HOT 0                   # A: a far hot cue; its pre-roll copied into the window, the 4 s before it at once
+10000 JOGFILE bigspin.csv     # a big backspin 1 s after it (about 11 s of track back)
+13000 URGENCY B X # rule B while recording: the record's frames from here name it
+15000 FRAMEREC 0              # the record written beside the shots
+15100 END

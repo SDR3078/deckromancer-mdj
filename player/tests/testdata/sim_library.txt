@@ -1,0 +1,19 @@
+# ms  event  args   — loads through the LIBRARY (export.pdb on --stick DIR): title/artist/key, artwork, ANLZ + .2EX all resolved from the track row,
+#                     exactly as on the device. Track B (id 522) then track A (id 134); 3-band view; cue, hot loop, chorus.
+0     LOAD  522
+100   CUE_DOWN
+200   CUE_UP
+300   PLAY
+2600  SHOT  lib_trackb_rgb.ppm
+2700  WAVE
+2800  SHOT  lib_trackb_3band.ppm
+3000  LOOP  4
+5000  LOOP_EXIT
+5100  SEEK  90000
+7500  SHOT  lib_trackb_chorus.ppm
+8000  LOAD  134
+8100  PLAY
+10500 SHOT  lib_tracka_3band.ppm
+10600 WAVE
+10700 SHOT  lib_tracka_rgb.ppm
+11000 END

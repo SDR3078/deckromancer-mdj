@@ -1,0 +1,26 @@
+# a loop pulling the playhead onto its in-point inside a render, and the beat there sent (Addendum 55's second review, finding 1; test
+# player 4, FINDINGS Addendum 75 §17; tests/looppull_check.py, run with MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1): track A (122 BPM) plays from its
+# auto cue (frame 9185), 76 frames before its first beat (frame 9261, 0.43 beat into the track). LOOP 4 just past that beat (the in-point
+# snapped back onto it, the playhead inside the loop); two thirds of a beat after its first wrap BEAT JUMP -1 takes the playhead to frame
+# 1 (the jump's target lies before the track) and the loop cannot follow (its in-point would too): the playhead stands 9260 frames before
+# the in-point, less than the loop's length, and the next render pulls it onto the in-point. The output clock records that period from
+# the in-point, and the in-point's beat goes out as it is heard (the second review found the device recording it from where the playhead
+# had been: that beat never went out); a TRACE 40 ms on shows the pull. Then CUE (back to the cue, paused, the loop off), PLAY, a 1-beat
+# loop on the same beat, and the same jump (0.8 beat into the loop).
+# The loop-beat session (sim_loopbeats.txt) reached this pull from its 1-beat loop, pressed before its beat, until test player 4 had AUTO
+# LOOP wait for the playhead (Addendum 75 §12). PLAY in phase with SYNC onto a RELOOP'd or called loop also still pulls, but that skip is
+# open (the verifier's low finding on test player 4), so this session does not rely on it.
+0     LOAD  134
+300   PLAY
+400   LOOP  4
+2600  JUMP  -1
+2640  TRACE
+5200  LOOP_EXIT
+5600  CUE_DOWN
+5700  CUE_UP
+5900  PLAY
+6000  LOOP  1
+6800  JUMP  -1
+6840  TRACE
+8500  LOOP_EXIT
+9500  END

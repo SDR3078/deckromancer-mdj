@@ -1,0 +1,12 @@
+# rekordbox My Settings on the stick (PIONEER/MYSETTING*.DAT from rekordcrate's reference export: quantize on, AUTO CUE at the first
+# MEMORY cue, REMAIN, VINYL, master tempo off, +-10 %, BLUE waveform, HALF overview, classic key, centre position, beat jump 16).
+# No MDJ/mdj_settings.txt on this stick, so they load at mount; MYSETTINGS re-loads on request; MYSETTINGS_SAVE writes them back.
+0     LOAD  134
+100   SHOT  myset_tracka.ppm
+1000  PLAY
+3000  LOAD  522
+3100  SHOT  myset_trackb.ppm
+4000  MYSETTINGS
+4100  SHOT  myset_toast.ppm
+5000  MYSETTINGS_SAVE
+5500  END

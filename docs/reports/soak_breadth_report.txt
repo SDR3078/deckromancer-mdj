@@ -1,0 +1,83 @@
+== soak breadth: 60-min sessions, track seeds 3-34, FLAC seeds 3-10, library seeds 3-34, ASan seeds 3-6; out $OUT/2026-10-11/seeds
+  ok   mp33: 60 min in 59 s, 52 underruns / 69 far jumps
+  ok   mp34: 60 min in 56 s, 53 underruns / 70 far jumps
+  ok   mp35: 60 min in 68 s, 37 underruns / 58 far jumps
+  ok   mp36: 60 min in 64 s, 31 underruns / 60 far jumps
+  ok   mp37: 60 min in 64 s, 54 underruns / 57 far jumps
+  ok   mp38: 60 min in 59 s, 50 underruns / 69 far jumps
+  ok   mp39: 60 min in 54 s, 33 underruns / 57 far jumps
+  ok   mp310: 60 min in 56 s, 26 underruns / 66 far jumps
+  ok   mp311: 60 min in 62 s, 52 underruns / 77 far jumps
+  ok   mp312: 60 min in 58 s, 64 underruns / 70 far jumps
+  ok   mp313: 60 min in 57 s, 42 underruns / 61 far jumps
+  ok   mp314: 60 min in 62 s, 45 underruns / 56 far jumps
+  ok   mp315: 60 min in 51 s, 33 underruns / 65 far jumps
+  ok   mp316: 60 min in 62 s, 63 underruns / 71 far jumps
+  ok   mp317: 60 min in 60 s, 32 underruns / 65 far jumps
+  ok   mp318: 60 min in 56 s, 60 underruns / 63 far jumps
+  ok   mp319: 60 min in 44 s, 42 underruns / 59 far jumps
+  ok   mp320: 60 min in 53 s, 40 underruns / 64 far jumps
+  ok   mp321: 60 min in 65 s, 33 underruns / 56 far jumps
+  ok   mp322: 60 min in 64 s, 34 underruns / 65 far jumps
+  ok   mp323: 60 min in 56 s, 36 underruns / 52 far jumps
+  ok   mp324: 60 min in 59 s, 39 underruns / 64 far jumps
+  ok   mp325: 60 min in 59 s, 51 underruns / 63 far jumps
+  ok   mp326: 60 min in 55 s, 39 underruns / 58 far jumps
+  ok   mp327: 60 min in 60 s, 41 underruns / 65 far jumps
+  ok   mp328: 60 min in 52 s, 37 underruns / 62 far jumps
+  ok   mp329: 60 min in 61 s, 31 underruns / 54 far jumps
+  ok   mp330: 60 min in 62 s, 43 underruns / 69 far jumps
+  ok   mp331: 60 min in 57 s, 61 underruns / 63 far jumps
+  ok   mp332: 60 min in 59 s, 44 underruns / 74 far jumps
+  ok   mp333: 60 min in 57 s, 22 underruns / 56 far jumps
+  ok   mp334: 60 min in 55 s, 48 underruns / 58 far jumps
+  ok   lib3: 60 min in 31 s, 44 loads, 9 USB pulls, 31 underruns
+  ok   lib4: 60 min in 28 s, 32 loads, 11 USB pulls, 23 underruns
+  ok   lib5: 60 min in 27 s, 31 loads, 14 USB pulls, 22 underruns
+  ok   lib6: 60 min in 29 s, 35 loads, 15 USB pulls, 30 underruns
+  ok   lib7: 60 min in 25 s, 31 loads, 9 USB pulls, 28 underruns
+  ok   lib8: 60 min in 26 s, 38 loads, 10 USB pulls, 30 underruns
+  ok   lib9: 60 min in 30 s, 32 loads, 14 USB pulls, 29 underruns
+  ok   lib10: 60 min in 31 s, 56 loads, 8 USB pulls, 28 underruns
+  ok   lib11: 60 min in 28 s, 38 loads, 7 USB pulls, 26 underruns
+  ok   lib12: 60 min in 32 s, 50 loads, 15 USB pulls, 37 underruns
+  ok   lib13: 60 min in 25 s, 36 loads, 18 USB pulls, 23 underruns
+  ok   lib14: 60 min in 28 s, 40 loads, 17 USB pulls, 17 underruns
+  ok   lib15: 60 min in 30 s, 45 loads, 22 USB pulls, 26 underruns
+  ok   lib16: 60 min in 31 s, 20 loads, 14 USB pulls, 29 underruns
+  ok   lib17: 60 min in 30 s, 23 loads, 18 USB pulls, 26 underruns
+  ok   lib18: 60 min in 28 s, 44 loads, 12 USB pulls, 27 underruns
+  ok   lib19: 60 min in 30 s, 45 loads, 18 USB pulls, 25 underruns
+  ok   lib20: 60 min in 26 s, 36 loads, 15 USB pulls, 23 underruns
+  ok   lib21: 60 min in 32 s, 35 loads, 12 USB pulls, 31 underruns
+  ok   lib22: 60 min in 33 s, 33 loads, 9 USB pulls, 23 underruns
+  ok   lib23: 60 min in 31 s, 33 loads, 17 USB pulls, 34 underruns
+  ok   lib24: 60 min in 29 s, 44 loads, 12 USB pulls, 18 underruns
+  ok   lib25: 60 min in 32 s, 35 loads, 14 USB pulls, 26 underruns
+  ok   lib26: 60 min in 34 s, 42 loads, 3 USB pulls, 32 underruns
+  ok   lib27: 60 min in 31 s, 31 loads, 10 USB pulls, 31 underruns
+  ok   lib28: 60 min in 32 s, 40 loads, 16 USB pulls, 31 underruns
+  ok   lib29: 60 min in 33 s, 41 loads, 12 USB pulls, 18 underruns
+  ok   lib30: 60 min in 31 s, 38 loads, 15 USB pulls, 26 underruns
+  ok   lib31: 60 min in 34 s, 48 loads, 14 USB pulls, 34 underruns
+  ok   lib32: 60 min in 29 s, 40 loads, 12 USB pulls, 19 underruns
+  ok   lib33: 60 min in 27 s, 49 loads, 10 USB pulls, 31 underruns
+  ok   lib34: 60 min in 26 s, 44 loads, 13 USB pulls, 24 underruns
+  ok   flac3: 60 min in 46 s, 52 underruns / 69 far jumps
+  ok   flac4: 60 min in 37 s, 53 underruns / 70 far jumps
+  ok   flac5: 60 min in 45 s, 37 underruns / 58 far jumps
+  ok   flac6: 60 min in 41 s, 31 underruns / 60 far jumps
+  ok   flac7: 60 min in 44 s, 54 underruns / 57 far jumps
+  ok   flac8: 60 min in 41 s, 50 underruns / 69 far jumps
+  ok   flac9: 60 min in 35 s, 33 underruns / 57 far jumps
+  ok   flac10: 60 min in 39 s, 26 underruns / 66 far jumps
+  ok   asan3: 60 min in 159 s, 52 underruns / 69 far jumps
+  ok   asan4: 60 min in 149 s, 53 underruns / 70 far jumps
+  ok   asan5: 60 min in 170 s, 37 underruns / 58 far jumps
+  ok   asan6: 60 min in 169 s, 31 underruns / 60 far jumps
+  ok   asanlib3: 60 min in 96 s, 44 loads, 9 USB pulls, 31 underruns
+  ok   asanlib4: 60 min in 82 s, 32 loads, 11 USB pulls, 23 underruns
+  ok   asanlib5: 60 min in 81 s, 31 loads, 14 USB pulls, 22 underruns
+  ok   asanlib6: 60 min in 86 s, 35 loads, 15 USB pulls, 30 underruns
+
+PASSED: 80 sessions (80 simulated hours of DJing) in 2108 s, 0 failure(s)  (logs in $OUT/2026-10-11/seeds)

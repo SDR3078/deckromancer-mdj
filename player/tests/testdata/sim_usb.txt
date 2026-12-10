@@ -1,0 +1,16 @@
+# USB hot-plug (Addendum 35): a short outage inside the buffered audio (nothing audible), then a long one
+# (the window runs dry -> the deck pauses itself), the stick back -> PLAY resumes from where it stopped,
+# far jumps and LOADs work again. Track sessions: run with MDJ_SIM_REF for the bit-exact self-check.
+0 LOAD 134
+500 PLAY
+3000 USB 0
+8000 USB 1
+12000 USB 0
+55500 SHOT usb_out.ppm
+60000 USB 1
+61000 PLAY
+63000 SEEK 100000
+64000 SHOT usb_back.ppm
+66000 LOAD 522
+66500 PLAY
+70000 END

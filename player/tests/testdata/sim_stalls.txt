@@ -1,0 +1,27 @@
+# the skipped beat (Addendum 56 §5; Addendum 58 and its review; tests/stall_check.py): track A (122 BPM) plays while the output
+# clock's estimate is pushed past pending beats, each event aimed at one beat by tests/stall_gen.py (plain):
+#   STALL n: the player stalls, its main loop and its audio both (the clock runs n blocks on, then the audio writes them back to
+#     back, the main loop passing between the writes: the estimate jumps a block, 11.6 ms, a write — run #11's session); the beat
+#     comes during the stall and the catch-up passes it by more than 5 ms: superseded, counted;
+#   JITTER us: the next estimate is that far ahead (a DELAY read off), past the pending beat by less than 5 ms: held, sent on time.
+# Every beat must go out as it is heard (the sim's output-clock records: MDJ_SIM_BLOCKS) or be counted as superseded: none sent
+# early or late, none lost uncounted.
+0     LOAD   134
+300   PLAY
+2728  STALL  5      # beat 6 at 2785217 us: comes 783 us before the stall ends -> superseded, counted
+4249  JITTER 3000   # beat 9 at 4261759 us: the estimate 3000 us ahead, 1759 us before the beat -> sent on time
+5688  STALL  6      # beat 12 at 5736303 us: comes 21697 us before the stall ends -> superseded, counted
+7198  JITTER 4500   # beat 15 at 7210825 us: the estimate 4500 us ahead, 1825 us before the beat -> sent on time
+8637  STALL  5      # beat 18 at 8687367 us: comes 7633 us before the stall ends -> superseded, counted
+11133 JITTER 1354   # beat 23 at 11146054 us: the estimate 1354 us ahead, 1054 us before the beat -> sent on time
+12608 JITTER 3000   # beat 26 at 12621575 us: the estimate 3000 us ahead, 1575 us before the beat -> sent on time
+14048 STALL  7      # beat 29 at 14097117 us: comes 31883 us before the stall ends -> superseded, counted
+16544 JITTER 4500   # beat 34 at 16555804 us: the estimate 4500 us ahead, 804 us before the beat -> sent on time
+17983 STALL  5      # beat 37 at 18031326 us: comes 9674 us before the stall ends -> superseded, counted
+19493 JITTER 3000   # beat 40 at 19505870 us: the estimate 3000 us ahead, 1870 us before the beat -> sent on time
+20932 STALL  6      # beat 43 at 20982390 us: comes 19610 us before the stall ends -> superseded, counted
+22442 JITTER 4500   # beat 46 at 22456934 us: the estimate 4500 us ahead, 3934 us before the beat -> sent on time
+23881 STALL  5      # beat 49 at 23932843 us: comes 6157 us before the stall ends -> superseded, counted
+28839 JITTER 1127   # beat 59 at 28850827 us: the estimate 1127 us ahead, 827 us before the beat -> sent on time
+30313 JITTER 3000   # beat 62 at 30326371 us: the estimate 3000 us ahead, 1371 us before the beat -> sent on time
+31000 END

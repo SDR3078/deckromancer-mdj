@@ -1,0 +1,15 @@
+# BROWSE_DIR= and JOG_DIR= in the player (test player part B; verify.sh runs this with --unit 0x0d on copies of the stick layout,
+# without MDJ_KEYMAP.txt and with BROWSE_DIR=1 and JOG_DIR=-1 (BROWSE is reversed by default on the MDJ-900 since test player C,
+# so BROWSE_DIR=1 is the line that turns it), and tests/testdata/sim_dirs_rev.txt, the same session with every
+# turn the other way, without the file): DELTAS rotary jog is one raw record through the real decode and input handler, and PUSH (test
+# player 6b) the jog turned at 180 degrees a second for 0.3 s, read every 1 ms the same way. The jog nudges the playing track
+# (untouched: the nudge, so the audio shows it: since test player 6b the CDJ's, which needs a turn faster than 100 degrees a second, and
+# its three single records of 40, 25 and 40 counts no longer bent the track); the BROWSE knob moves down the list and back up, then
+# the browser is shot. The reversed run's audio and shot must equal the other session's, and differ from this one's default run.
+0     LOAD    134
+500   PLAY
+1000  PUSH    180 300
+2000  DELTAS  30 0
+2100  DELTAS  -12 0
+2200  SHOT    dirs.ppm
+2500  END

@@ -1,0 +1,13 @@
+# cue write-back on a nearly full stick (Addendum 58 review finding F3), run with --save-cues on a copy of the stick whose free
+# space lies between the DAT's size and the EXT's: room for the DAT's temp file, none for the EXT's. A memory cue stored, then
+# the three points at which the write is due — the first try (1.5 s after the edit) and the retries 5 s and 15 s after it. Each
+# must fail and leave both files as they were: the DAT was renamed at each try and the EXT never, and the pair diverged
+0     LOAD      134
+500   SEEK      30000
+600   CUE_DOWN
+700   CUE_UP
+800   MEM
+2500  TRACE
+8000  TRACE
+24000 TRACE
+25000 END

@@ -1,0 +1,14 @@
+# a cue edit pending while the stick stays out past the 1.5 s debounce (Addendum 58 review finding F16), run with --save-cues on
+# a copy of the stick: a memory cue stored, the stick pulled 0.4 s later, a point while it is out at which the write is due (the
+# edit was marked saved there and never written: write-back is off while the stick is out), the stick back 2.7 s after the
+# edit: written then, once, and a point after the debounce that follows the re-insert
+0     LOAD      134
+500   SEEK      30000
+600   CUE_DOWN
+700   CUE_UP
+800   MEM
+1200  USB       0
+3000  TRACE
+3500  USB       1
+5500  TRACE
+7000  END

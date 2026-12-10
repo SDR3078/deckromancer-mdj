@@ -1,0 +1,8 @@
+#!/bin/sh
+# TEST STUB (never shipped) put in place of every tool the logger must never run: reboot, poweroff, halt, killall,
+# Gemini's u (kobs-ng -d) and /create_ubi.sh (erases mtd1), every flash, NAND and UBI tool. Records the call, does nothing.
+L="CALL FORBIDDEN $0"; for a in "$@"; do L="$L
+ARG<$a>"; done; L="$L
+END"
+echo "$L" >> /stub_calls.log; echo "$L" >> /stub_all.log      # the box's BusyBox has no tee
+exit 1

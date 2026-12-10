@@ -1,0 +1,49 @@
+# the BROWSE knob turned fast to the right WITH the false counts the MDJ-900 gives (test player 4, FINDINGS Addendum 75): the turn of
+# sim_rotary_clean.txt, and after every third count a burst the other way, +3 then +2 a millisecond apart, 1 ms after it (the first 20 ms
+# after it, the longest gap seen, after the next count). verify.sh runs both with --unit 0x0d on copies of the stick layout: the browser
+# must end exactly where the clean turn leaves it (rot_b.ppm), which the turn moved from rot_a.ppm. Before test player 4 the bursts, read
+# as they come, moved it back up.
+80    DELTAS  -1 0
+90    SHOT    rot_a.ppm
+100   DELTAS  -1 0
+112   DELTAS  -1 0
+124   DELTAS  -1 0
+136   DELTAS  -1 0
+144   DELTAS  3 0
+145   DELTAS  2 0
+148   DELTAS  -1 0
+160   DELTAS  -1 0
+161   DELTAS  3 0
+162   DELTAS  2 0
+172   DELTAS  -1 0
+184   DELTAS  -1 0
+196   DELTAS  -1 0
+197   DELTAS  3 0
+198   DELTAS  2 0
+208   DELTAS  -1 0
+220   DELTAS  -1 0
+232   DELTAS  -1 0
+233   DELTAS  3 0
+234   DELTAS  2 0
+244   DELTAS  -1 0
+256   DELTAS  -1 0
+268   DELTAS  -1 0
+269   DELTAS  3 0
+270   DELTAS  2 0
+280   DELTAS  -1 0
+292   DELTAS  -1 0
+304   DELTAS  -1 0
+305   DELTAS  3 0
+306   DELTAS  2 0
+316   DELTAS  -1 0
+328   DELTAS  -1 0
+340   DELTAS  -1 0
+341   DELTAS  3 0
+342   DELTAS  2 0
+352   DELTAS  -1 0
+364   DELTAS  -1 0
+376   DELTAS  -1 0
+377   DELTAS  3 0
+378   DELTAS  2 0
+500   SHOT    rot_b.ppm
+600   END

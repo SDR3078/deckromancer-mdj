@@ -1,0 +1,23 @@
+# hot cue bank (FINDINGS Addendum 51) — run as an MDJ-900 (--unit 0x05) on the stick layout (--stick DIR, --shots DIR):
+# every MDJ has FOUR hot cue buttons; a bare SHIFT tap (BUTTONS shift=1 then 0, nothing else used; armed by a record with SHIFT up first) flips them between A-D and E-H,
+# SHIFT+EJECT (used) does not, BANK is the sim's direct flip, HOT 5 is a button no MDJ has.
+#   expected log: "buttons now drive E-H" (the tap), no flip after the SHIFT+EJECT, "buttons now drive A-D" (BANK),
+#                 A and B come from rekordbox (buttons 1/2 jump to them), E and F get set in E-H, "HOT 5 ignored, this unit has 4 pads"
+0     LOAD  522
+300   PLAY
+1000  HOT   0 0
+1500  HOT   1 0
+2000  SHOT  bank_ad.ppm
+2050  BUTTONS 0 0 20
+2100  BUTTONS 1 0 120
+2230  BUTTONS 0 0 10
+2300  HOT   0 0
+2800  SHOT  bank_eh.ppm
+2900  BUTTONS 1 1 200
+3110  BUTTONS 0 0 10
+3200  HOT   1 0
+3700  BANK
+3800  HOT   0 0
+4500  HOT   5 0
+5000  SHOT  bank_back.ppm
+5100  END

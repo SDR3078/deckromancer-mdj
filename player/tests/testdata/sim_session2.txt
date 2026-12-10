@@ -1,0 +1,16 @@
+# ms  event args  — second scripted session: reverse, beat jump, beat loop sizes, settings
+0     PLAY
+2000  REV 1
+2600  REV 0
+3000  SHOT  s2_rev.ppm
+3500  JUMP 4
+3600  SHOT  s2_jump.ppm
+4000  BEATLOOP
+4500  LOOPSIZE -2
+5500  SHOT  s2_beatloop.ppm
+6000  BEATLOOP
+6500  ZOOM
+6600  ZOOM
+7000  TIME
+7500  SHOT  s2_settings.ppm
+8000  END

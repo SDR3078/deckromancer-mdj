@@ -1,0 +1,12 @@
+# a cue edit whose write fails, then the track unloaded before the retry (Addendum 58 review finding F16, as its check found it),
+# run with --save-cues on a copy of the stick under a 64 KiB file size limit (room for the DAT's temp file, none for the EXT's):
+# the write at 2500 fails, the LOAD at 3000 unloads track A with the edit still pending, and the write there fails too — the edit
+# is lost with the deck, and the log and the screen say so (it went without a word, the log promising a retry)
+0     LOAD      134
+500   SEEK      30000
+600   CUE_DOWN
+700   CUE_UP
+800   MEM
+2500  TRACE
+3000  LOAD      522
+4000  END

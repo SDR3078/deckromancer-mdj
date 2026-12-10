@@ -1,0 +1,23 @@
+# the order of the keys and the jog through the 1 ms reader (test player 6a, FINDINGS Addendum 78 §1). verify.sh runs it on the
+# synthetic track, --unit 0x0d, QUANTIZE off in the settings, twice: once with the reader's mailbox taken after every record, once with
+# MDJ_SIM_DRAIN=block, the main loop passing once a render block, so that what the reader would do at once comes while a key still waits
+# for the main loop. Each pair: a key the main loop acts on, then at the same moment one the reader acts on at once, whose outcome
+# depends on the first:
+#   SHIFT+VINYL, QUANTIZE on (the main loop's), with HOT CUE 1 set on an empty pad (deck-only): snapped to the grid only after it
+#   SHIFT+VINYL, QUANTIZE off, with AUTO LOOP 4 (deck-only): its in-point where it is pressed only after it; the loop exited later
+#   VINYL (the main loop's), with the platter grabbed and turned back: the grab fed in VINYL mode only after it
+# The audio must be the same up to 3.9 s (the pairs' outcomes snap or keep the place they were pressed at, whatever the pass's delay;
+# the jog pair's scratch starts when the grab is fed, a pass later through the slow main loop: its order is read from the trace).
+0     PLAY
+1003  LADDER  0 2095 20 1
+1003  LADDER  0 1835 20
+1800  LADDER  0 1835 20
+2405  LADDER  0 2095 20 1
+2405  LADDER  2 1837 20
+3300  LADDER  2 1837 20
+4007  LADDER  0 2095 20
+4007  DELTAS  0 -60 1
+4020  DELTAS  0 -60 1
+4040  DELTAS  0 -60 1
+4300  DELTAS  0 0 0
+5000  END

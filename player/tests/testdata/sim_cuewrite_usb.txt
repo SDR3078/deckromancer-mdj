@@ -1,0 +1,14 @@
+# cue write-back across a pull (Addendum 58), run with --save-cues on a copy of the stick: a memory cue stored, the stick pulled
+# before the write is due (1.5 s after the change) and put back. The file is still the one the track was loaded from (its
+# fingerprint), so the pending write lands once the stick is back: one write, nothing left beside rekordbox's files. The event
+# at 4000 comes after the debounce that follows the re-insert, so the write lands there, not at the unload (the sim ticks at
+# its events only: Addendum 58 review finding F7)
+0     LOAD      134
+500   SEEK      30000
+600   CUE_DOWN
+700   CUE_UP
+800   MEM
+1200  USB       0
+1700  USB       1
+4000  TRACE
+5000  END

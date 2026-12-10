@@ -1,0 +1,51 @@
+# the beat thread between the main loop's decision and its post (Addendum 58 review F17; tests/stall_check.py --claim, run with
+# MDJ_SIM_PERIOD=96: the main loop every 2.2 ms, as on the device): track A (122 BPM) plays; on the passes just before a beat, aimed
+# by tests/stall_gen.py (claim), a JITTER moves the estimate and
+#   POSTLATE us: the pass's beat posts land that long after its decision, the beat thread running meanwhile — it sends the beat
+#     first: a beat dropped (JITTER 6500, past it by more than the hold) must be sent once and not counted as superseded; one
+#     posted again (its time moved, the beat still ahead) must not be posted again (it would go twice);
+#   SLOWPASS us: the pass's beat decision that long after its start (the clock is read again for it), the thread sending the
+#     beat meanwhile: the decision must not judge it (on the pass's own start it was still pending, and held);
+#   a beat held on the pass before (a JITTER past it by less than the hold), then dropped with a POSTLATE: it went at its time
+#     and stays counted as held.
+# Every beat must go out once, as it is heard (the sim's output-clock records: MDJ_SIM_BLOCKS): none early or late, none lost.
+0     LOAD   134
+300   PLAY
+2782  JITTER 6500  # (with the next line)
+2782  POSTLATE 1797   # beat 6 at 2784297 us: the pass 297 us before it, the estimate 6500 us ahead (dropped), the cancel 1797 us after the decision -> sent, not counted
+4745  JITTER 1912   # (with the next line)
+4745  POSTLATE 4912   # beat 10 at 4750412 us: the pass 3412 us before it, the estimate 1912 us ahead (posted again), the post 4912 us after the decision -> sent, not posted again
+6223  JITTER 2103   # (with the next line)
+6223  SLOWPASS 3003   # beat 13 at 6226503 us: the pass 1503 us before it, the estimate 2103 us ahead (held, if judged), the decision 3003 us after the pass's start -> sent, not judged
+7697  JITTER 3250   # (with the next line)
+7699  JITTER 6500  # (with the next line)
+7699  POSTLATE 2250   # beat 16 at 7701750 us: held 2750 us before it (the estimate 3250 us ahead), then the estimate 6500 us ahead 750 us before it (dropped), the cancel 2250 us after the decision -> sent, held, not counted
+9175  JITTER 6500  # (with the next line)
+9175  POSTLATE 2341   # beat 19 at 9177841 us: the pass 841 us before it, the estimate 6500 us ahead (dropped), the cancel 2341 us after the decision -> sent, not counted
+10647 JITTER 2411   # (with the next line)
+10647 POSTLATE 5411   # beat 22 at 10652911 us: the pass 3911 us before it, the estimate 2411 us ahead (posted again), the post 5411 us after the decision -> sent, not posted again
+12125 JITTER 1604   # (with the next line)
+12125 SLOWPASS 2504   # beat 25 at 12128004 us: the pass 1004 us before it, the estimate 1604 us ahead (held, if judged), the decision 2504 us after the pass's start -> sent, not judged
+13598 JITTER 3572   # (with the next line)
+13601 JITTER 6500  # (with the next line)
+13601 POSTLATE 2572   # beat 28 at 13604072 us: held 3072 us before it (the estimate 3572 us ahead), then the estimate 6500 us ahead 1072 us before it (dropped), the cancel 2572 us after the decision -> sent, held, not counted
+15077 JITTER 6500  # (with the next line)
+15077 POSTLATE 1842   # beat 31 at 15079342 us: the pass 342 us before it, the estimate 6500 us ahead (dropped), the cancel 1842 us after the decision -> sent, not counted
+17040 JITTER 1958   # (with the next line)
+17040 POSTLATE 4958   # beat 35 at 17045458 us: the pass 3458 us before it, the estimate 1958 us ahead (posted again), the post 4958 us after the decision -> sent, not posted again
+18518 JITTER 2126   # (with the next line)
+18518 SLOWPASS 3026   # beat 38 at 18521526 us: the pass 1526 us before it, the estimate 2126 us ahead (held, if judged), the decision 3026 us after the pass's start -> sent, not judged
+19992 JITTER 3295   # (with the next line)
+19994 JITTER 6500  # (with the next line)
+19994 POSTLATE 2295   # beat 41 at 19996795 us: held 2795 us before it (the estimate 3295 us ahead), then the estimate 6500 us ahead 795 us before it (dropped), the cancel 2295 us after the decision -> sent, held, not counted
+21470 JITTER 6500  # (with the next line)
+21470 POSTLATE 2363   # beat 44 at 21472863 us: the pass 863 us before it, the estimate 6500 us ahead (dropped), the cancel 2363 us after the decision -> sent, not counted
+22942 JITTER 2456   # (with the next line)
+22942 POSTLATE 5456   # beat 47 at 22947956 us: the pass 3956 us before it, the estimate 2456 us ahead (posted again), the post 5456 us after the decision -> sent, not posted again
+24420 JITTER 1627   # (with the next line)
+24420 SLOWPASS 2527   # beat 50 at 24423027 us: the pass 1027 us before it, the estimate 1627 us ahead (held, if judged), the decision 2527 us after the pass's start -> sent, not judged
+25893 JITTER 3617   # (with the next line)
+25896 JITTER 6500  # (with the next line)
+25896 POSTLATE 2617   # beat 53 at 25899117 us: held 3117 us before it (the estimate 3617 us ahead), then the estimate 6500 us ahead 1117 us before it (dropped), the cancel 2617 us after the decision -> sent, held, not counted
+26388 JITTER 1440   # beat 54 at 26391140 us: the estimate 1440 us ahead, 1140 us before the beat -> sent on time
+29000 END

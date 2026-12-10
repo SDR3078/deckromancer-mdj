@@ -1,0 +1,8 @@
+# CPU budget session (tools/armcount.sh): 10 s of playback with the things that cost — plain play, +8% (sinc), a 4-beat loop, a far seek (window refill), master tempo
+0     PLAY
+2000  PITCH 8
+4000  LOOP  4
+6000  LOOP_EXIT
+6000  SEEK  120000
+8000  MT 1
+10000 END

@@ -1,0 +1,4 @@
+# play the 12 s synthetic track to its end and stay there 4 s (with a copy of synth_caseD_lame.mp3 cut 200 B short, its last MP3 frame
+# does not decode: the clock must end where the decoder found the end, not hold one frame short with the window missing every period)
+0     PLAY
+16000 END

@@ -1,0 +1,112 @@
+# the MDJ-900's buttons in the player (test player part B; verify.sh runs it with --unit 0x05 --save-cues and MDJ_SIM_TRACE=1 on a
+# copy of the stick layout with no MDJ_KEYMAP.txt, two files added: the audio of row 683, the title before track A, a link to track C's
+# MP3, and that of row 523, a playlist's entry, a link to tests/testdata/synth_src.flac; tests/mdj900_check.py reads the log and
+# the settings file). Raw ladder records through the real decode and input handler:
+# LADDER bank adc ms [shift], shift 1 holding SHIFT in every record of the event, a negative ms leaving the button down while the
+# audio runs on (a later LADDER lets it go). Track A (row 134) is 122 BPM: a beat is 21688 frames; its auto cue is at frame 9185.
+0     LOAD    134
+500   LADDER  2 2 100
+# SHIFT+HOT CUE 1 deletes hot cue A, as before: one cue write
+1000  LADDER  0 1835 100 1
+1300  BUTTONS 0 0 20
+# held: SEARCH forward 1 s (4x), SEARCH back 0.5 s (4x back), PITCH BEND + and - 1 s each (4 %)
+2000  LADDER  2 279 -1
+3000  LADDER  -1 0 0
+3100  LADDER  0 278 -1
+3600  LADDER  -1 0 0
+3700  LADDER  1 2834 -1
+4700  LADDER  -1 0 0
+4800  LADDER  0 2587 -1
+5800  LADDER  -1 0 0
+# REV is a switch (test player 4, FINDINGS Addendum 75, as Gemini's manual has it; until then it reversed only while held): pressed,
+# backwards; pressed again, forwards; then SLIP on (its button), REV pressed, backwards, and pressed again it lands where the track would
+# have been (slip reverse); SLIP off again
+5900  LADDER  0 820 100
+6150  LADDER  0 820 100
+6200  LADDER  2 2595 100
+6250  LADDER  0 820 100
+6350  TRACE
+6400  LADDER  0 820 100
+6450  LADDER  2 2595 100
+# SHIFT+SEARCH back is SYNC (no other player: on, waiting)
+6500  LADDER  0 278 100 1
+6700  BUTTONS 0 0 20
+# the layer is taken when the button goes down: SEARCH back held, then SHIFT pressed meanwhile: still SEARCH, no SYNC
+6800  LADDER  0 278 -1
+6900  LADDER  0 278 -1 1
+7000  LADDER  -1 0 0
+7100  BUTTONS 0 0 20
+# SHIFT+SEARCH forward is MASTER at the press; SHIFT let go while the button is held: no scan, MASTER until the release
+7200  LADDER  2 279 -1 1
+7300  LADDER  2 279 -1
+7400  LADDER  -1 0 0
+# AUTO LOOP 2, the same button again (exit), 4, 8 (a new loop), 16, 16 again (exit); with SHIFT 1/8, 1/4, 1/2, 1 beat; /2, X2
+7500  LADDER  2 1584 100
+7700  LADDER  2 1584 100
+7800  LADDER  2 1837 100
+8000  LADDER  2 2091 100
+8200  LADDER  2 2339 100
+8400  LADDER  2 2339 100
+8500  LADDER  2 1584 100 1
+8700  LADDER  2 1837 100 1
+8900  LADDER  2 2091 100 1
+9100  LADDER  2 2339 100 1
+9300  LADDER  2 805 100 1
+9500  LADDER  2 1065 100 1
+9700  BUTTONS 0 0 20
+9800  LADDER  2 1315 100
+# SHIFT+RELOOP held 1 s: LOOP ROLL, a loop of the BEAT LOOP size (4 beats) with slip: let go, where the track would be
+10000 LADDER  2 1315 -1 1
+11000 LADDER  -1 0 0
+11100 BUTTONS 0 0 20
+# SHIFT+TRACK SEARCH back TIME, SHIFT+REV WAVE, SHIFT+VINYL QUANTIZE, SHIFT+KEYLOCK AUTO CUE, SHIFT+PITCH BEND - RANGE; then the four
+# SHIFT labels without a function (TEXT, SEARCH WINDOW, BPM MODE, LOCK): nothing
+11200 LADDER  0 545 100 1
+11400 LADDER  0 820 100 1
+11600 LADDER  0 2095 100 1
+11800 LADDER  0 2345 100 1
+12000 LADDER  0 2587 100 1
+12200 LADDER  2 537 100 1
+12400 LADDER  1 1308 100 1
+12600 LADDER  1 2834 100 1
+12800 LADDER  1 2587 100 1
+13000 BUTTONS 0 0 20
+# VINYL plain; SETTINGS, SOURCE SELECT USB, MIDI, LINK, BPM TAP: nothing
+13100 LADDER  0 2095 100
+13200 LADDER  1 1580 100
+13300 LADDER  1 1832 100
+13400 LADDER  1 2087 100
+13500 LADDER  1 2336 100
+13600 LADDER  1 2587 100
+# TRACK SEARCH back more than 3 s into the track: its start; forward: the next title, an .m4a, refused, track A plays on; back within
+# 3 s of the start: the title before, playing on; forward: track A again
+13700 LADDER  0 545 100
+13900 LADDER  2 537 100
+14100 LADDER  0 545 100
+15000 LADDER  2 537 100
+# CUE while playing: back to the cue, paused. SEARCH on the paused deck (test player 5, FINDINGS Addendum 76 §4, DECISIONS Q118): forward
+# tapped, one step of 294 frames (1/150 s, half a CD frame); back tapped, one step back; forward held 0.5 s: the step at the press, the
+# 4x scan from the first block 300 ms on (two trace points: 200 ms and 400 ms after the press), and it leaves the deck paused
+15500 LADDER  0 8 100
+15550 LADDER  2 279 100
+15650 LADDER  0 278 100
+15750 LADDER  2 279 -1
+15950 TRACE
+16150 TRACE
+16250 LADDER  -1 0 0
+# SHIFT with a button that has no function, let go 200 ms later: no hot cue bank flip; a bare SHIFT tap: the bank flips
+16400 LADDER  1 1832 100 1
+16600 BUTTONS 0 0 20
+16800 BUTTONS 1 0 120
+17000 BUTTONS 0 0 20
+# from a playlist: track B is the sixth entry of the playlist at row 8 of the playlist list (id 6); BACK takes the browser up to the playlist
+# list, and TRACK SEARCH forward still takes that playlist's next, row 523 (the title list's would be row
+# 404; verify.sh links tests/testdata/synth_src.flac there), and from it the next again, row 524 (not on this stick)
+17100 PLAYLISTS
+17150 ROTARY  8 0
+17200 OPEN
+17300 LOAD    522
+17400 LADDER  1 1308 100
+17500 LADDER  2 537 100
+17700 LADDER  2 537 100
+18000 END

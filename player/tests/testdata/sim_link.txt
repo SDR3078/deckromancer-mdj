@@ -1,0 +1,17 @@
+# ms  event  args — LINK (Addendum 53): the other player's stick over the loopback file service (--link-serve DIR PORT --link-peer PORT):
+#                  LINK fetches its export.pdb and browses it; LOAD 522 streams track B from it (mdj_fopen -> TCP); the audio must equal a local load.
+#                  Back to our own stick and LINK again: the peer's library is unchanged (STAT: same mtime), so it is not fetched a second time.
+#                  (LINK runs the library job on its worker thread; the sim waits for it.)
+0     LINK
+100   SHOT  link_browse.ppm
+200   LOAD  522
+250   SCREEN deck
+300   PLAY
+2600  SHOT  link_playing.ppm
+3000  LOOP  4
+5000  LOOP_EXIT
+5100  SEEK  90000
+7500  SHOT  link_chorus.ppm
+7600  UNLINK
+7700  LINK
+8000  END

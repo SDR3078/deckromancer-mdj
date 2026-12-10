@@ -1,0 +1,28 @@
+# a beat posted again as the tempo moves, then passed by the walk before it is heard (Addendum 58 review F4; TSan run #12's beat
+# 14; tests/stall_check.py --trim, run with sync_trim_us=3000 and 8000): track A (122 BPM) plays; each PITCH step, aimed at a beat
+# by tests/stall_gen.py (trim), moves the pending beat 1-3 ms as it reaches the DAC; each JITTER 6500 pushes the estimate 6.5 ms
+# past a pending beat that is not heard yet (the trim): kept, sent on time. Every beat must go out as it is heard, the
+# trim included: none early (the old rule sent a beat the walk had passed at once, up to the trim early), none lost (the rule
+# before it replaced it), none superseded.
+#
+0     LOAD   134
+300   PLAY
+1000  PITCH  16
+2937  PITCH  -16  # beat 7 at 2968232 us (+0 trim): posted 31232 us ahead -> moved, sent as it is heard
+3541  JITTER 6500  # beat 8 at 3556872 us (+0 trim): the estimate 6500 us ahead, 4872 us before the beat -> sent on time
+6455  PITCH  16  # beat 13 at 6484268 us (+0 trim): posted 29268 us ahead -> moved, sent as it is heard
+7314  JITTER 6500  # beat 15 at 7330057 us (+0 trim): the estimate 6500 us ahead, 5057 us before the beat -> sent on time
+8997  PITCH  -16  # beat 19 at 9026629 us (+0 trim): posted 29629 us ahead -> moved, sent as it is heard
+10181 JITTER 6500  # beat 21 at 10199027 us (+0 trim): the estimate 6500 us ahead, 6027 us before the beat -> sent on time
+11354 JITTER 6500  # beat 23 at 11370477 us (+0 trim): the estimate 6500 us ahead, 4477 us before the beat -> sent on time
+13096 PITCH  16  # beat 26 at 13126424 us (+0 trim): posted 30424 us ahead -> moved, sent as it is heard
+14802 JITTER 6500  # beat 30 at 14820164 us (+0 trim): the estimate 6500 us ahead, 6164 us before the beat -> sent on time
+15638 PITCH  -16  # beat 32 at 15668440 us (+0 trim): posted 30440 us ahead -> moved, sent as it is heard
+17995 JITTER 6500  # beat 36 at 18012632 us (+0 trim): the estimate 6500 us ahead, 5632 us before the beat -> sent on time
+19156 PITCH  16  # beat 38 at 19184055 us (+0 trim): posted 28055 us ahead -> moved, sent as it is heard
+20863 JITTER 6500  # beat 42 at 20878562 us (+0 trim): the estimate 6500 us ahead, 4562 us before the beat -> sent on time
+21699 PITCH  -16  # beat 44 at 21726838 us (+0 trim): posted 27838 us ahead -> moved, sent as it is heard
+22883 JITTER 6500  # beat 46 at 22898841 us (+0 trim): the estimate 6500 us ahead, 4841 us before the beat -> sent on time
+24624 PITCH  16  # beat 49 at 24655976 us (+0 trim): posted 31976 us ahead -> moved, sent as it is heard
+27167 PITCH  -16  # beat 55 at 27196899 us (+0 trim): posted 29899 us ahead -> moved, sent as it is heard
+29000 END

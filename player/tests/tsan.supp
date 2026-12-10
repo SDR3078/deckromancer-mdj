@@ -1,0 +1,16 @@
+# ThreadSanitizer suppressions for the MDJ player (FINDINGS Addendum 41).
+#
+# The lock-free SPSC audio ring (mdj_audio.h) is portably race-free: its head/tail indices use C11 __atomic
+# acquire/release (tsan_test's ring phase is clean with NO suppression).
+#
+# The PCM window handoff (mdj_pcm.h) between the decoder thread (mdj_pcm_fill_step) and the audio thread
+# (mdj_pcm_hint / mdj_pcm_taps) coordinates through `volatile` index words (base, len, want, seek_req, pin,
+# shadow) plus a COMPILER barrier (MDJ_PCM_BARRIER = asm volatile memory clobber). That is correct for the
+# target, which is a UNIPROCESSOR (i.MX23 / single ARM926EJ-S): with one core there are no inter-core store
+# buffers to flush, program order per thread is preserved by `volatile`, the compiler barrier stops the one
+# compiler reordering that would matter, and a context switch is itself a full barrier. The player's bit-exact
+# self-check holds across 40+ simulated DJ hours (the soak sweep). It is NOT SMP-safe, and is not meant to be:
+# the box has one core. ThreadSanitizer models the C11 memory model on an SMP host, where `volatile` + a
+# compiler barrier is not a happens-before, so it reports these accesses. Suppressed deliberately, with this
+# rationale, so tsan_test still fails on any race OUTSIDE this known, target-correct handoff.
+race:mdj_pcm.h

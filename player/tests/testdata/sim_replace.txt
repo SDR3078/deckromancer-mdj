@@ -1,0 +1,11 @@
+# the order of each replace on the stick (Addendum 58 review findings F2, F3), the ARM player under qemu-arm -strace with
+# --save-cues on a copy of the stick that holds an MDJ/mdj_settings.txt (tests/replace_order.py reads the trace): a memory cue
+# stored and written back at 3000 (the DAT and the EXT), a setting changed (the settings file written at the end)
+0     LOAD      134
+500   SEEK      30000
+600   CUE_DOWN
+700   CUE_UP
+800   MEM
+900   ZOOM
+3000  TRACE
+4000  END

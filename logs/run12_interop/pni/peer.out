@@ -1,0 +1,46 @@
+   0.000 start number=2 ip=169.254.10.2 bcast=169.254.255.255 bpm=128.0 master=1
+   3.607 claimed number=2 ip=169.254.10.2
+   3.809 status number=1 name=MDJ master=0 sync=0 playing=1 mh=255 sync_n=0 bpm=122.0 pitch=0.0 p1=3 beat=7 length=284
+   3.902 device number=1 name=MDJ ip=169.254.10.1 devtype=1
+   4.609 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 0, 'playing': 1, 'eff_bpm': 122.0, 'mh': 255, 'offsets_ms': [-26.78, -2.91], 'beat_iv_ms': [492.62]}}
+   5.283 status number=1 name=MDJ master=0 sync=1 playing=1 mh=255 sync_n=0 bpm=122.0 pitch=9.999 p1=3 beat=10 length=284
+   5.610 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 134.199, 'mh': 255, 'offsets_ms': [19.67, 41.84], 'beat_iv_ms': [492.62, 491.34, 490.91]}}
+   6.609 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.29, 'mh': 255, 'offsets_ms': [27.33, 7.44, 3.77], 'beat_iv_ms': [490.91, 454.24, 448.87, 465.08]}}
+   7.608 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.166, 'mh': 255, 'offsets_ms': [3.05, 1.58], 'beat_iv_ms': [448.87, 465.08, 468.02, 467.28]}}
+   8.610 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.156, 'mh': 255, 'offsets_ms': [1.42, 1.47], 'beat_iv_ms': [468.02, 467.28, 468.59, 468.8]}}
+   9.612 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.087, 'mh': 255, 'offsets_ms': [1.31, 1.29], 'beat_iv_ms': [468.59, 468.8, 468.59, 468.73]}}
+  10.608 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.41, 0.51], 'beat_iv_ms': [468.59, 468.73, 467.87, 468.85]}}
+  11.612 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.58, 0.69], 'beat_iv_ms': [467.87, 468.85, 468.81, 468.87]}}
+  12.612 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 127.488, 'mh': 255, 'offsets_ms': [0.76, 6.45], 'beat_iv_ms': [468.81, 468.87, 468.81, 474.44]}}
+  13.609 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [1.13, 1.28], 'beat_iv_ms': [468.81, 474.44, 463.44, 468.89]}}
+  14.611 report me={'master': 1, 'mh': 255, 'sync_n': 0} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [1.34, 1.21, 0.28], 'beat_iv_ms': [468.89, 468.81, 468.63, 467.82]}}
+  15.279 rx_request frm=1
+  15.279 tx_yield to=1
+  15.291 status number=1 name=MDJ master=1 sync=1 playing=1 mh=255 sync_n=0 bpm=122.0 pitch=4.918 p1=3 beat=31 length=284
+  15.291 master_dropped to=1
+  15.608 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.45, 0.8], 'beat_iv_ms': [468.63, 467.82, 468.92, 469.1]}}
+  16.611 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.77, 1.02], 'beat_iv_ms': [468.92, 469.1, 468.72, 469.0]}}
+  17.612 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.35, 0.32], 'beat_iv_ms': [468.72, 469.0, 468.09, 468.72]}}
+  18.612 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.56, 0.76], 'beat_iv_ms': [468.09, 468.72, 468.99, 468.95]}}
+  19.610 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [1.0, 0.24], 'beat_iv_ms': [468.99, 468.95, 468.99, 467.99]}}
+  20.611 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.3, 0.7], 'beat_iv_ms': [468.99, 467.99, 468.81, 469.15]}}
+  21.610 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.72, 0.88, 0.18], 'beat_iv_ms': [469.15, 468.77, 468.91, 468.05]}}
+  22.611 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.4, 0.55], 'beat_iv_ms': [468.91, 468.05, 468.98, 468.89]}}
+  23.610 report me={'master': 0, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 1, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.73, 1.02], 'beat_iv_ms': [468.98, 468.89, 468.94, 469.03]}}
+  24.003 tx_request to=1
+  24.010 rx_response frm=1 yield_=1
+  24.010 status number=1 name=MDJ master=1 sync=1 playing=1 mh=2 sync_n=0 bpm=122.0 pitch=4.918 p1=3 beat=50 length=284
+  24.010 master_taken named_by=1
+  24.022 status number=1 name=MDJ master=0 sync=1 playing=1 mh=255 sync_n=2 bpm=122.0 pitch=4.918 p1=3 beat=50 length=284
+  24.608 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.74, 0.31], 'beat_iv_ms': [468.94, 469.03, 468.47, 468.32]}}
+  25.610 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.55, 0.66], 'beat_iv_ms': [468.47, 468.32, 468.99, 468.86]}}
+  26.612 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.82, 3.85], 'beat_iv_ms': [468.99, 468.86, 468.9, 471.79]}}
+  27.609 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.39, 0.55], 'beat_iv_ms': [468.9, 471.79, 465.29, 468.91]}}
+  28.609 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.61, 0.97], 'beat_iv_ms': [465.29, 468.91, 468.81, 469.11]}}
+  29.609 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.19, 0.7, 0.42], 'beat_iv_ms': [469.11, 467.97, 469.27, 468.47]}}
+  30.609 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [0.65], 'beat_iv_ms': [467.97, 469.27, 468.47, 468.98]}}
+  31.611 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [], 'beat_iv_ms': [469.27, 468.47, 468.98]}}
+  32.610 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [], 'beat_iv_ms': []}}
+  33.610 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [], 'beat_iv_ms': []}}
+  34.612 report me={'master': 1, 'mh': 255, 'sync_n': 1} players={1: {'name': 'MDJ', 'master': 0, 'sync': 1, 'playing': 1, 'eff_bpm': 128.0, 'mh': 255, 'offsets_ms': [], 'beat_iv_ms': []}}
+  35.712 end 

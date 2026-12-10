@@ -1,0 +1,8 @@
+# the self-tuning's step-up line (Addendum 51; test player 6c, FINDINGS Addendum 80 §3): verify.sh runs it on the synthetic track twice, with
+# --settings FILE (the settings are written: "to be saved in the settings", and FILE then holds audio_periods=5) and without (a --track
+# session writes no settings, as Sander's read-only stick: "kept for this run only"). XRUN: an xrun while the outputs are live, as the audio
+# thread counts it, then the main loop's step.
+0     PLAY
+11000 XRUN                   # live at 256 x 4: the buffer up to 256 x 5
+11500 XRUN                   # within 10 s of the step: none
+12000 END

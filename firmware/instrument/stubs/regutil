@@ -1,0 +1,7 @@
+#!/bin/sh
+# TEST STUB for /usr/bin/regutil (never shipped): records the exact argv; prints what the real one prints for a read.
+L="CALL regutil"; for a in "$@"; do L="$L
+ARG<$a>"; done; L="$L
+END"
+echo "$L" >> /stub_calls.log; echo "$L" >> /stub_all.log      # the box's BusyBox has no tee
+echo "REG 0x$1 VAL: 0x00000015"
