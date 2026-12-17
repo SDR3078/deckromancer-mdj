@@ -85,15 +85,18 @@
 14100 LADDER  0 545 100
 15000 LADDER  2 537 100
 # CUE while playing: back to the cue, paused. SEARCH on the paused deck (test player 5, FINDINGS Addendum 76 §4, DECISIONS Q118): forward
-# tapped, one step of 294 frames (1/150 s, half a CD frame); back tapped, one step back; forward held 0.5 s: the step at the press, the
-# 4x scan from the first block 300 ms on (two trace points: 200 ms and 400 ms after the press), and it leaves the deck paused
+# tapped on the cue point, the pause loop there with P unchanged (since test player 6g's fix round, DECISIONS Q249; before, one step of
+# 294 frames, 1/150 s, half a CD frame); forward held 0.5 s: the step at the press, the 4x scan from the first block 300 ms on (two trace
+# points: 200 ms and 400 ms after the press), and it leaves the deck paused; then back tapped, one step back (since 6g's second fix round,
+# its fresh check's L3: the back tap came before the held press, where the step back was clamped at the track's first frame, this
+# session's cue, so a back tap that did nothing passed)
 15500 LADDER  0 8 100
 15550 LADDER  2 279 100
-15650 LADDER  0 278 100
-15750 LADDER  2 279 -1
-15950 TRACE
-16150 TRACE
-16250 LADDER  -1 0 0
+15700 LADDER  2 279 -1
+15900 TRACE
+16100 TRACE
+16200 LADDER  -1 0 0
+16250 LADDER  0 278 100
 # SHIFT with a button that has no function, let go 200 ms later: no hot cue bank flip; a bare SHIFT tap: the bank flips
 16400 LADDER  1 1832 100 1
 16600 BUTTONS 0 0 20

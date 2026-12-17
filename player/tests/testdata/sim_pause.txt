@@ -1,0 +1,35 @@
+# the CDJ's audible pause through the player (test player 6g; DECISIONS Q226, Q241, Q243-Q245, W59; FINDINGS Addendum 90 §1;
+# tests/pause_check.py, which writes the track: a ramp that names its frames, 44.1 or 48 kHz). verify.sh runs it with MDJ_SIM_TRACE=1,
+# --unit 0x0d (the MDJ-900's panel: VINYL bank 0 2095, SEARCH forward bank 2 279; the jog 3840 counts a turn), the track with the
+# synthetic analysis; pause_check.py reads the log, the raw output and this script (its events' times), against work/cdj_pause/REPORT.md's
+# numbers (outside the tree): the cut at P, 908 frames of zero, then the track's [P - 13 CD frames, P) back to back, bit for bit, hard seams;
+# PLAY: 12 frames of zero, then P; CUE: the last value held and faded over 15 frames; a SEARCH tap or the jog moves P, the pass playing on to it.
+# Since 6g's fix round (DECISIONS Q248, Q249; work/cdj_pause/MORE.md, MANUAL.md): CUE in pause sets the cue and stands there silent, held or
+# not; on the cue point the jog does nothing, a SEARCH tap starts the loop with P unchanged and CUE held previews from it; a fast jog forward
+# jumps the read point 40 blocks on when 60 behind; VINYL back to CDJ mode while paused gives 1300 frames of zero.
+0     QUANT 0
+0     LADDER 0 2095 40      # VINYL pressed: CDJ mode (the settings' default is VINYL)
+100   SEEK 5000             # to 5 s
+200   PLAY
+2200  PLAY                  # PAUSE: the stutter at P (the trace's position)
+4200  PLAY                  # PLAY while looping: 12 frames of zero, P on
+5200  PLAY                  # PAUSE again
+6200  CUE_DOWN              # CUE in pause: the cue at P (QUANTIZE off), the loop faded out, silent while held (no preview)
+6400  CUE_UP                # let go: nothing, standing on the cue point, silent
+7400  LADDER 2 279 40       # SEARCH forward tapped on the cue: the loop at once, P unchanged
+8400  JOG 384 0             # a tenth of a turn: P 27 half-frame steps on, the running pass playing on to it
+9400  LADDER 0 2095 40      # VINYL: the loop cut
+10400 LADDER 0 2095 40      # CDJ mode again while paused: 1300 frames of zero, then the loop
+11400 PITCH 9               # +9 % while paused: a pass every 7644 / 1.09 output frames
+12800 PITCH 0
+13000 PLAY                  # PLAY: 12 frames of zero, P on
+14000 CUE_DOWN              # a back cue: the last frame played faded out, silence on the cue point
+14100 CUE_UP
+15100 JOG 384 0             # on the cue point: the jog ignored (nothing moves, silent)
+15300 PUSH 1800 200         # a turn in 0.2 s through the 1 ms reader, on the cue point: ignored
+16000 CUE_DOWN              # CUE held on the cue point: the preview from it at once
+16500 CUE_UP                # its end: the preview's last frame faded out, silence on the cue
+17000 LADDER 2 279 40       # SEARCH forward tapped on the cue: the loop at once, P unchanged
+18000 PUSH 1800 200         # a fast jog forward, a turn in 0.2 s (9x): P 270 steps on, the read point jumping 40 blocks when 60 behind
+19000 TRACE                 # (P after the push)
+20000 END

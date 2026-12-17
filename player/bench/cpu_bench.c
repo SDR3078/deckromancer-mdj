@@ -14,7 +14,18 @@
  *                                                   back inside, 3 paused (after 1 s of play and 0.5 s of its tail), 4 master tempo switched on while playing
  *                                                   (the clock at 1.0 from a fractional position), 5 PLAY and PAUSE in turn every second (test player 5.1,
  *                                                   FINDINGS Addendum 77 §10-§12), 6 the jog's nudge throughout: a push at 270 degrees a second (+10.2 %, level A),
- *                                                   its count every 6 ms read every 1 ms (test player 6b, FINDINGS Addendum 79 §1: with MT 1 the stretcher's tempo)
+ *                                                   its count every 6 ms read every 1 ms (test player 6b, FINDINGS Addendum 79 §1: with MT 1 the stretcher's tempo),
+ *                                                   7 paused as 3 but in CDJ mode: the CDJ's audible pause, its 13 CD frames over and over (test player 6g, FINDINGS
+ *                                                   Addendum 90 §1: through the varispeed, with MT 1 through the stretcher), 8 a loop of 0.1 s (4,410 frames) set after
+ *                                                   1 s of play, repeating with the CDJ's dip at each repeat (test player 6h, FINDINGS Addendum 91 §2: 43 frames down, a
+ *                                                   zero, 43 up, by the frames' source positions), 9 the same loop 4,000 frames long, under the dip's length: its
+ *                                                   hard join (the control), 10 every 0.4 s a loop of 4,000 frames set around the playhead, 3,000 frames of it
+ *                                                   behind, and halved at once: the CDJ's jump (6h's check: its pre-fade, the hold and fade over 87 frames, 10
+ *                                                   zeros, the fade-in from in + 69), the hard join between, 11 the same with 1,000 frames of the loop behind the
+ *                                                   playhead: halved, its end 1,000 frames ahead, no jump (the control), 12 (release A61, 6h's fresh look's L-D) as 10
+ *                                                   with QUANTIZE on and a 120 BPM beat grid: the jump lands in phase (DECISIONS Q257: the clock run on through the
+ *                                                   hold and the zeros, wrapped into the loop by a 64-bit remainder); events 10-12 end with a line counting the
+ *                                                   halvings and the jumps armed to land in phase
  *   cpu_bench art      FILE.jpg W H N               decode + scale an artwork JPEG to WxH, N times (deck tile 40x40 from the 240x240 _m file, browser tile 14x14 from the 80x80 one)
  *   cpu_bench ui       ANLZ.EXT ANLZ.DAT export.pdb FRAMES   deck screen frames at 25 fps playback (env: X2EX=file WAVE=1 for 3-band, STICK=dir for artwork, ZOOM=ms, BROWSE=1 draws the browser instead;
  *                                                   FLIP=1 presents each frame to a model of fb0 as on the MDJ-900: mdj_fb_flip, what changed, turned 180 degrees — test player C)
@@ -86,21 +97,28 @@ int main(int argc,char**argv){
     uint32_t total=N+44100*30; w->base=0; w->len=N; w->total=total; w->pin=MDJ_PCM_NOPIN; w->shadow=MDJ_PCM_NOPIN;   /* the window: the track's first 30 s; the 30 s after: not decoded */
     uint32_t far=N+44100*10; w->cue[0].buf=malloc((size_t)MDJ_PCM_PREROLL*4); if(!w->cue[0].buf) return 1; w->cue[0].start=far-8; w->cue[0].len=MDJ_PCM_PREROLL;   /* a cue's pre-roll at 40 s */
     for(uint32_t j=0;j<MDJ_PCM_PREROLL;j++){ w->cue[0].buf[j*2]=w->cue[0].buf[j*2+1]=w->ring[((far-8+j)%N)*2]; } w->cue[0].valid=1; w->ncue=1;
-    mdj_grid_t g; memset(&g,0,sizeof g); mdj_deck_t*dk=calloc(1,sizeof *dk); mdj_deck_init(dk,NULL,total,44100,g); dk->clk.win=(struct mdj_pcm*)w; dk->clk.interp=1; dk->quantize=0;
+    mdj_grid_t g; memset(&g,0,sizeof g); static mdj_beat_t qb[128];                 /* (A61) event 12: a 120 BPM grid over the 60 s, QUANTIZE on */
+    if(ev==12){ for(int i=0;i<128;i++){ qb[i].frame=(uint32_t)i*22050u; qb[i].bpm100=12000; qb[i].beat=(uint8_t)(i%4+1); } g.b=qb; g.n=128; }
+    mdj_deck_t*dk=calloc(1,sizeof *dk); mdj_deck_init(dk,NULL,total,44100,g); dk->clk.win=(struct mdj_pcm*)w; dk->clk.interp=1; dk->quantize=ev==12;
     dk->clk.pitch_q16=65536+65536*pct/100; mdj_clock_update_rate(&dk->clk); mdj_clock_seek(&dk->clk,44100*2); dk->hot[0]=44100*5; dk->hot[1]=far; dk->clk.playing=1;
     if(mt&&ev!=4) mdj_master_tempo(dk,1);
-    static int16_t out[256*2]; long acc=0; uint32_t periods=secs*44100/256, warm=ev==3?44100*3/2/256:44100/256;
-    int64_t nt=0, nr=0, nd=0; dk->ticks_per_rev=3840;                       /* event 6: the reads of a push at 270 degrees a second, a period's worth before each */
+    if(ev==7) dk->vinyl=0;                                                    /* (test player 6g) CDJ mode: the pause below is the CDJ's audible one */
+    static int16_t out[256*2]; long acc=0; uint32_t periods=secs*44100/256, warm=ev==3||ev==7?44100*3/2/256:44100/256;
+    int64_t nt=0, nr=0, nd=0; dk->ticks_per_rev=3840; unsigned nhalf=0, nphase=0;   /* event 6: the reads of a push at 270 degrees a second, a period's worth before each */
     #define NUDGE_READS() do{ if(ev==6){ nt+=256*1000000/44100; while(nr*1000+1000<=nt){ nr++; int64_t s_=nr*1000/6000*6000, c_=270LL*3840*s_/360000000; mdj_deck_nudge_read(dk,(int32_t)(c_-nd),1000); nd=c_; } } }while(0)
-    for(uint32_t p=0;p<warm;p++){ if(ev==3&&p==44100/256) mdj_play_pause(dk); if(ev==4&&p==44100/2/256) mdj_master_tempo(dk,1); NUDGE_READS(); mdj_deck_render(dk,out,256); }
+    for(uint32_t p=0;p<warm;p++){ if((ev==3||ev==7)&&p==44100/256) mdj_play_pause(dk); if(ev==4&&p==44100/2/256) mdj_master_tempo(dk,1); NUDGE_READS(); mdj_deck_render(dk,out,256); }
+    if(ev==8||ev==9){ dk->loop_in=mdj_pos(dk); dk->loop_out=dk->loop_in+(ev==8?4410u:4000u); dk->loop_active=1; }   /* (test player 6h) the loop, its dip or its hard join */
     cpu_bench_mark(0);
     for(uint32_t p=0;p<periods;p++){
       NUDGE_READS();
       if(ev==1&&p%172==171) mdj_hot_press(dk,0,0);
       if(ev==2&&p%69==68) mdj_hot_press(dk,(p/69)&1?0:1,0);
       if(ev==5&&p%172==171) mdj_play_pause(dk);                             /* PAUSE, a second later PLAY, ... */
+      if((ev==10||ev==11||ev==12)&&p%69==68){ uint32_t q=mdj_pos(dk); dk->loop_in=q-(ev==11?1000u:3000u); dk->loop_out=dk->loop_in+4000u; dk->loop_active=1; mdj_loop_halve(dk);
+        nhalf++; if(dk->dip_pre&&dk->dip_land==MDJ_DIP_PHASE) nphase++; }   /* (6h's check) the end 1,000 frames behind the playhead: the jump; 11: ahead; (A61) 12: in phase */
       mdj_deck_render(dk,out,256); acc+=out[0]; cpu_bench_mark(p+1); }
     printf("keylock_deck: %+d %%, master tempo %s, event %d, %u periods, %u sequences, %u candidates, the window's underruns %d, %.3f s host (checksum %ld)\n",pct,dk->master_tempo?"on":"off",ev,periods,dk->kl.nseq,dk->kl.ncand,w->underruns,now()-t0,acc);
+    if(ev>=10&&ev<=12) printf("keylock_deck: %u halvings, %u of them jumps landing in phase\n",nhalf,nphase);
     return 0; }
   if(!strcmp(argv[1],"keylock_periods")&&argc>=4){
     int32_t tq=(int32_t)atol(argv[2]); uint32_t secs=(uint32_t)atoi(argv[3]); int spread=argc>=5?atoi(argv[4]):-1; uint32_t N=44100*3; int16_t*s=malloc((size_t)N*4);

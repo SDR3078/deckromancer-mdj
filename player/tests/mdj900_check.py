@@ -11,7 +11,12 @@ tests/testdata/synth_src.flac) and the settings file that run left on the stick,
     DECISIONS Q118; from the press before); PITCH BEND +-4 % while held; the rates from the positions the trace prints, over the frames
     the sim rendered between the events (512-frame blocks);
   - SEARCH tapped on a paused deck (test player 5): one step of 294 frames (1/150 s, half a CD frame) forward, one back; held, the step
-    at the press, still the step 200 ms on, and the 4x scan from the first block 300 ms (13230 frames) after the press: 13312 frames;
+    at the press, still the step 200 ms on, and the 4x scan from the first block 300 ms (13230 frames) after the press: 13312 frames; the
+    session's deck in CDJ mode there (VINYL pressed at 13.1 s): since test player 6g (DECISIONS Q245) each step at the tap itself, as the
+    CDJ's, its pause loop following (before, the frame search's scrub got there by the next event); since 6g's fix round (DECISIONS Q249)
+    the first tap, on the cue point the back cue left the deck on, starts the pause loop there with P unchanged (the CDJ's manual's step 1),
+    the held press forward then a step on and the scan, and the tap back after it one step back (since 6g's second fix round, its fresh
+    check's L3: the tap back came first, at the session's cue, the track's first frame, where the step is clamped);
   - REV a switch (test player 4, FINDINGS Addendum 75; until then it reversed only while held): one press backwards at x-1, the next
     forwards at x1; with SLIP on (its button) the first press slips and the second lands where the track would have been, exactly
     the frames rendered on from the press; SLIP off again;
@@ -50,10 +55,10 @@ KEYS = {500: ['PLAY'], 1000: ['HOT1'], 5900: ['DIR_REVERSE'], 6150: ['DIR_REVERS
         8900: ['AUTO_LOOP_1_2'], 9100: ['AUTO_LOOP_1'], 9300: ['LOOP_HALF'], 9500: ['LOOP_DOUBLE'], 9800: ['RELOOP'],
         11200: ['TIME_MODE'], 11400: ['WAVE'], 11600: ['QUANTIZE'], 11800: ['AUTO_CUE'], 12000: ['TEMPO_RANGE'], 13100: ['VINYL'],
         13700: ['TRACK_SEARCH_BACK'], 13900: ['TRACK_SEARCH_FWD'], 14100: ['TRACK_SEARCH_BACK'], 15000: ['TRACK_SEARCH_FWD'],
-        15500: ['CUE'], 15550: ['SEARCH_FWD'], 15650: ['SEARCH_BACK'], 17400: ['BACK'], 17500: ['TRACK_SEARCH_FWD'], 'end': ['TRACK_SEARCH_FWD']}
+        15500: ['CUE'], 15550: ['SEARCH_FWD'], 16250: ['SEARCH_BACK'], 17400: ['BACK'], 17500: ['TRACK_SEARCH_FWD'], 'end': ['TRACK_SEARCH_FWD']}
 HELD = {2000: 'SEARCH_FWD down', 3000: 'SEARCH_FWD up', 3100: 'SEARCH_BACK down', 3600: 'SEARCH_BACK up', 3700: 'PITCH_BEND_UP down',
         4700: 'PITCH_BEND_UP up', 4800: 'PITCH_BEND_DOWN down', 5800: 'PITCH_BEND_DOWN up', 6800: 'SEARCH_BACK down', 7000: 'SEARCH_BACK up', 7200: 'MASTER down', 7400: 'MASTER up',
-        10000: 'LOOP_ROLL down', 11000: 'LOOP_ROLL up', 15750: 'SEARCH_FWD down', 16250: 'SEARCH_FWD up'}
+        10000: 'LOOP_ROLL down', 11000: 'LOOP_ROLL up', 15700: 'SEARCH_FWD down', 16200: 'SEARCH_FWD up'}
 
 # the files the scenario's loads need that the stick does not have, by the export's rows: (the row whose audio path in the copy
 # is made, the row whose audio on the real stick it links to, or the fixture in testdata/); the paths are the rows' own
@@ -113,22 +118,27 @@ def main():
     def rate(t0, t1): return (ev[t1]['pos'] - ev[t0]['pos']) / (rendered_at(t1) - rendered_at(t0))
     def near(x, y, tol=0.002): return abs(x - y) <= tol
     try:
-        r = [rate(2000, 3000), rate(3100, 3600), rate(3700, 4700), rate(4800, 5800), rate(5900, 6150), rate(6800, 7000), rate(7200, 7400), rate(16150, 16250)]
+        r = [rate(2000, 3000), rate(3100, 3600), rate(3700, 4700), rate(4800, 5800), rate(5900, 6150), rate(6800, 7000), rate(7200, 7400), rate(16100, 16200)]
         check(near(r[0], 4) and near(r[1], -4) and near(r[5], -4) and near(r[7], 4), 'SEARCH held: 4x forward, 4x back, 4x back on through SHIFT pressed meanwhile, 4x '
               'forward with the deck paused (from 300 ms held since test player 5: from 400 to 500 ms after the press) (%s)' % ', '.join('%.4f' % x for x in (r[0], r[1], r[5], r[7])))
         check(near(r[2], 1 + 2621 / 65536) and near(r[3], 1 - 2621 / 65536) and near(r[4], -1) and near(r[6], 1),
               'PITCH BEND + and - held: x%.4f and x%.4f (4 %%); REV pressed: x%.4f; SHIFT+SEARCH forward (MASTER) held with SHIFT let go: x%.4f, no scan'
               % (r[2], r[3], r[4], r[6]))
-        check(ev[5900]['rev'] == 1 and ev[6150]['rev'] == 0 and near(rate(6150, 6200), 1) and ev[15750]['playing'] == 0 and ev[16250]['playing'] == 0 and ev[2000]['playing'] == 1,
+        check(ev[5900]['rev'] == 1 and ev[6150]['rev'] == 0 and near(rate(6150, 6200), 1) and ev[15700]['playing'] == 0 and ev[16200]['playing'] == 0 and ev[2000]['playing'] == 1,
               'REV a switch (test player 4): pressed, backwards (x%.4f) until pressed again (rev %d, then %d), then forwards (x%.4f); the paused deck stays paused after its scan'
               % (r[4], ev[5900]['rev'], ev[6150]['rev'], rate(6150, 6200)))
-        c0, h0 = ev[15500]['pos'], rendered_at(15750) + 13312        # the cue; the first block that starts MDJ_SEARCH_HOLD (13230) frames after the held press
-        check(all(ev[t]['playing'] == 0 for t in (15500, 15550, 15650, 15750, 15950, 16150, 16250)) and ev[15550]['pos'] == c0 and ev[15650]['pos'] == c0 + 294
-              and ev[15750]['pos'] == c0 and ev[15950]['pos'] == c0 + 294 and ev[16150]['pos'] == c0 + 294 + 4 * (rendered_at(16150) - h0),
-              'SEARCH on the paused deck (test player 5, FINDINGS Addendum 76 §4, DECISIONS Q118): tapped forward, one step, +%d frames by the next event '
-              '(294: 1/150 s, half a CD frame); tapped back, back on the cue (%+d); held: the step at the press (%+d 200 ms on, no scan), the 4x scan from the '
-              'first block 300 ms after it (%+d at 400 ms: %d frames scanned); paused throughout'
-              % (ev[15650]['pos'] - c0, ev[15750]['pos'] - c0, ev[15950]['pos'] - c0, ev[16150]['pos'] - c0, rendered_at(16150) - h0))
+        c0, h0 = ev[15500]['pos'], rendered_at(15700) + 13312        # the cue; the first block that starts MDJ_SEARCH_HOLD (13230) frames after the held press
+        p1 = ev[16200]['pos']                                        # where the held press left P (its release): the back tap's step from there, far from the start
+        check(all(ev[t]['playing'] == 0 for t in (15500, 15550, 15700, 15900, 16100, 16200, 16250)) and ev[15550]['pos'] == c0
+              and ev[15700]['pos'] == c0 + 294 and ev[15900]['pos'] == c0 + 294 and ev[16100]['pos'] == c0 + 294 + 4 * (rendered_at(16100) - h0)
+              and p1 > c0 + 294 + 294 and ev[16250]['pos'] == p1 - 294,
+              'SEARCH on the paused deck (test player 5, FINDINGS Addendum 76 §4, DECISIONS Q118), in CDJ mode (VINYL pressed at 13.1 s): tapped forward on the cue point '
+              'the back cue left it on (frame %d), the pause loop there with P unchanged (%+d; since test player 6g\'s fix round, DECISIONS Q249, the CDJ\'s manual\'s step 1: '
+              'it moved a step before); held forward: the step at the press (%+d at once, %+d 200 ms on, no scan), the 4x scan from the first block 300 ms after it (%+d at '
+              '400 ms: %d frames scanned); tapped back after it, a step back from where the scan left P (%+d frames at the tap itself: -294, 1/150 s, half a CD frame; since '
+              'test player 6g, DECISIONS Q245, the CDJ\'s: no scrub, its pause loop follows; since its second fix round, its fresh check\'s L3, after the held press, where '
+              'the step is not clamped at the track\'s first frame); paused throughout'
+              % (c0, ev[15550]['pos'] - c0, ev[15700]['pos'] - c0, ev[15900]['pos'] - c0, ev[16100]['pos'] - c0, rendered_at(16100) - h0, ev[16250]['pos'] - p1))
         a, b = ev[6250], ev[6400]
         check(ev[6200]['slip'] == 1 and a['rev'] == 1 and a['slipping'] == 1 and near(rate(6250, 6350), -1) and ev[6350]['slipping'] == 1 and b['rev'] == 0
               and b['slipping'] == 0 and b['pos'] == a['pos'] + rendered_at(6400) - rendered_at(6250) and ev[6450]['slip'] == 0,

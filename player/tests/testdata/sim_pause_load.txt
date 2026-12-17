@@ -1,0 +1,12 @@
+# The state a load leaves with AUTO CUE on (test player 6g's second fix round: its fresh check's L1; DECISIONS Q244, Q249; FINDINGS Addendum 90
+# §12). tests/pause_check.py --load on runs it on its ramp (--make), --unit 0x0d, AUTO CUE on (the settings' default): the deck stands on the
+# cue AUTO CUE placed, silent, the jog ignored. Without AUTO CUE (since test player 6h, DECISIONS Q253) a load onto an empty deck or a deck
+# standing on a cue plays at once, as the CDJ, and a paused deck stays paused: sim_pause_loadoff.txt, pause_check.py --load off
+0     QUANT 0
+0     LADDER 0 2095 40      # VINYL pressed: CDJ mode (the settings' default is VINYL)
+100   TRACE                 # P where the load left it
+300   JOG 384 0             # a tenth of a turn: ignored on the cue point
+1300  LADDER 2 279 40       # SEARCH forward tapped: the loop starts there, P unchanged
+2300  CUE_DOWN              # CUE while paused: the cue set at P, silence (the slice before the track's start here: zero)
+2500  CUE_UP                # let go: silence on the cue point
+3500  END

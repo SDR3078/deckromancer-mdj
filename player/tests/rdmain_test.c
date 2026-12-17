@@ -26,6 +26,16 @@
  *   [6] (release A59, FINDINGS Addendum 82 §2: the independent check of 6a's follow-up found the reader's no-allocation rule pinned only by
  *       reading the source) over [3]-[5], no allocator call (malloc, calloc, realloc, free, strdup: the player's own calls, counted by thread)
  *       on the reader's thread once its function runs — its step, the deck-only keys it acts on and every callee of theirs
+ *   [7] (test player 6g's fix round, its independent check's L6: SAFETY D5's "nothing is printed with the deck lock held" rested for the reader
+ *       on verify.sh's lexical leg, which reads no callee) over [3]-[5], no stdio call on the reader's thread (fprintf, vfprintf, printf, fwrite,
+ *       fputs, fputc, putc, putchar, puts, perror, fflush: every one the player's sources and headers make, hooked before the first of them is
+ *       included), with the deck lock or without it — its step, the deck-only keys it acts on and every callee of theirs — and nothing said
+ *       there even through the player's fprintf (its count of the lines that thread said, 0); and a line said on the real reader's thread
+ *       through the player's fprintf (from act_key's hook, a deck-only key acted on in the reader) is not printed — no stdio call there —
+ *       but counted, and the main loop's own app_rd_say says so once; and every deck-only key (this test's list) acted on as the reader acts
+ *       on one (act_key under the deck lock, its context set) on a thread named as the reader, down and up, unshifted and with SHIFT, from
+ *       four states of the deck (playing in CDJ mode, paused the CDJ's way, standing on its cue point, VINYL with SLIP on and a loop
+ *       running): no stdio call there, nothing said through the player's fprintf, and no allocator call either ([6]'s count)
  * A run that does not end in 300 s fails, saying so. usage: rdmain_test TESTDATA_DIR WORK_DIR */
 #define _GNU_SOURCE 1                                     /* (as mdj_player.c defines it) */
 #include <stdio.h>
@@ -40,6 +50,41 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <stdarg.h>
+/* the reader's thread, as it names itself in hm_reader ([6], [7]) */
+static pthread_t g_rd_self; static int g_rd_self_set;
+static int hm_on_rd(void) { return __atomic_load_n(&g_rd_self_set, __ATOMIC_ACQUIRE) && pthread_equal(pthread_self(), __atomic_load_n(&g_rd_self, __ATOMIC_RELAXED)); }   /* (atomic: a thread started in [3] may look while [4]'s reader names itself) */
+/* [7] (test player 6g's fix round): every stdio output call of the player's sources and headers (hooked before the first of them is included),
+ * counted when the reader's thread makes it, the first one's name kept; the text written to stderr kept, for the main loop's line */
+static int g_rd_stdio; static char g_rd_stdio_first[32];
+static char g_err[1 << 16]; static size_t g_errn; static pthread_mutex_t g_err_mx = PTHREAD_MUTEX_INITIALIZER;
+static void hm_stdio(const char *w) { if (hm_on_rd() && __atomic_fetch_add(&g_rd_stdio, 1, __ATOMIC_RELAXED) == 0) snprintf(g_rd_stdio_first, sizeof g_rd_stdio_first, "%s", w); }
+static size_t err_len(void) { pthread_mutex_lock(&g_err_mx); size_t n = g_errn; pthread_mutex_unlock(&g_err_mx); return n; }
+static void hm_err(FILE *f, const char *s, size_t n) { if (f != stderr || !s) return; pthread_mutex_lock(&g_err_mx); if (n > sizeof g_err - 1 - g_errn) n = sizeof g_err - 1 - g_errn; memcpy(g_err + g_errn, s, n); g_errn += n; g_err[g_errn] = 0; pthread_mutex_unlock(&g_err_mx); }
+static int hm_vfprintf(FILE *f, const char *fmt, va_list ap) { hm_stdio("vfprintf"); char b[700]; va_list c; va_copy(c, ap); int n = vsnprintf(b, sizeof b, fmt, c); va_end(c); if (n > 0) hm_err(f, b, (size_t)n < sizeof b ? (size_t)n : sizeof b - 1); return vfprintf(f, fmt, ap); }
+__attribute__((format(printf, 2, 3))) static int hm_fprintf(FILE *f, const char *fmt, ...) { hm_stdio("fprintf"); va_list ap; va_start(ap, fmt); char b[700]; va_list c; va_copy(c, ap); int n = vsnprintf(b, sizeof b, fmt, c); va_end(c); if (n > 0) hm_err(f, b, (size_t)n < sizeof b ? (size_t)n : sizeof b - 1); int r = vfprintf(f, fmt, ap); va_end(ap); return r; }
+__attribute__((format(printf, 1, 2))) static int hm_printf(const char *fmt, ...) { hm_stdio("printf"); va_list ap; va_start(ap, fmt); int r = vprintf(fmt, ap); va_end(ap); return r; }
+static void hm_perror(const char *s) { hm_stdio("perror"); perror(s); }
+static int hm_fputs(const char *s, FILE *f) { hm_stdio("fputs"); hm_err(f, s, strlen(s)); return fputs(s, f); }
+static int hm_puts(const char *s) { hm_stdio("puts"); return puts(s); }
+static int hm_fputc(int c, FILE *f) { hm_stdio("fputc"); return fputc(c, f); }
+static int hm_putchar(int c) { hm_stdio("putchar"); return putchar(c); }
+static size_t hm_fwrite(const void *p, size_t n, size_t m, FILE *f) { hm_stdio("fwrite"); hm_err(f, (const char *)p, n * m); return fwrite(p, n, m, f); }
+static int hm_fflush(FILE *f) { hm_stdio("fflush"); return fflush(f); }
+#define fprintf(...) hm_fprintf(__VA_ARGS__)
+#define printf(...) hm_printf(__VA_ARGS__)
+#define vfprintf(...) hm_vfprintf(__VA_ARGS__)
+#define perror(s) hm_perror(s)
+#define fputs(s, f) hm_fputs(s, f)
+#define puts(s) hm_puts(s)
+#undef putc
+#undef fputc
+#undef putchar
+#define putc(c, f) hm_fputc(c, f)
+#define fputc(c, f) hm_fputc(c, f)
+#define putchar(c) hm_putchar(c)
+#define fwrite(p, n, m, f) hm_fwrite(p, n, m, f)
+#define fflush(f) hm_fflush(f)
 #include "mdj_deck.h"                                     /* first: the jog model's feed is wrapped below around the real mdj_jog */
 static void hm_jog(mdj_deck_t *d, int16_t delta, uint32_t dt_us, int touched);
 #define mdj_jog(d, x, t, h) hm_jog(d, x, t, h)
@@ -47,8 +92,7 @@ static void hm_act(void *a, int key, int down, int shift);
 #define MDJ_ACT_HOOK(a, key, down, shift) hm_act((void *)(a), key, down, shift)
 /* the player's allocator calls, counted when the reader's thread makes them ([6]; the thread names itself in hm_reader, after the start
  * trampoline has freed its boot record, which mdj_thread.h does before the thread's function runs, by design: SAFETY D5) */
-static pthread_t g_rd_self; static int g_rd_self_set, g_rd_alloc; static char g_rd_alloc_first[32];
-static int hm_on_rd(void) { return __atomic_load_n(&g_rd_self_set, __ATOMIC_ACQUIRE) && pthread_equal(pthread_self(), __atomic_load_n(&g_rd_self, __ATOMIC_RELAXED)); }   /* (atomic: a thread started in [3] may look while [4]'s reader names itself) */
+static int g_rd_alloc; static char g_rd_alloc_first[32];
 static void hm_alloc_note(const char *w) { if (hm_on_rd() && __atomic_fetch_add(&g_rd_alloc, 1, __ATOMIC_RELAXED) == 0) snprintf(g_rd_alloc_first, sizeof g_rd_alloc_first, "%s", w); }
 static void *hm_malloc(size_t n) { hm_alloc_note("malloc"); return malloc(n); }
 static void *hm_calloc(size_t n, size_t m) { hm_alloc_note("calloc"); return calloc(n, m); }
@@ -68,6 +112,16 @@ static char *hm_strdup(const char *x) { hm_alloc_note("strdup"); return strdup(x
 #undef realloc
 #undef free
 #undef strdup
+#undef printf
+#undef vfprintf
+#undef perror
+#undef fputs
+#undef puts
+#undef putc
+#undef fputc
+#undef putchar
+#undef fwrite
+#undef fflush
 static void *hm_reader(void *a) { __atomic_store_n(&g_rd_self, pthread_self(), __ATOMIC_RELAXED); __atomic_store_n(&g_rd_self_set, 1, __ATOMIC_RELEASE); return app_reader(a); }   /* app_reader, as main starts it */
 
 static int fails = 0;
@@ -89,7 +143,12 @@ typedef struct { int16_t key; uint8_t down, by_reader; int pass; } act_t;
 #define NACT 200000
 static act_t g_act[NACT]; static int g_nact, g_viol, g_viol_key = -1, g_viol_load;
 static int g_pass, g_in_load;                                    /* atomics: [2]'s pass; [4]/[5]: the blocking load under way */
+static int g_say_on_rd;                                          /* (atomic) [7]: the next key the reader acts on says a line through the player's fprintf */
+static uint8_t g_rd_keys[K__N];                                  /* [7]: the keys the reader acted on, over [3]-[5] (its thread only writes them) */
+static int16_t g_sweep_buf[256 * 2];                            /* [7]: the sweep's renders */
 static void hm_act(void *av, int key, int down, int shift) { app_t *a = av; (void)shift; int rd = tid() != g_main_tid;
+  if (rd && key >= 0 && key < K__N) g_rd_keys[key] = 1;
+  if (rd && down && __atomic_exchange_n(&g_say_on_rd, 0, __ATOMIC_RELAXED)) fprintf(stderr, "rdmain: a line said on the reader's thread (%s)\n", key >= 0 && key < K__N ? mdj_key_names[key] : "?");   /* (app_fprintf) */
   if (rd && (!a->rd_ctx || key < 0 || key >= K__N || !g_deck_only[key])) { g_viol++; g_viol_key = key; }
   if (rd && __atomic_load_n(&g_in_load, __ATOMIC_RELAXED)) g_viol_load++;
   if (g_nact < NACT) { g_act[g_nact].key = (int16_t)key; g_act[g_nact].down = (uint8_t)!!down; g_act[g_nact].by_reader = (uint8_t)rd; g_act[g_nact].pass = __atomic_load_n(&g_pass, __ATOMIC_RELAXED); g_nact++; } }
@@ -187,6 +246,19 @@ static void *fifo_server(void *arg) { app_t *a = arg; int fd = open(g_fs.fifo, O
   long now_reads = r0; for (int i = 0; i < 2000 && now_reads < r0 + 1; i++) { sleep_us(1000); pthread_mutex_lock(&a->mx); now_reads = a->rd.reads; pthread_mutex_unlock(&a->mx); }
   g_fs.reads_after = now_reads - r0; sleep_us(5000);
   __atomic_store_n(&g_in_load, 0, __ATOMIC_RELAXED); close(fd); __atomic_store_n(&g_fs.done, 1, __ATOMIC_RELEASE); return 0; }
+/* [7]: every deck-only key acted on as the reader acts on one (act_key under the deck lock, its context set), on a thread named as the
+ * reader both here and in the player (g_rdt: as app_reader names its own), each down and up, unshifted and with SHIFT, from four states of
+ * the deck: playing in CDJ mode, paused the CDJ's way, standing on its cue point, and VINYL with SLIP on and a loop running */
+static void *sweep(void *arg) { app_t *a = arg; int n = 0;
+  __atomic_store_n(&g_rd_self, pthread_self(), __ATOMIC_RELAXED); __atomic_store_n(&g_rd_self_set, 1, __ATOMIC_RELEASE); g_rdt = pthread_self(); __atomic_store_n(&g_rdt_set, 1, __ATOMIC_RELEASE);
+  for (int st = 0; st < 4; st++) { pthread_mutex_lock(&a->mx); mdj_deck_t *d = a->deck;
+    if (d) { mdj_vinyl_set(d, st == 3); d->clk.playing = 1; mdj_deck_render(d, g_sweep_buf, 256);
+      if (st == 1) mdj_play_pause(d); else if (st == 2) { mdj_play_pause(d); mdj_cue_press(d); mdj_cue_release(d); } else if (st == 3) { mdj_slip_set(d, 1); mdj_auto_loop(d, 4); }
+      mdj_deck_render(d, g_sweep_buf, 256);
+      for (size_t i = 0; i < sizeof DECK_ONLY / sizeof *DECK_ONLY; i++) for (int sh = 0; sh < 2; sh++) { int k = DECK_ONLY[i];
+        a->rd_ctx = 1; act_key(a, k, 1, sh); act_key(a, k, 0, sh); a->rd_ctx = 0; n++; mdj_deck_render(d, g_sweep_buf, 64); } }
+    pthread_mutex_unlock(&a->mx); }
+  __atomic_store_n(&g_rdt_set, 0, __ATOMIC_RELEASE); __atomic_store_n(&g_rd_self_set, 0, __ATOMIC_RELEASE); return (void *)(intptr_t)n; }
 /* how often key k was acted on, down, by the main loop (0) or the reader (1), since act-log index from */
 static int acted(int from, int k, int by_reader) { int n = 0; for (int i = from; i < g_nact; i++) if (g_act[i].key == k && g_act[i].down && g_act[i].by_reader == by_reader) n++; return n; }
 
@@ -368,5 +440,33 @@ int main(int argc, char **argv) {
   printf("[6] the reader's thread and the allocator, over [3]-[5]\n");
   CHECK(g_rd_alloc == 0, "no allocator call on the reader's thread (malloc, calloc, realloc, free, strdup; its step, the deck-only keys it acted on and their callees): %d%s%s",
         g_rd_alloc, g_rd_alloc ? ", the first " : "", g_rd_alloc_first);
+  printf("[7] (test player 6g's fix round, its independent check's L6) the reader's thread and stdio, over [3]-[5]; a line said there\n");
+  { int st0 = __atomic_load_n(&g_rd_stdio, __ATOMIC_RELAXED); uint32_t un0 = __atomic_load_n(&g_rdt_unsaid, __ATOMIC_RELAXED); int nk = 0, nd = 0;
+    for (size_t i = 0; i < sizeof DECK_ONLY / sizeof *DECK_ONLY; i++) { nd++; nk += g_rd_keys[DECK_ONLY[i]]; }   /* (the joins of [3]-[5] order the reader's writes before this read) */
+    CHECK(st0 == 0 && un0 == 0 && nk > 0, "no stdio call on the reader's thread, with the deck lock held or not (fprintf, vfprintf, printf, fwrite, fputs, fputc, putc, putchar, puts, perror, fflush, the player's headers' too; its step, the deck-only keys it acted on, %d of the %d this run, and their callees): %d%s%s; none said there through the player's fprintf either (its count: %u)",
+          nk, nd, st0, st0 ? ", the first " : "", g_rd_stdio_first, un0);
+    int sv[2]; app_t *a = hm_app(stick, sv); g_sv[0] = sv[0]; g_sv[1] = sv[1]; g_nact = 0;
+    if (hm_load(a, td) || !a->deck) { printf("  FAIL the synthetic track did not load\n"); fails++; }
+    { pthread_mutex_lock(&a->mx); app_rd_settings(a); pthread_mutex_unlock(&a->mx);
+      int tr = mdj_thread_start(&a->rd_th, hm_reader, a); a->rd_thread = tr == 0; if (tr) { printf("  FAIL the reader did not start\n"); return 1; } }
+    const uint32_t idle = MDJ_LADDER_NONE; uint32_t bk[3] = {idle, idle, idle}; int64_t last = now_us();
+    feed(bk, 0, 0, 0, 0, 0, 0); for (int i = 0; i < 20; i++) { app_input_pass(a, sv[0], now_us(), &last); sleep_us(1000); }
+    __atomic_store_n(&g_say_on_rd, 1, __ATOMIC_RELAXED);
+    bk[a->km.bank[K_HOT1]] = pos_of(a, K_HOT1); feed(bk, 0, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 2000 && __atomic_load_n(&g_say_on_rd, __ATOMIC_RELAXED); i++) { app_input_pass(a, sv[0], now_us(), &last); sleep_us(1000); }
+    bk[0] = bk[1] = bk[2] = idle; feed(bk, 0, 0, 0, 0, 0, 0); for (int i = 0; i < 20; i++) { app_input_pass(a, sv[0], now_us(), &last); sleep_us(1000); }
+    hm_reader_stop(a);
+    int said = !__atomic_load_n(&g_say_on_rd, __ATOMIC_RELAXED), by_rd = acted(0, K_HOT1, 1), st1 = __atomic_load_n(&g_rd_stdio, __ATOMIC_RELAXED);
+    uint32_t un1 = __atomic_load_n(&g_rdt_unsaid, __ATOMIC_RELAXED); size_t e0 = err_len(); app_rd_say(); size_t e1 = err_len(); app_rd_say(); size_t e2 = err_len();
+    (pthread_mutex_lock)(&g_err_mx); int ln = strstr(g_err + e0, "reader: 1 line(s) said on the 1 ms reader's thread, not printed (it never prints: SAFETY D5)\n") != 0, leak = strstr(g_err, "rdmain: a line said on the reader's thread") != 0; (pthread_mutex_unlock)(&g_err_mx);   /* (the test's own lock: the real calls, not the player's deck-lock wrappers, as aulog_test's) */
+    CHECK(said && by_rd == 1 && st1 == 0 && un1 == 1 && !leak && ln && e1 > e0 && e2 == e1,
+          "a line said on the reader's thread through the player's fprintf (HOT CUE 1 acted on in the reader, act_key's hook: %s): not printed, no stdio call there (%d), counted (%u); the main loop's app_rd_say says so once, on its own thread (%s)",
+          said ? "said" : "NOT said", st1, un1, ln ? "said" : "NOT said");
+    int st2 = __atomic_load_n(&g_rd_stdio, __ATOMIC_RELAXED), al2 = __atomic_load_n(&g_rd_alloc, __ATOMIC_RELAXED); uint32_t un2 = __atomic_load_n(&g_rdt_unsaid, __ATOMIC_RELAXED); pthread_t sw; void *sr = 0; int nsw = -1;
+    if (pthread_create(&sw, 0, sweep, a) == 0) { pthread_join(sw, &sr); nsw = (int)(intptr_t)sr; }
+    int st3 = __atomic_load_n(&g_rd_stdio, __ATOMIC_RELAXED), al3 = __atomic_load_n(&g_rd_alloc, __ATOMIC_RELAXED); uint32_t un3 = __atomic_load_n(&g_rdt_unsaid, __ATOMIC_RELAXED);
+    CHECK(nsw == (int)(4 * 2 * (sizeof DECK_ONLY / sizeof *DECK_ONLY)) && st3 == st2 && un3 == un2 && al3 == al2, "every one of the %d deck-only keys acted on as the reader acts on one (act_key under the deck lock, its context set) on a thread named as the reader, down and up, unshifted and with SHIFT, from four states (playing in CDJ mode, paused the CDJ's way, standing on its cue point, VINYL with SLIP on and a loop running; %d actions): no stdio call there (%d), none said through the player's fprintf (%u), and no allocator call either ([6]'s count: %d)%s%s",
+          (int)(sizeof DECK_ONLY / sizeof *DECK_ONLY), nsw, st3 - st2, un3 - un2, al3 - al2, st3 != st2 ? ", the first: " : "", st3 != st2 ? g_rd_stdio_first : "");
+    hm_free(a, sv); }
   rmdir(stick); rmdir(wd);
   printf(fails ? "FAILED: %d failure(s)\n" : "PASSED: %d failure(s)\n", fails); return fails ? 1 : 0; }

@@ -1,0 +1,19 @@
+# Loads without AUTO CUE (test player 6h: DECISIONS Q253, Q244; FINDINGS Addendum 91 §3; work/cdj_pause/REPORT.md "Loads", CODE_CHECK.md §5,
+# outside the tree). tests/pause_check.py --load off runs it on its ramp (--make), --unit 0x0d, --settings with auto_cue=0 (a fresh file each
+# run: the sim writes it back): as the CDJ's, a load onto an empty deck (the session's --track) plays at once; a deck paused when a track loads
+# stays paused where the load left it, its stutter silent there (the slice before the track's start, Q244), until the jog and SEARCH move P
+# and the loop follows, and CUE sets the cue (6g's second fix round, its fresh check's L1, and its fresh look's L-c: the silence checked); a
+# load onto a deck standing on a cue point plays at once. (sim_pause_load.txt: the same with AUTO CUE on)
+0     QUANT 0
+0     LADDER 0 2095 40      # VINYL pressed: CDJ mode (the settings' default is VINYL)
+100   TRACE                 # the load onto the empty deck: playing at once, from the track's start
+1000  PLAY                  # PAUSE: paused at P, 908 frames of zero, then the stutter
+2000  TRACK p44.wav         # the ramp loaded again onto the paused deck: paused where the load left it, silent up to the JOG
+2100  TRACE
+3000  JOG 384 0             # a tenth of a turn: P 27 half-frame steps on, the loop at the new P
+4000  LADDER 2 279 40       # SEARCH forward tapped: P a step on (294 frames), the loop there
+5000  CUE_DOWN              # CUE while paused: the cue set at P, the last frame faded, silence while held (DECISIONS Q248)
+5200  CUE_UP                # let go: nothing, standing on the cue point
+6000  TRACK p44.wav         # the ramp loaded again onto the deck standing on its cue point: playing at once, from the track's start
+6100  TRACE
+7000  END

@@ -649,6 +649,19 @@ no serial console, no ROM behaviour, no code of ours in the way (E3). F is there
   6c's report, Addendum 80 §6). Its lines, and `mdj_audio.h`'s and the device guard's when it makes them, go through a
   single-producer, single-consumer ring (`mdj_aulog.h`: formatted there with `vsnprintf`, whose FILE is its own with no lock;
   no allocation, no system call) that the main loop writes to stderr; a full ring drops the line, counted, and never waits.
+  Since test player 6g (DECISIONS Q199's second item; FINDINGS Addendum 90 §2; a development player) **nothing is printed with
+  the deck lock held** either: `mdj_player.c`'s lines to stderr made by a thread that holds it through `app_mx_lock` (the main
+  loop's; the audio thread says nothing there) go into a buffer (`vsnprintf`) and out after the lock is let go (`app_mx_unlock`),
+  so the audio thread never waits on stderr's lock through the deck lock; `lockalloc_test` counts every stdio call made under the
+  lock, none (its [7], every `--sim` session, where the sim runs the reader's step on the main thread). The 1 ms reader takes the
+  lock with its own trylock (`mdj_reader.h`, outside those wrappers), and until 6g's fix round only a lexical leg, which reads no
+  callee, stood for it (its independent check's L6). Since then (FINDINGS Addendum 90 §11) it **never prints at all**: a line its
+  thread says through `mdj_player.c`'s fprintf is not printed, only counted (no stdio and no system call on that thread), and the
+  main loop says how many (`app_rd_say`); `rdmain_test` [7] counts every stdio call on the reader's thread at run time — its step,
+  the deck-only keys a feeder made it act on and their callees, and each deck-only key acted on as the reader acts on one, from
+  four states of the deck — none. Not covered: a stdio call other than that fprintf on a path no test drives.
+  Since test player 6g the CDJ's audible pause runs in its render too (`mdj_deck.h`'s `mdj_stut_loop`: integers on a copy of
+  the clock, the window's frames read only where it holds them, no lock, no allocation, no system call, no print).
   Since test player 6f2 (FINDINGS Addendum 86 §3, §5; a development player): the silent stop runs in its render (`mdj_engine.h`:
   integers, the window's base and length read as the decoder publishes them, no lock, no allocation, no system call, no print); and,
   only while a per-frame record runs (`/tmp/mdj_framerec`), once a second, after it has let the deck lock go, it reads its own CPU time
@@ -690,8 +703,10 @@ no serial console, no ROM behaviour, no code of ours in the way (E3). F is there
   6b (DECISIONS Q160; FINDINGS Addendum 79 §2) — so the RT throttle caps it anyway. Since test player 6b its step and the
   audio thread's render also work out the jog's nudge (`mdj_nudge.h`, Addendum 79 §1): integers only, no allocation, no
   lock, no system call (the main loop alone reads the level's file in `/tmp`, RAM). It never waits for the deck lock
-  (the guard, DECISIONS Q157): it tries it, and when another thread holds it the period is skipped and the device not read,
-  which loses nothing a reader that waited would have read (the driver adds the jog's and the knob's counts up until a read
+  (the guard, DECISIONS Q157): it tries it, and when another thread holds it the period is skipped — since test player 6g
+  (DECISIONS Q200's fourth item; FINDINGS Addendum 90 §7) with the device read first, that record kept whole with its read's
+  time for the first period that gets the lock and no other read meanwhile (before, the device was not read) — which loses
+  nothing a reader that waited would have read (the driver adds the jog's and the knob's counts up until a read
   clears them and latches a key's word for 30 ms from a read that reports it; a press that begins and ends between two reads
   is seen at no cadence: FINDINGS Addendum 78 §12.1, Addendum 82 §2), so it never lends its priority to the main loop by
   priority inheritance. With `/tmp/mdj_noreader` there as the
@@ -712,7 +727,8 @@ no serial console, no ROM behaviour, no code of ours in the way (E3). F is there
   a callee is not read); the deck-only list pinned exactly; `MDJ_RD_PRIO` below `MDJ_AUDIO_PRIO`; `reader_test` [10]-[12]
   (no device call under the lock, the guard on a stand-in device and driver, also under ThreadSanitizer); `rdmain_test`
   (the player's own reader thread beside its main loop's functions, under ThreadSanitizer too; since release A59 no allocator
-  call on the reader's thread, counted at run time); for the audio thread's prints, since release A59, `aulog_test` (the player's
+  call on the reader's thread, counted at run time; since test player 6g's fix round no stdio call either, [7]); for the audio
+  thread's prints, since release A59, `aulog_test` (the player's
   own `audio_thread` on a stand-in PCM: no stdio and no allocator call on its thread, counted at run time; its ring under
   ThreadSanitizer) and a check of the source (no stdio print in `audio_thread`'s body, lexical; the routing and the main loop's take).
 - **D6. The LINK port (Addendum 53): running-kernel state, a read-only service.**
@@ -1075,7 +1091,7 @@ no serial console, no ROM behaviour, no code of ours in the way (E3). F is there
    - G3: no unexpected bad blocks in the boot area;
    - G4: MemFree measured;
    - G5: the probe and the dry run are clean.
-4. **The add-on image** (`mdj_addon.gci`, `f2bc15bc…e045`, CLEARED; E3, Addendum 50, rebuilt in Addendum 58 and for releases A59, Addendum 82, and A60, Addendum 87), in three stages, each with
+4. **The add-on image** (`mdj_addon.gci`, `f66d3ff7…8c5c`, CLEARED; E3, Addendum 50, rebuilt in Addendum 58 and for releases A59, Addendum 82, A60, Addendum 87, and A61, Addendum 92), in three stages, each with
    "pull the stick and power-cycle" as the way back: first with no marker (a stock unit; the report stick may be in),
    then `MDJ_NET` with a token (the LAN shell beside the running stock app), then `MDJ_PLAYER` on a *copy* of the
    rekordbox stick (BRINGUP §5), `MDJ_READONLY` first; since Addendum 57 it waited for the fix release, Addendum 58.

@@ -1,0 +1,27 @@
+# CUE/LOOP CALL and the loop-repeat dip through the player (test player 6h; DECISIONS Q251, Q252, W59; FINDINGS Addendum 91 §1, §2;
+# work/cdj_pause/CALL.md and LOOP.md, outside the tree). tests/calldip_check.py runs it on pause_check.py's 44.1 kHz ramp (--make), --unit
+# 0x0d (the MDJ-900's panel: LOOP IN 2:805, LOOP OUT 2:1065, RELOOP 2:1315), MDJ_SIM_TRACE=1, AUTO CUE on (the deck starts on frame 1)
+0     QUANT 0
+0     LADDER 0 2095 40      # VINYL pressed: CDJ mode (the settings' default is VINYL)
+0     PLAY                  # from the cue point, frame 1
+1000  LADDER 2 805 40       # LOOP IN at the playhead
+1200  LADDER 2 1065 40      # LOOP OUT at the playhead (8704 frames on: long enough to dip): its first repeat the CDJ's jump at once
+2000  MEM                   # the loop stored as a memory loop
+2200  LADDER 2 1315 40      # RELOOP while looping: EXIT, playing on
+3000  PLAY                  # PAUSE: the stutter
+3500  CUE_DOWN              # CUE while paused: the cue at P, silence
+3600  CUE_UP
+3700  MEM                   # that cue stored as a memory cue
+4000  PLAY                  # from the cue point
+5000  CALL  -1              # CALL back while playing: a hard cut, standing silent on the memory cue
+5300  PLAY                  # the track from it at once
+5800  CUE_DOWN              # a back cue: there again
+5850  CUE_UP
+6000  CALL  -1              # CALL back standing on it: the stored loop's in-point, silent, the loop armed, the cue point moved there
+6500  PLAY                  # the loop at once, from its in-point, the dip at each repeat
+7500  CUE_DOWN              # a back cue during it: its in-point, the loop still armed
+7550  CUE_UP
+8000  PLAY                  # the loop again
+8350  CALL  -1              # CALL back during loop playback (the playhead in its second half): LOOP 1/2X, the CDJ's jump
+8700  CALL  1               # CALL forward: 2X
+9500  END

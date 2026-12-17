@@ -146,6 +146,7 @@ __attribute__((weak)) uint32_t mdj_pcm_span(struct mdj_pcm*w,uint32_t ip,uint32_
 __attribute__((weak)) uint32_t mdj_pcm_span1(struct mdj_pcm*w,uint32_t ip,uint32_t n,const int16_t**s);   /* frames ip..ip+k-1 (k <= n) contiguous at *s, each from where the per-frame path
                                                                                * takes it at a whole frame (the ring, or a cue's pre-roll, which asks for the re-centre as mdj_pcm_taps does); 0: none */
 __attribute__((weak)) uint32_t mdj_pcm_floor(struct mdj_pcm*w,uint32_t ip);   /* (test player 6f2) the lowest frame whose 4 taps the ring holds while ip's are in it, else 0 */
+__attribute__((weak)) int mdj_pcm_holds(struct mdj_pcm*w,uint32_t f,uint32_t n);   /* (test player 6g) 1: the ring holds frames f..f+n-1 (the audible pause's slice, mdj_deck.h) */
 /* the silent stop (test player 6f2; Sander's decision of 2026-12-04, DECISIONS Q215, which decides Q204 and changes Q184: "Yes, silent stop: No
  * stutter: clean silence until the platter comes forward"): playing backwards inside the window (a backspin, a scratch under the hand, REV), the
  * sound fades out over the last MDJ_EDGE_FADE output frames before the window's lowest frame and the clock holds there, silent, as it holds at

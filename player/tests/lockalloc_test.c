@@ -23,8 +23,14 @@
  *                                       BROWSE refused, its line said once and with the deck lock let go (release A59's fourth step,
  *                                       FINDINGS Addendum 82 §23: stdio's lock has no priority inheritance; the line is the one print
  *                                       under the deck lock the second step had added, the second independent check's low)
+ *                                       [7] (test player 6g, FINDINGS Addendum 90 §2; DECISIONS Q199's second item) the main loop's lines
+ *                                       made with the deck lock held: MASTER TEMPO on, the hot cue bank flipped, TEMPO RANGE's toast and
+ *                                       MASTER TEMPO off, each acted on under the lock: their lines out in order, none printed with the
+ *                                       lock held (every stdio output call of the player's sources hooked), none written from the
+ *                                       player's shared buffer after the unlock (a copy made under the lock is); and none in [1]-[6]
  *   lockalloc_test --sim ARGS...        the player's own main on --sim and these arguments (a sim session: its loads, LINK, USB, keys, shots,
- *                                       cue events, its end), then the counts: no allocator call under the lock, the session's exit 0
+ *                                       cue events, its end), then the counts: no allocator call under the lock, since test player 6g no
+ *                                       stdio print with it held, the session's exit 0
  * Prints its checks, then "PASSED: 0 failure(s)" and exits 0, or "FAILED: N failure(s)" and exits 1. Before this round's fix: [1]-[5]
  * and every sim session fail (app_unload, app_link_poll, app_link_leave, app_stick_gone, the drain's BROWSE, the sim's SHOT, HOT, MEM,
  * JOGFILE and MYSETTINGS_SAVE). */
@@ -59,9 +65,28 @@ static void *la_malloc(size_t n, const char *f, int l) { la_note("malloc", f, l)
 static size_t la_fail_n;                                  /* [6]: a calloc of this many entries fails */
 static int la_oom_said, la_oom_held;                      /* [6]: the browser's no-memory line, said; said with the deck lock held */
 static void *la_calloc(size_t n, size_t m, const char *f, int l) { la_note("calloc", f, l); return la_fail_n && n == la_fail_n ? NULL : calloc(n, m); }
-static int la_fprintf(FILE *s, const char *fmt, ...) {   /* every print of the player's sources: the no-memory line noted */
-  if (strstr(fmt, "no memory for a playlist's list")) { __atomic_fetch_add(&la_oom_said, 1, __ATOMIC_RELAXED); if (la_held > 0) __atomic_fetch_add(&la_oom_held, 1, __ATOMIC_RELAXED); }
-  va_list ap; va_start(ap, fmt); int r = vfprintf(s, fmt, ap); va_end(ap); return r; }
+/* (test player 6g; DECISIONS Q199's second item) every stdio output call of the player's sources — fprintf, vfprintf, fwrite, fputs, fputc, putc,
+ * puts, printf, perror: its lines buffered under the deck lock and written once it is let go (mdj_player.c's app_fprintf) reach these too — counted,
+ * the ones made by a thread holding the deck lock counted apart, the first eight with their file and line; their text kept for [6] and [7] */
+static int la_pn, la_pcalls; static char la_pfirst[8][120];
+static char la_out[1 << 16]; static size_t la_on; static pthread_mutex_t la_omx = PTHREAD_MUTEX_INITIALIZER;
+static void la_print(const char *what, const char *txt, size_t n, const char *f, int l) {
+  __atomic_fetch_add(&la_pcalls, 1, __ATOMIC_RELAXED);
+  if (la_held > 0) { int k = __atomic_fetch_add(&la_pn, 1, __ATOMIC_RELAXED); if (k < 8) snprintf(la_pfirst[k], sizeof la_pfirst[k], "%s at %s:%d", what, f, l); }
+  if (txt) { pthread_mutex_lock(&la_omx); if (n > sizeof la_out - 1 - la_on) n = sizeof la_out - 1 - la_on; memcpy(la_out + la_on, txt, n); la_on += n; la_out[la_on] = 0; pthread_mutex_unlock(&la_omx); }
+  if (txt && memmem(txt, n, "no memory for a playlist's list", 31)) { __atomic_fetch_add(&la_oom_said, 1, __ATOMIC_RELAXED); if (la_held > 0) __atomic_fetch_add(&la_oom_held, 1, __ATOMIC_RELAXED); } }
+static int la_vfprintf(FILE *s, const char *fmt, va_list ap, const char *f, int l) { char b[1024]; va_list aq; va_copy(aq, ap); int n = vsnprintf(b, sizeof b, fmt, aq); va_end(aq);
+  la_print("vfprintf", b, n < 0 ? 0 : (size_t)n < sizeof b ? (size_t)n : sizeof b - 1, f, l); return vfprintf(s, fmt, ap); }
+static int la_fprintf(const char *f, int l, FILE *s, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = la_vfprintf(s, fmt, ap, f, l); va_end(ap); return r; }
+static int la_printf(const char *f, int l, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = la_vfprintf(stdout, fmt, ap, f, l); va_end(ap); return r; }
+static char g_ml_buf[8192]; static int la_shared;           /* (the player's buffer of those lines, declared again: [7] counts the writes made from it
+                                                             * after the lock was let go, where the next holder could overwrite it: none, a copy is written) */
+static size_t la_fwrite(const void *p, size_t sz, size_t nm, FILE *s, const char *f, int l) { la_print("fwrite", (const char *)p, s == stderr || s == stdout ? sz * nm : 0, f, l);
+  if ((const char *)p >= g_ml_buf && (const char *)p < g_ml_buf + sizeof g_ml_buf) __atomic_fetch_add(&la_shared, 1, __ATOMIC_RELAXED); return fwrite(p, sz, nm, s); }
+static int la_fputs(const char *t, FILE *s, const char *f, int l) { la_print("fputs", t, strlen(t), f, l); return fputs(t, s); }
+static int la_fputc(int c, FILE *s, const char *f, int l) { char b = (char)c; la_print("fputc", &b, 1, f, l); return fputc(c, s); }
+static int la_puts(const char *t, const char *f, int l) { la_print("puts", t, strlen(t), f, l); return puts(t); }
+static void la_perror(const char *t, const char *f, int l) { la_print("perror", t, t ? strlen(t) : 0, f, l); perror(t); }
 static void *la_realloc(void *p, size_t n, const char *f, int l) { la_note("realloc", f, l); return realloc(p, n); }
 static void la_free(void *p, const char *f, int l) { la_note("free", f, l); __atomic_fetch_add(&la_frees, 1, __ATOMIC_RELAXED); free(p); }
 static char *la_strdup(const char *s, const char *f, int l) { la_note("strdup", f, l); return strdup(s); }
@@ -95,7 +120,15 @@ static int la_pthread_join(pthread_t t, void **r, const char *f, int l) { la_not
 #define munmap(a, n) la_munmap(a, n, __FILE__, __LINE__)
 #define pthread_create(t, at, fn, arg) la_pthread_create(t, at, fn, arg, __FILE__, __LINE__)
 #define pthread_join(t, r) la_pthread_join(t, r, __FILE__, __LINE__)
-#define fprintf(...) la_fprintf(__VA_ARGS__)
+#define fprintf(...) la_fprintf(__FILE__, __LINE__, __VA_ARGS__)
+#define vfprintf(s, fmt, ap) la_vfprintf(s, fmt, ap, __FILE__, __LINE__)
+#define printf(...) la_printf(__FILE__, __LINE__, __VA_ARGS__)
+#define fwrite(p, sz, nm, s) la_fwrite(p, sz, nm, s, __FILE__, __LINE__)
+#define fputs(t, s) la_fputs(t, s, __FILE__, __LINE__)
+#define fputc(c, s) la_fputc(c, s, __FILE__, __LINE__)
+#define putc(c, s) la_fputc(c, s, __FILE__, __LINE__)
+#define puts(t) la_puts(t, __FILE__, __LINE__)
+#define perror(t) la_perror(t, __FILE__, __LINE__)
 #define main mdj_player_main
 #ifndef PLAYER_C
 #define PLAYER_C "../src/mdj_player.c"
@@ -122,9 +155,21 @@ static int la_pthread_join(pthread_t t, void **r, const char *f, int l) { la_not
 #undef pthread_create
 #undef pthread_join
 #undef fprintf
+#undef vfprintf
+#undef printf
+#undef fwrite
+#undef fputs
+#undef fputc
+#undef putc
+#undef puts
+#undef perror
 
 static int fails = 0;
 #define CHECK(cond, msg, ...) do { if (cond) printf("  ok   " msg "\n", ##__VA_ARGS__); else { printf("  FAIL " msg "\n", ##__VA_ARGS__); fails++; } } while (0)
+static void la_preset(void) { __atomic_store_n(&la_pn, 0, __ATOMIC_RELAXED); __atomic_store_n(&la_pcalls, 0, __ATOMIC_RELAXED); memset(la_pfirst, 0, sizeof la_pfirst); pthread_mutex_lock(&la_omx); la_on = 0; la_out[0] = 0; pthread_mutex_unlock(&la_omx); }
+static const char *la_psay(void) { static char s[1100]; s[0] = 0; int n = __atomic_load_n(&la_pn, __ATOMIC_RELAXED);
+  for (int i = 0; i < n && i < 8; i++) { size_t l = strlen(s); snprintf(s + l, sizeof s - l, "%s%s", i ? "; " : "", la_pfirst[i]); }
+  if (!n) snprintf(s, sizeof s, "none"); return s; }
 static void la_reset(void) { __atomic_store_n(&la_n, 0, __ATOMIC_RELAXED); __atomic_store_n(&la_calls, 0, __ATOMIC_RELAXED); __atomic_store_n(&la_locks, 0, __ATOMIC_RELAXED);
   __atomic_store_n(&la_frees, 0, __ATOMIC_RELAXED); memset(la_first, 0, sizeof la_first); }
 static const char *la_say(void) { static char s[1100]; s[0] = 0; int n = __atomic_load_n(&la_n, __ATOMIC_RELAXED);
@@ -167,7 +212,9 @@ static int unit_part(const char *td) {
   app_t *a = la_app(stick);
 
   printf("[0] the hooks count, and reach the player\n");
-  { la_reset(); la_lock(&a->mx); void *p = la_malloc(16, "lockalloc_test.c", __LINE__); la_free(p, "lockalloc_test.c", __LINE__); la_unlock(&a->mx);
+  { la_preset(); la_lock(&a->mx); la_fprintf("lockalloc_test.c", __LINE__, stderr, "lockalloc: a print with the deck lock held (the test's own)\n"); la_unlock(&a->mx);
+    CHECK(la_pn == 1 && la_pcalls == 1 && la_held == 0, "(test player 6g) the print hooks count: the test's own print under the deck lock counted under it (%d of %d)", la_pn, la_pcalls); la_preset();
+    la_reset(); la_lock(&a->mx); void *p = la_malloc(16, "lockalloc_test.c", __LINE__); la_free(p, "lockalloc_test.c", __LINE__); la_unlock(&a->mx);
     int n0 = la_n, h0 = la_held; la_reset(); int r = la_load(a, td);
     CHECK(n0 == 2 && h0 == 0, "the test's own malloc and free under the deck lock: %d counted under it (want 2), the lock let go (%d held)", n0, h0);
     CHECK(r == 0 && a->deck && la_locks > 0 && la_calls > 10, "the synthetic track loads through the hooked player: %d lock(s) taken, %d allocator call(s) (%s)", la_locks, la_calls, r == 0 ? "loaded" : "NOT loaded"); }
@@ -219,6 +266,18 @@ static int unit_part(const char *td) {
           "refused (mode %d, index %s); the no-memory line said %d time(s), %d with the deck lock held (want 1 and 0); no allocator call under the lock (%s)",
           a->br.mode, a->br.idx ? "made" : "none", la_oom_said, la_oom_held, la_say()); }
 
+  printf("[7] (test player 6g, DECISIONS Q199's second item) the main loop's lines made with the deck lock held: written once it is let go, in order\n");
+  { int pn0 = la_pn; int r = la_load(a, td); la_preset(); a->screen = SCREEN_DECK;
+    la_key(a, K_MASTER_TEMPO);                                                    /* act_key under the lock: "keylock: MASTER TEMPO on" */
+    la_lock(&a->mx); a->rd.bank_flips++; a->rd.bank_now = 1; la_unlock(&a->mx); app_input_drain(a);   /* the hot cue bank's toast and line, under the lock */
+    la_key(a, K_TEMPO_RANGE);                                                     /* a toast under the lock */
+    la_key(a, K_MASTER_TEMPO);                                                    /* "... off" */
+    const char *o = la_out, *k1 = strstr(o, "keylock: MASTER TEMPO on"), *b1 = k1 ? strstr(k1, "hot cue bank: the buttons now drive E-H") : 0, *t1 = b1 ? strstr(b1, "toast: TEMPO RANGE") : 0, *k2 = t1 ? strstr(t1, "keylock: MASTER TEMPO off") : 0;
+    CHECK(r == 0 && k1 && b1 && t1 && k2, "MASTER TEMPO on, the hot cue bank flipped (its toast and line), TEMPO RANGE (a toast), MASTER TEMPO off, each acted on with the deck lock held: their lines out, in that order");
+    CHECK(la_pn == 0 && la_pcalls >= 4 && la_shared == 0, "... none of them printed with the lock held (%d of %d prints: %s): each buffered, copied while the lock was held and written as it was let go (%d written from the shared buffer, which the next holder could overwrite) (before test player 6g each was a print under the lock)", la_pn, la_pcalls, la_psay(), la_shared);
+    CHECK(pn0 == 0, "[1] to [6]: no stdio print made with the deck lock held (%d)", pn0);
+    a->cue_write = 0; app_unload(a); }
+
   if (a->have_lib) mdj_lib_free(&a->lib); if (a->have_rlib) mdj_lib_free(&a->rlib); free(a->br.idx); free(a->deck_snap); free(a);
   return 0; }
 
@@ -227,10 +286,11 @@ int main(int argc, char **argv) {
   if (argc >= 3 && !strcmp(argv[1], "--unit")) unit_part(argv[2]);
   else if (argc >= 2 && !strcmp(argv[1], "--sim")) {
     char **v = calloc((size_t)argc + 1, sizeof *v); v[0] = "mdj_player"; for (int i = 1; i < argc; i++) v[i] = argv[i];   /* (--sim the player's own) */
-    la_reset(); int r = mdj_player_main(argc, v); free(v);
+    la_reset(); la_preset(); int r = mdj_player_main(argc, v); free(v);
     printf("the session: exit %d, %d lock(s) taken, %d allocator call(s), %d under the deck lock\n", r, la_locks, la_calls, la_n);
     CHECK(r == 0 && la_locks > 0 && la_calls > 0, "the session ran through the hooked player (exit %d)", r);
-    CHECK(la_n == 0, "no allocator call under the deck lock (%s)", la_say()); }
+    CHECK(la_n == 0, "no allocator call under the deck lock (%s)", la_say());
+    CHECK(la_pn == 0 && la_pcalls > 0, "(test player 6g) no stdio print with the deck lock held: %d of %d prints (%s)", la_pn, la_pcalls, la_psay()); }
   else { fprintf(stderr, "usage: lockalloc_test --unit TESTDATA_DIR | --sim PLAYER_ARGS...\n"); return 2; }
   if (fails) { printf("FAILED: %d failure(s)\n", fails); return 1; }
   printf("PASSED: 0 failure(s)\n"); return 0; }

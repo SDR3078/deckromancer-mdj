@@ -27,10 +27,15 @@
  *       and no LED record while the reader holds the deck lock (its owner tracked: such a loop fails here, it does not deadlock)
  *  [11] the guard (DECISIONS Q157; FINDINGS Addendum 78 §11): the reader never waits for the deck lock. Another thread holding it 60 ms,
  *       each hold begun right after a step (test player 6d, FINDINGS Addendum 81 §6; 6a's holds began anywhere, and one that began between
- *       the reader's read and its step found a record in hand, its periods kept, not skipped: the check failed ~2 % of runs): in three holds
- *       without a read the reader skips those periods (counted, the device not read), keeps none, and resumes; in every hold its periods are
- *       counted as skipped or kept, going on through the hold (checked but with --no-timing), a record read in one kept whole, never a
- *       second read;
+ *       the reader's read and its step found a record in hand, its periods kept, not skipped: the check failed ~2 % of runs; since 6g's fix
+ *       round, its independent check's L8, the reader parked in its sleep after that step until the test's thread holds the lock, through
+ *       the loop's own cns hook, so that under load its next period cannot read before the hold begins): since test
+ *       player 6g (DECISIONS Q200's fourth item; 6a's check, its follow-up's low 3) the reader reads first — in each of five holds it reads
+ *       the device at its next period, keeps that record whole through the hold (its periods counted as kept, none skipped), and steps it
+ *       after with that read's own time, within a period of the hold's start: in the reader's first period of the hold, counted by its own
+ *       clock readings (in every build; the read's time after the hold's start printed, not checked: one gap of a thread, HANDOVER §10);
+ *       Q157's probe first read nothing in such a hold; in every hold its periods are counted, going on through the hold (checked but with
+ *       --no-timing), never a second read;
  *       on a stand-in of the driver (the jog's count added up until a read takes it, a key's word up for the whole press: 120 ms here)
  *       with the lock held at random for 1-20 ms, no jog count and no key edge lost; a record read just before another thread
  *       took the lock (forced) is kept whole and stepped first when the lock is free, nothing of it lost; every record, a kept one
@@ -50,6 +55,10 @@
  *       cns and now hooks against its own clock readings, so the gap after the read is bounded as the reader asks for it, whenever the
  *       test's thread is woken; then at least 25 reads in the 50 ms after each (the slow pace gives at most 13; checked but with
  *       --no-timing); they go on MDJ_RD_ACTIVE_US after the last count or touch, then the slow pace again
+ *  [14] (test player 6g, DECISIONS Q199's third item; 6b's check, its low 1) a key waiting for the main loop during a push of the side at 180
+ *       degrees a second: waits of 70, 93 and 35 ms at three phases of the nudge's 60 ms blocks; in the 100 ms after each the deck's nudge is
+ *       the same deck's without the wait at every read, and never 0 — the reads that waited fed one by one (mdj_rd_nudge_next); 6b's summed
+ *       feed, run beside it for the record, drops the bend to 0 after the wait (its closed block counted none of the summed count)
  * A run that does not end in 240 s (a deadlock) fails, saying so. usage: reader_test [--no-timing] */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -187,13 +196,17 @@ static struct {
   long now_calls;                                                   /* atomic: the reader's clock readings */
   int64_t last_now; int64_t t_read[8192]; long t_bad, t_checked, dt_bad;   /* the reader's side (its thread): its period's clock reading, each read's
                                                                     * (by the read's number), and the steps' times against them (release A59) */
+  long nc_read[8192];                                               /* (test player 6g) the reader's clock readings so far at each read, by its number */
+  long step_seq; int gate; long gate_step;                          /* (6g's fix round) step_seq: steps, atomic (the reader's sleep reads it); gate, gate_step:
+                                                                     * under bk, the reader parked in its sleep after a step past gate_step until gate is 0 */
 } g_drv;
 static int drv_hand_down(int64_t t) { return ((t - g_drv.t0) / 120000) % 2 == 0; }
 static ssize_t drv_rd(int fd, void *b, size_t n) { (void)fd; uint8_t rec[MDJ_KEYB_REC]; memset(rec, 0, sizeof rec); memset(rec, 0xff, 12); rec[30] = 1; rec[32] = 1;
   int64_t t = mdj_rd_mono_us(); long race = 0;
   pthread_mutex_lock(&g_drv.bk);
   long gen = (long)(((g_drv.quiet ? g_drv.t_quiet : t) - g_drv.t0) * 7 / 1000); int jog = (int)(gen - g_drv.gen_prev); g_drv.gen_prev = gen;   /* (added up since the last read) */
-  g_drv.jog_out += jog; long seq = g_drv.reads++; if (seq < 8192) g_drv.t_read[seq] = g_drv.last_now;   /* (the period that reads it: its now) */
+  g_drv.jog_out += jog; long seq = g_drv.reads++; if (seq < 8192) { g_drv.t_read[seq] = g_drv.last_now; g_drv.nc_read[seq] = __atomic_load_n(&g_drv.now_calls, __ATOMIC_RELAXED); }   /* (the period
+                                                                    * that reads it: its now, and how many periods the reader had begun) */
   if (!g_drv.quiet && drv_hand_down(t)) { rec[0] = 0x2b; rec[1] = 0x07; rec[2] = 0; rec[3] = 0; }   /* bank 0, ADC 1835 */
   if (g_drv.race_every && seq % g_drv.race_every == g_drv.race_every - 1) { race = ++g_drv.race_req; pthread_cond_broadcast(&g_drv.cv);   /* another thread takes the lock now: this record is read */
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += 1;
@@ -210,7 +223,16 @@ static void drv_step(void *ctx, const mdj_input_t *in, int64_t t, int64_t dt) { 
                                                                     * records with the period's time instead, mutation G8b, and every leg passed) */
     if (sq < 8192) { g_drv.t_checked++; if (t != g_drv.t_read[sq]) g_drv.t_bad++; } if (t_prev >= 0 && dt != t - t_prev) g_drv.dt_bad++; t_prev = t; }
   g_drv.jog_in += in->jog; int down = in->keys[0] != 0xFFFFFFFFu; if (down && !g_drv.was_down) g_drv.downs++; if (!down && g_drv.was_down) g_drv.ups++; g_drv.was_down = down; g_drv.steps++;
-  pthread_cond_broadcast(&g_drv.scv); }
+  __atomic_store_n(&g_drv.step_seq, (long)g_drv.steps, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_drv.scv); }
+/* (test player 6g's fix round, its independent check's L8) the reader's sleep, [11]'s holds: armed (gate), a reader that has stepped a record since
+ * the arming waits here, with no record in hand and no lock held, until the test's thread has taken the deck lock and lets it go on; then the
+ * sleep as asked. So each hold begins right after a step with nothing read since, whenever the test's thread is woken (under load the reader's
+ * next period could read before it took the lock: the hold then began with a record in hand, and the check failed) */
+static int drv_cns(clockid_t c, int f, const struct timespec *ts, struct timespec *rm) {
+  pthread_mutex_lock(&g_drv.bk);
+  while (g_drv.gate && __atomic_load_n(&g_drv.step_seq, __ATOMIC_ACQUIRE) > g_drv.gate_step) pthread_cond_wait(&g_drv.cv, &g_drv.bk);
+  pthread_mutex_unlock(&g_drv.bk);
+  return clock_nanosleep(c, f, ts, rm); }
 static int drv_led(void *ctx, uint32_t *w) { (void)ctx; (void)w; return 0; }
 static int drv_stop(void *ctx) { (void)ctx; return g_drv.stop; }
 static void drv_busy(void *ctx, uint32_t s, uint32_t k) { (void)ctx; g_drv.skipped += s; g_drv.kept += k; }
@@ -349,10 +371,13 @@ int main(int argc, char **argv) {
     mdj_rd_init(&r); rng = 77; long nin = 0, nout = 0; int64_t tin = 0, tout = 0; int nfeeds = 0, nreads_open = 0, fed_closed = 0, every = 1; closed = 0;
     for (int i = 0; i < 20000; i++) { int delta = (int)rnd(9) - 4; int64_t dt = 500 + rnd(1500); if (!rnd(300)) closed = 50 + (int)rnd(200);
       int open = closed == 0; if (closed) closed--; nin += delta; tin += dt; int32_t nc; int64_t ndt;
-      if (mdj_rd_nudge(&r, delta, dt, open, &nc, &ndt)) { nout += nc; tout += ndt; nfeeds++; if (!open) fed_closed = 1; } else if (open) every = 0;
+      int k = mdj_rd_nudge(&r, delta, dt, open, &nc, &ndt);
+      if (k == 1) { nout += nc; tout += ndt; nfeeds++; if (!open) fed_closed = 1; }
+      else if (k == 2) { while (mdj_rd_nudge_next(&r, &nc, &ndt)) { nout += nc; tout += ndt; } nfeeds++; if (!open) fed_closed = 1; }
+      else if (open) every = 0;
       if (open) nreads_open++; }
-    { int32_t nc; int64_t ndt; if (mdj_rd_nudge_take(&r, 1, &nc, &ndt)) { nout += nc; tout += ndt; } }
-    CHECK(nin == nout && tin == tout && !fed_closed && every && nfeeds == nreads_open, "the nudge's feed: every open read fed (%d), nothing while a key waits, what came then summed into the next open one: every count and every microsecond (%ld, %lld us)",
+    { int32_t nc; int64_t ndt; while (mdj_rd_nudge_take(&r, 1, &nc, &ndt)) { nout += nc; tout += ndt; } }
+    CHECK(nin == nout && tin == tout && !fed_closed && every && nfeeds == nreads_open, "the nudge's feed: every open read fed (%d), nothing while a key waits, what came then fed at the next open one, read by read (test player 6g): every count and every microsecond (%ld, %lld us)",
           nfeeds, nout, (long long)tout); }
   printf("[5] the nudge and the scratch, fed by the reader (the nudge every read: test player 6b, mdj_nudge.h)\n");
   { g_F = RATE * 30; g_src = malloc((size_t)g_F * 4); for (uint32_t i = 0; i < g_F; i++) { int v = (int)lrint(0.3 * sin(2 * M_PI * 440.0 * i / RATE) * 32767); g_src[i * 2] = g_src[i * 2 + 1] = (int16_t)v; }
@@ -435,35 +460,41 @@ int main(int argc, char **argv) {
     double per = g_dev.steps > 1 ? (double)(g_dev.t_last - g_dev.t_first) / (g_dev.steps - 1) : 0;
     printf("  (%d reads in %.0f ms, one every %.2f ms; %lld by the mid-point)\n", g_dev.steps, (t1 - t0) / 1000.0, per / 1000.0, (long long)reads_mid);
     if (timing) CHECK(per >= 900 && per <= 1500, "about one read a millisecond: every %.2f ms", per / 1000.0); }
-  printf("[11] the guard: the reader never waits for the deck lock (DECISIONS Q157)\n");
+  printf("[11] the guard: the reader never waits for the deck lock (DECISIONS Q157), and reads first (test player 6g, DECISIONS Q200)\n");
   { memset(&g_drv, 0, sizeof g_drv); pthread_mutex_init(&g_drv.mx, 0); pthread_mutex_init(&g_drv.bk, 0); pthread_cond_init(&g_drv.cv, 0); pthread_cond_init(&g_drv.scv, 0); g_deck_mx = &g_drv.mx;
     mdj_out_t o; memset(&o, 0, sizeof o); o.keyb_fd = -1; o.usb = MDJ_USB_MSD;
     mdj_rd_dev_t d; memset(&d, 0, sizeof d); d.fd = 3; d.mx = &g_drv.mx; d.out = &o; d.step = drv_step; d.led = drv_led; d.stop = drv_stop; d.busy = drv_busy; d.rd = drv_rd; d.now = drv_now;
+    d.cns = drv_cns;                                                   /* (6g's fix round: the holds below begin deterministically right after a step) */
     g_drv.t0 = mdj_rd_mono_us();
     pthread_t th, ho; pthread_create(&ho, 0, drv_holder, 0); pthread_create(&th, 0, drv_thread, &d);
     /* holds of 60 ms by this thread, each begun right after a step: waiting on scv, it takes the lock back as the reader lets it go after
-     * stepping a record, so the reader has none in hand; until three are without a read (the device not read during them), or ten were
-     * tried. In those the reader goes on with its periods, skipping them, keeps none, and steps again after each. A hold the reader's
-     * read began in anyway (this thread a period late: the reader took and let go the free lock, and the hold came between its read and
-     * its step) finds a record in hand: kept whole through the hold and stepped after it, never a second read. In every hold its periods
-     * are counted (skipped or kept): it never waits. 6a's holds began anywhere and wanted skipped periods in each, so one that began in
-     * the read's microseconds failed the run (~2 %: FINDINGS Addendum 80 §10.11, Addendum 81 §6) */
-    sleep_us(30000); int clean = 0, tries = 0, held = 0, ok_clean = 1, ok_all = 1; long min_on = 1L << 30; uint32_t sk_all = 0;
-    while (clean < 3 && tries < 10) { tries++;
-      pthread_mutex_lock(&g_drv.mx); int stw = g_drv.steps; while (g_drv.steps == stw) pthread_cond_wait(&g_drv.scv, &g_drv.mx);
+     * stepping a record, so the reader has none in hand. Since test player 6g (Sander's decision of 2026-12-01, DECISIONS Q200's fourth item;
+     * 6a's check, its follow-up's low 3) the reader reads first: at its next period it reads the device, as with the lock free, and keeps that
+     * record whole through the hold — its periods counted as kept, none skipped, never a second read — stepping it after the hold with that
+     * read's own time, which is the period's, a period or so after the hold began. Before (Q157's probe first) it skipped the hold's periods
+     * without a read, and the first read after the hold carried what the platter did in it at the hold's end: up to a render late with
+     * keylock on (6a's check: jog sample to read, a mean 0.96 ms against 0.59). In every hold its periods are counted: it never waits */
+    sleep_us(30000); int tries = 0, ok_read = 1, ok_all = 1; long min_on = 1L << 30, late_max = 0, kmax = 0; uint32_t kp_all = 0;
+    while (tries < 5) { tries++;
+      pthread_mutex_lock(&g_drv.mx); int stw = g_drv.steps; pthread_mutex_lock(&g_drv.bk); g_drv.gate_step = stw; g_drv.gate = 1; pthread_mutex_unlock(&g_drv.bk);   /* (6g's fix round:
+                                                                                    * the reader parks in its sleep after the step this waits for, until the hold has begun) */
+      while (g_drv.steps == stw) pthread_cond_wait(&g_drv.scv, &g_drv.mx);
       __atomic_store_n(&g_owner, tid_now(), __ATOMIC_RELAXED);          /* (the wait took the lock back past the owner's tracking) */
-      pthread_mutex_lock(&g_drv.bk); long r0 = g_drv.reads; pthread_mutex_unlock(&g_drv.bk);
+      int64_t th0 = mdj_rd_mono_us(); pthread_mutex_lock(&g_drv.bk); long r0 = g_drv.reads; g_drv.gate = 0; pthread_cond_broadcast(&g_drv.cv); pthread_mutex_unlock(&g_drv.bk);   /* (let go on:
+                                                                                    * its next period is the hold's first) */
       uint32_t sk0 = g_drv.skipped, kp0 = g_drv.kept; int st0 = g_drv.steps; long in0 = r0 - st0, nc0 = __atomic_load_n(&g_drv.now_calls, __ATOMIC_RELAXED);
       sleep_us(60000); long nc1 = __atomic_load_n(&g_drv.now_calls, __ATOMIC_RELAXED);
-      pthread_mutex_lock(&g_drv.bk); long r1 = g_drv.reads; pthread_mutex_unlock(&g_drv.bk); pthread_mutex_unlock(&g_drv.mx);
+      pthread_mutex_lock(&g_drv.bk); long r1 = g_drv.reads; int64_t tr = r0 < 8192 ? g_drv.t_read[r0] : 0; long ncr = r0 < 8192 ? g_drv.nc_read[r0] : nc0 + 99; pthread_mutex_unlock(&g_drv.bk); pthread_mutex_unlock(&g_drv.mx);
       sleep_us(40000);
       pthread_mutex_lock(&g_drv.mx); uint32_t sk1 = g_drv.skipped, kp1 = g_drv.kept; int st1 = g_drv.steps; pthread_mutex_unlock(&g_drv.mx);
-      uint32_t ds = sk1 - sk0, dk = kp1 - kp0; if (nc1 - nc0 < min_on) min_on = nc1 - nc0;
-      if (ds + dk < 1 || st1 <= st0 || r1 - r0 > 1 || in0 < 0 || in0 > 1) ok_all = 0;     /* its periods counted, a step after, never a second read */
-      if (!in0 && r1 == r0) { clean++; sk_all += ds; if (ds < 1 || dk) ok_clean = 0; }  /* no record in hand, none read: all skipped */
-      else { held++; if (dk < 1) ok_all = 0; } }                                        /* a record in hand: kept */
-    CHECK(ok_clean && clean == 3, "another thread holding the deck lock 60 ms, each hold begun right after a step: in three without a read (%d tried) the reader skipped periods (%u in all, counted through busy, the device not read), kept none, and stepped again after each", tries, sk_all);
-    CHECK(ok_all, "... and in every hold its periods counted as skipped or kept (never waiting), the device read at most once, a record read in a hold (%d of %d) kept whole and stepped after it", held, tries);
+      uint32_t ds = sk1 - sk0, dk = kp1 - kp0; if (nc1 - nc0 < min_on) min_on = nc1 - nc0; kp_all += dk;
+      if (ds + dk < 1 || st1 <= st0 || r1 - r0 > 1 || in0 != 0) ok_all = 0;            /* its periods counted, a step after, never a second read */
+      if (r1 - r0 != 1 || ds || dk < 1) ok_read = 0;                                     /* read first: the device read once in the hold, kept, none skipped */
+      else { if (tr - th0 > late_max) late_max = (long)(tr - th0); if (ncr - nc0 > kmax) kmax = ncr - nc0; } }   /* (its read: how long after the hold began, and in
+                                                                                    * which of the reader's periods since: 1 its first, 0 one begun as the hold began) */
+    CHECK(ok_read && tries == 5, "another thread holding the deck lock 60 ms, each hold begun right after a step: in each of five the reader read the device at its next period (read first, test player 6g: DECISIONS Q200), kept that record whole through the hold (%u periods kept in all, none skipped) and stepped it after; Q157's probe first read nothing in such a hold", kp_all);
+    CHECK(ok_all, "... and in every hold its periods counted (never waiting), the device read once, the record stepped after the hold with that read's own time");
+    CHECK(ok_read && kmax <= 1, "... each hold's read taken within a period of its start: in the reader's first period of the hold, as its own clock readings count them (%ld at most: 1 its first; a read a period late, 2; the probe first's came at the hold's end, its 60th), the read %ld us after the hold began at most (the 1 ms periods of a turning platter; printed, not checked: one gap of a thread)", kmax, late_max);
     if (timing) CHECK(min_on >= 5, "... its periods going on through each hold, never waiting in the lock: at least 5 of its clock readings in each, a waiting reader making 1 at most (the fewest %ld)", min_on);
     /* the lock held at random 1-20 ms every 5-40 ms, and taken right after every 97th read, for 2.4 s; then the hand stops */
     pthread_mutex_lock(&g_drv.bk); g_drv.random_on = 1; g_drv.race_every = 97; pthread_mutex_unlock(&g_drv.bk);
@@ -533,4 +564,32 @@ int main(int argc, char **argv) {
       CHECK(first_turn >= 906000 && first_touch >= 2100000 && nt >= 25 && nh >= 25, "... and the 1 ms reads come: at least 25 in the 50 ms after the read that shows the turn and the touch, %d and %d (the slow pace gives at most 13; the next read came %.2f and %.2f ms later)",
             nt, nh, (next_turn - first_turn) / 1000.0, (next_touch - first_touch) / 1000.0);
       CHECK(turn <= 1500 && hold <= 1500 && c4 >= 250, "turning and for 0.5 s after the last count, a read every millisecond (the medians %.2f and %.2f ms), then the slow pace again", turn / 1000.0, hold / 1000.0); } }
+  printf("[14] a key waiting for the main loop during a push: the nudge goes on (test player 6g, DECISIONS Q199's third item)\n");
+  { /* a push of the side at 180 degrees a second (0.9 x nominal, level A's 0.12 % a percent above 50: a bend), its count sampled every 6 ms, read
+     * every 1 ms by the reader and fed to the deck's nudge; at 0.6 s a key waits for the main loop 70 ms (the reader may not act: its reads
+     * wait), and the same push without the wait, side by side. After the wait the nudge must be the one the deck has without it: since test
+     * player 6g the reads that waited are fed one by one, each with its own time (mdj_rd_nudge_next); summed into one read, as 6b fed them,
+     * they spanned the nudge's fixed 60 ms blocks, the block they closed counted none of them, and the bend dropped for up to a block after
+     * the wait (6b's check, its low 1) */
+    g_F = RATE * 30; g_src = calloc((size_t)g_F * 2, sizeof *g_src);           /* (a silent track: the nudge is the deck's rate, not its sound) */
+    for (int w = 0; w < 3 && g_src; w++) { int64_t wait_us = w == 0 ? 70000 : w == 1 ? 93000 : 35000, wait_at = 600000 + (int64_t)w * 7000;   /* (three waits, at three phases of the blocks) */
+      mdj_deck_t *a = new_deck(0), *b = new_deck(0); mdj_rd_t ra, rb; mdj_rd_init(&ra); mdj_rd_init(&rb);
+      int64_t t = 0; long prev = 0; int after = 0, same = 1, bent = 1, drop_old = 0; double tblock = 0;
+      while (t < 1300000) { t += 1000; long c = sensor(0, 0.9, t / 1e6); int delta = (int)(c - prev); prev = c;
+        int open = !(t > wait_at && t <= wait_at + wait_us); int32_t nc; int64_t ndt;
+        int k = mdj_rd_nudge(&ra, delta, 1000, open, &nc, &ndt);
+        if (k == 1) mdj_deck_nudge_read(a, nc, ndt); else if (k == 2) while (mdj_rd_nudge_next(&ra, &nc, &ndt)) mdj_deck_nudge_read(a, nc, ndt);
+        if (mdj_rd_nudge(&rb, delta, 1000, 1, &nc, &ndt) == 1) mdj_deck_nudge_read(b, nc, ndt);
+        if (open && t > wait_at + wait_us && t <= wait_at + wait_us + 100000) { after++; if (a->nudge_q16 != b->nudge_q16) same = 0; if (!a->nudge_q16) bent = 0; }
+        while (tblock + (double)BLOCK / RATE <= t / 1e6) { int16_t buf[BLOCK * 2]; mdj_deck_render(a, buf, BLOCK); mdj_deck_render(b, buf, BLOCK); tblock += (double)BLOCK / RATE; } }
+      /* the summed feed (6b's), for the record: the same wait's reads summed into the first open one */
+      { mdj_deck_t *o = new_deck(0); mdj_rd_t ro; mdj_rd_init(&ro); int32_t nacc = 0; int64_t nacc_dt = 0; t = 0; prev = 0; tblock = 0;
+        while (t < 1300000) { t += 1000; long c = sensor(0, 0.9, t / 1e6); int delta = (int)(c - prev); prev = c; int open = !(t > wait_at && t <= wait_at + wait_us);
+          nacc += delta; nacc_dt += 1000; if (open) { mdj_deck_nudge_read(o, nacc, nacc_dt); nacc = 0; nacc_dt = 0; if (t > wait_at + wait_us && t <= wait_at + wait_us + 100000 && !o->nudge_q16) drop_old++; }
+          while (tblock + (double)BLOCK / RATE <= t / 1e6) { int16_t buf[BLOCK * 2]; mdj_deck_render(o, buf, BLOCK); tblock += (double)BLOCK / RATE; } }
+        mdj_deck_free(o); free(o); }
+      CHECK(same && bent && after == 100, "a %lld ms wait at %.3f s during a push at 180 degrees a second: in the 100 ms after it the deck's nudge the same as without the wait at every read (%s) and never 0 (%s); 6b's summed feed: 0 at %d of those reads",
+            (long long)(wait_us / 1000), wait_at / 1e6, same ? "yes" : "NO", bent ? "yes" : "NO", drop_old);
+      mdj_deck_free(a); mdj_deck_free(b); free(a); free(b); }
+    if (!g_src) CHECK(0, "[14]: no memory for its track"); free(g_src); g_src = 0; }
   printf(fails ? "FAILED: %d failure(s)\n" : "PASSED: %d failure(s)\n", fails); return fails ? 1 : 0; }

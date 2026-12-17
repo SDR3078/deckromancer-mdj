@@ -45,6 +45,7 @@ import re, sys
 
 SEC, BLOCK = 44100, 512          # the DAC's rate; the sim's render block
 BEAT = SEC * 6000 // 12800       # the synthetic track's beat in frames, as the deck takes it (128 BPM: 20671)
+PLAYZ = 12                       # (test player 6g) PLAY after the CDJ's pause loop begins with 12 frames of zero (src/mdj_deck.h's MDJ_STUT_PLAYZ)
 
 def rendered_at(ms):             # the frames the sim has rendered when it handles an event at ms (whole blocks)
     r = 0
@@ -151,9 +152,10 @@ def main():
                                                                            else 'output frame %d differs' % (r0 - BLOCK + snd))))
         e0, e1, e2 = ev[8250], ev[9250], ev[9500]
         check(ev[8150]['slip'] == 0 and ev[8200]['slip'] == 1 and e0['playing'] == 0 and e0['slipping'] == 0 and e1['playing'] == 0 and e1['slipping'] == 0
-              and e1['pos'] == e0['pos'] and e1['shadow'] == e0['pos'] and e2['playing'] == 1 and e2['pos'] == e0['pos'] + rendered_at(9500) - rendered_at(9300),
+              and e1['pos'] == e0['pos'] and e1['shadow'] == e0['pos'] and e2['playing'] == 1 and e2['pos'] == e0['pos'] + rendered_at(9500) - rendered_at(9300) - PLAYZ,
               'CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause (not slipping; 1 s later at %d, the shadow at %d), PLAY plays on from there (+%d '
-              'frames, %d rendered; test player 5, DECISIONS Q116)' % (e1['pos'], e1['shadow'], e2['pos'] - e0['pos'], rendered_at(9500) - rendered_at(9300)))
+              'frames, %d rendered less the 12 frames of zero the CDJ\'s PLAY begins with after its pause loop: test player 6g; test player 5, DECISIONS Q116)'
+              % (e1['pos'], e1['shadow'], e2['pos'] - e0['pos'], rendered_at(9500) - rendered_at(9300)))
         v0, v1, v2 = ev[9600], ev[10100], ev[10150]
         check(v0['playing'] == 0 and v0['slipping'] == 1 and v1['pos'] == v0['pos'] and v1['shadow'] > v0['pos'] and v2['playing'] == 1 and v2['slipping'] == 0
               and v2['pos'] == v0['pos'] + rendered_at(10150) - rendered_at(9600),
@@ -162,9 +164,10 @@ def main():
         l0, l1, l2, l3 = ev[10400], ev[10900], ev[10950], ev[12450]
         check(ev[10300]['playing'] == 0 and ev[10300]['slipping'] == 0 and l0['loop'] == 1 and l0['lout'] - l0['lin'] == BEAT and l0['slipping'] == 0
               and l1['playing'] == 0 and l1['slipping'] == 0 and l1['pos'] == l0['pos'] and l1['shadow'] == l0['pos'] and l2['playing'] == 1 and l2['slipping'] == 1
-              and l3['loop'] == 0 and l3['slipping'] == 0 and l3['pos'] == l2['pos'] + rendered_at(12450) - rendered_at(10950) and ev[12500]['playing'] == 1,
+              and l3['loop'] == 0 and l3['slipping'] == 0 and l3['pos'] == l2['pos'] + rendered_at(12450) - rendered_at(10950) - PLAYZ and ev[12500]['playing'] == 1,
               'CDJ mode, a plain pause, a 1-beat loop set on it (no slip, the shadow on the paused %d), PLAY: slipping from there; 1.5 s round the loop, LOOP EXIT '
-              'lands %+d frames on (%d rendered since the PLAY; test player 5, DECISIONS Q121)' % (l1['pos'], l3['pos'] - l2['pos'], rendered_at(12450) - rendered_at(10950)))
+              'lands %+d frames on (%d rendered since the PLAY less PLAY\'s 12 frames of zero after the pause loop, test player 6g; test player 5, DECISIONS Q121)'
+              % (l1['pos'], l3['pos'] - l2['pos'], rendered_at(12450) - rendered_at(10950)))
         # PLAY in phase carries the slip that PLAY started (FINDINGS Addendum 76 §3; checked since §19): app_sync_align moves the playhead into
         # phase right after PLAY with mdj_deck_seek_in_phase, which moves the background of a slip this PLAY started with it; mdj_deck_seek left
         # it on the paused position, and LOOP EXIT landed out of phase by the move (0.28 beat here). The sync's err: beats Q16, + = we are ahead

@@ -4,7 +4,8 @@
  *   1. plain playback through the window equals the sequential decode bit for bit
  *   2. a hot-cue jump far outside the window: silence for a block or two, then exact audio
  *      from the cue, position held during the underrun (nothing skipped)
- *   3. an 8-beat loop keeps wrapping inside the window with no underruns (pin)
+ *   3. an 8-beat loop keeps wrapping inside the window with no underruns (pin); since test player 6h each repeat with the CDJ's dip
+ *      (src/mdj_deck.h's mdj_dip_*: its frames compared as the deck makes them, the rest bit for bit)
  *   4. scratching backwards stays inside the behind margin
  *   5. reverse play into the start, and playback to the end of the track
  * Usage: stream_test track.mp3 [window_seconds behind_seconds]   (default 60 / 20; use 8/3 to
@@ -19,6 +20,14 @@ static int fails=0;
 static int16_t*ref; static uint32_t ref_n;                 /* sequential decode, our PCM axis */
 static int cmp_block(const int16_t*out,uint32_t n,uint32_t from){ int d=0; for(uint32_t i=0;i<n;i++){ if(from+i>=ref_n) break; if(out[i*2]!=ref[(from+i)*2]||out[i*2+1]!=ref[(from+i)*2+1]) d++; } return d; }
 static void pump(mdj_pcm_t*w,int steps){ for(int i=0;i<steps;i++) if(!mdj_pcm_fill_step(w)) break; }
+/* (test player 6h) a loop's frames as its repeat dip makes them (src/mdj_deck.h's mdj_dip_*, DECISIONS Q252: tests/calldip_test.c checks the dip
+ * against the CDJ's numbers): source frame f of the active loop at tempo 0, the gain in Q15 — its last N frames by S(j/N), and from the second
+ * pass on (rep) its first N - 1 by S((i + 1)/N); the differing frames of n from `from`, the deck's arithmetic exactly, the rest bit for bit */
+static int cmp_dip(const mdj_deck_t*d,const int16_t*out,uint32_t n,uint32_t from,int rep){ int dd=0, N=MDJ_DIP_N(d->rate);
+  for(uint32_t i=0;i<n;i++){ uint32_t f=from+i; if(f>=ref_n) break; int32_t g=32768; uint32_t j=d->loop_out-1-f; if(j<(uint32_t)N) g=mdj_dip_s((int64_t)j<<32,N);
+    if(rep&&f-d->loop_in<(uint32_t)(N-1)) g=(int32_t)(((int64_t)g*mdj_dip_s((int64_t)(f-d->loop_in+1)<<32,N))>>15);
+    int16_t l=g<32768?(int16_t)((ref[f*2]*g)>>15):ref[f*2], r=g<32768?(int16_t)((ref[f*2+1]*g)>>15):ref[f*2+1]; if(out[i*2]!=l||out[i*2+1]!=r) dd++; }
+  return dd; }
 
 int main(int argc,char**argv){
   if(argc<2){ fprintf(stderr,"usage: stream_test track.mp3 [window_s behind_s]\n"); return 1; }
@@ -49,12 +58,12 @@ int main(int argc,char**argv){
     int diff2=0; for(int i=0;i<40;i++){ p=mdj_pos(&d); uint32_t n=mdj_deck_render(&d,out,B); diff2+=cmp_block(out,n,p); pump(&w,4); }
     CHECK(diff2==0,"40 more blocks exact (%d diffs), underruns so far %d",diff2,w.underruns); }
 
-  printf("[3] 8-beat loop keeps wrapping inside the window (pin)\n");
+  printf("[3] 8-beat loop keeps wrapping inside the window (pin), each repeat with its dip (test player 6h)\n");
   { uint32_t bl=RATE*60/128; mdj_deck_seek(&d,RATE*2); d.clk.playing=1; mdj_deck_render(&d,out,B); pump(&w,400); mdj_deck_render(&d,out,B); pump(&w,400);   /* settle the window around 2 s */
     int u0=w.underruns; mdj_auto_loop(&d,8);
     int diff=0, wraps=0; for(int i=0;i<(int)(bl*8*6/B);i++){ uint32_t p=mdj_pos(&d); uint32_t n=mdj_deck_render(&d,out,B); uint32_t q=mdj_pos(&d);
-      if(q>=p){ int dd=cmp_block(out,n,p); diff+=dd; if(dd&&getenv("DBG")) printf("     non-wrap block at %u..%u: %d diffs (n=%u)\n",p,q,dd,n); }
-      else { uint32_t first=d.loop_out-p; wraps++; int d1=cmp_block(out,first,p), d2=cmp_block(out+first*2,n-first,d.loop_in); diff+=d1+d2;
+      if(q>=p){ int dd=cmp_dip(&d,out,n,p,wraps>0); diff+=dd; if(dd&&getenv("DBG")) printf("     non-wrap block at %u..%u: %d diffs (n=%u)\n",p,q,dd,n); }
+      else { uint32_t first=d.loop_out-p; int d1=cmp_dip(&d,out,first,p,wraps>0), d2=cmp_dip(&d,out+first*2,n-first,d.loop_in,1); wraps++; diff+=d1+d2;   /* (6h: the repeat's dip as the deck makes it) */
         if(getenv("DBG")){ printf("     wrap block p=%u q=%u n=%u first=%u: d1=%d d2=%d",p,q,n,first,d1,d2); for(uint32_t i=0;i<n;i++){ uint32_t src=(i<first)?p+i:d.loop_in+(i-first); if(out[i*2]!=ref[src*2]){ printf(" first diff at i=%u (out %d ref %d, ref[+1] %d)",i,out[i*2],ref[src*2],ref[(src+1)*2]); break; } } printf("\n"); } }   /* block straddles the wrap */
       pump(&w,3); }
     CHECK(d.loop_active&&w.underruns==u0&&diff==0&&wraps>=5,"%d loop wraps: %d diffs, %d new underruns, pin=%u, window [%u,%u)",wraps,diff,w.underruns-u0,w.pin,w.base,w.base+w.len); mdj_loop_exit(&d); }

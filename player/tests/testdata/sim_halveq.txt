@@ -1,0 +1,11 @@
+# A halving's jump with QUANTIZE on and a beat grid, through the player (release A61; 6h's fresh look, work/tp6h/patches/CHECK2_6H.md, its L-D:
+# the in-phase landing of DECISIONS Q257 had no session through the player; FINDINGS Addendum 91 §10, Addendum 92). tests/calldip_check.py
+# --inphase runs it on pause_check.py's 44.1 kHz ramp (--make) with the synthetic ANLZ's 128 BPM grid, --unit 0x0d (the MDJ-900's panel: LOOP IN
+# 2:805, LOOP OUT 2:1065), MDJ_SIM_TRACE=1, AUTO CUE on (the deck starts on frame 1)
+0     QUANT 1               # QUANTIZE on: LOOP IN and OUT on the grid's beats, a halving's jump landing in phase
+0     LADDER 0 2095 40      # VINYL pressed: CDJ mode (the settings' default is VINYL)
+0     PLAY                  # from the cue point, frame 1
+1000  LADDER 2 805 40       # LOOP IN, snapped to the nearest beat (behind the playhead)
+1200  LADDER 2 1065 40      # LOOP OUT, snapped onto the in-point: one beat on, ahead of the playhead: a one-beat loop, its repeats with the dip
+2650  CALL  -1              # CALL back during loop playback, the playhead in the loop's second half: LOOP 1/2X, the CDJ's jump, landing in phase
+3500  END
