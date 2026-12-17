@@ -422,5 +422,6 @@ void mdj_pcm_shadow(struct mdj_pcm*w,uint32_t shadow){ ((mdj_pcm_t*)w)->shadow=s
 uint32_t mdj_pcm_span(struct mdj_pcm*w,uint32_t ip,uint32_t n,const int16_t**s){ return mdj_pcm_span_inline((mdj_pcm_t*)w,ip,n,s); }
 uint32_t mdj_pcm_span1(struct mdj_pcm*w,uint32_t ip,uint32_t n,const int16_t**s){ return mdj_pcm_span1_inline((mdj_pcm_t*)w,ip,n,s); }
 uint32_t mdj_pcm_floor(struct mdj_pcm*w,uint32_t ip){ return mdj_pcm_floor_inline((mdj_pcm_t*)w,ip); }
+int mdj_pcm_holds(struct mdj_pcm*w,uint32_t f,uint32_t n){ return mdj_pcm_has((mdj_pcm_t*)w,f,n); }
 #endif
 #endif

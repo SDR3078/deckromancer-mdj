@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""test_firmware.py — the image tooling must fail closed (docs/SAFETY.md A1–A6). Negative tests, none of which needs
-a zopfli build (seconds, not minutes):
+"""test_firmware.py — the image tooling must fail closed (docs/SAFETY.md A1–A6). Negative tests, and (8) the packing
+each builder asks for; none of them needs a zopfli build (seconds, not minutes):
   1. append_and_pack refuses an input that is not Gemini's stock file (one byte off);
   2. verify() catches a change outside the initramfs: in another LOAD's data, in the kernel bytes after the
      initramfs, in the header — each packed into a ROM-valid image, so only the stock comparison can catch it;
@@ -14,15 +14,19 @@ a zopfli build (seconds, not minutes):
   7. check_members (what append_and_pack accepts) refuses a symlink, a setuid file, a '..', '.', '//' or leading-'/'
      path, a path whose parent is not a directory in stock (a symlink, a file), a path that is a directory or symlink
      in stock, and a path appended twice.
+  8. the packing each builder hands append_and_pack (run up to that call, which records it and stops: nothing packed
+     or written): the add-on builder its ZOPFLI_OPTS, zopfli's blocksplittingmax 60 (DECISIONS Q90); the player test
+     builder the same options (Q240: the test image packed as the add-on, its room the add-on packing's); the
+     instrumentation builder none, the module's defaults (its image is pinned, v2).
 usage: test_firmware.py STOCK.gci"""
 import hashlib, io, os, struct, subprocess, sys, tempfile, contextlib
 sys.dont_write_bytecode = True   # no __pycache__ in the tree (python3 -I ignores PYTHONDONTWRITEBYTECODE)
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import sbv2_pack as P, initramfs_rebuild as IR, gci_members as G
 
-fails = 0
+fails = 0; checks = 0
 def ok(cond, msg):
-    global fails; print(("  ok   " if cond else "  FAIL ") + msg); fails += not cond
+    global fails, checks; print(("  ok   " if cond else "  FAIL ") + msg); fails += not cond; checks += 1
 
 def repack_with(stock, edit):
     """decrypt stock, let edit(section) change it, fix every LOAD it touched, pack: a ROM-valid image"""
@@ -147,7 +151,32 @@ B.main()
         try: IR.check_members(c0, [("usr/bin/x", b"x", 0o100755), ("etc/rc.d/rc.local", b"x", 0o100755)]); accepted = True
         except SystemExit: accepted = False
         ok(accepted, "append_and_pack accepts a new file and a replaced stock file (control)")
-    print("FIRMWARE TOOLING TESTS PASSED" if not fails else f"FIRMWARE TOOLING TESTS FAILED ({fails})")
+        # 8
+        def packing(builder, args):
+            """run BUILDER's main() up to append_and_pack, which prints the zopfli_opts it is handed and exits 7"""
+            code = f"""
+import sys; sys.dont_write_bytecode = True; sys.path.insert(0, {HERE!r}); sys.argv = ["b", {stock_path!r}] + {args!r}
+import initramfs_rebuild as IR, {builder} as B
+def record(d, members, ino, verbose=True, zopfli_opts=None): print("PACKING", repr(zopfli_opts)); raise SystemExit(7)
+IR.append_and_pack = record
+B.main()
+"""
+            r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+            got = [l[len("PACKING "):] for l in r.stdout.splitlines() if l.startswith("PACKING ")]
+            return got[0] if r.returncode == 7 and len(got) == 1 else f"(no call recorded: exit {r.returncode}) {r.stderr[-300:]}"
+        import build_addon_fw as A
+        tools = ["--input-test", probe, "--output-test", probe, "--netd", probe]
+        addon = packing("build_addon_fw", ["-o", f"{t}/a.gci", "--player", probe] + tools)
+        player = packing("build_player_fw", ["-o", f"{t}/p.gci", "--test-only", "--player", probe] + tools)
+        instr = packing("build_instrument_fw", ["-o", f"{t}/i.gci", "--probe", probe])
+        ok(A.ZOPFLI_OPTS == {"blocksplittingmax": 60} and addon == repr(A.ZOPFLI_OPTS),
+           f"the add-on builder packs with its ZOPFLI_OPTS, zopfli's blocksplittingmax 60 (DECISIONS Q90): {addon}")
+        ok(player == repr(A.ZOPFLI_OPTS),
+           f"the player test builder packs as the add-on builder does (DECISIONS Q240: the test image's room is the add-on packing's): {player}")
+        ok(instr == "None", f"the instrumentation builder packs with the module's defaults (its image is pinned, v2): {instr}")
+        ok(not any(os.path.lexists(f"{t}/{n}") for n in ("a.gci", "a.gci.partial", "p.gci", "p.gci.partial", "i.gci", "i.gci.partial")),
+           "those three runs, stopped at the packer, wrote no image and no .partial file")
+    print(f"FIRMWARE TOOLING TESTS PASSED ({checks} checks)" if not fails else f"FIRMWARE TOOLING TESTS FAILED ({fails} of {checks})")
     return 1 if fails else 0
 
 if __name__ == "__main__":

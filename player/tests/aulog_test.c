@@ -17,11 +17,19 @@
  *       written by the main loop's own function (app_au_take, on this thread), in the order made, in the words of before (perror's
  *       text for the two failures)
  *   [3] mdj_audio.h's lines on any other thread printed at once, as before (the main thread's open at the start, a line said while
- *       the audio thread runs)
+ *       the audio thread runs); since test player 6h the main loop's pass also runs its readers of the words the audio thread writes
+ *       (app_out_lead, app_audio_step: au_lat_frames, au_periods_now, au_xrun_seq), every pass, as the main loop does: under
+ *       ThreadSanitizer (the whole test, verify.sh's leg 885) their relaxed atomics, where a plain word was a race
  *   [4] a crash (release A59: the independent check's finding 7 on the round's first step, FINDINGS Addendum 82 §19): a child with the
  *       player's crash handler installed as main installs it (app_crash_install, on a stand-in of the control device) and three lines
  *       in the ring, not taken, dies of SIGSEGV: its stderr has the mute's mark first, then the three lines in order, and it died of
- *       the signal (before, the lines were lost: the handler only muted)
+ *       the signal (before, the lines were lost: the handler only muted); since test player 6g's fix round (its independent check's L5)
+ *       the same child with a line also said under the deck lock (the player's app_mx_lock and app_fprintf: buffered, the lock still
+ *       held at the crash): that line after the ring's three, written by the crash handler (app_au_crash)
+ *   and since that fix round, once the audio thread of [2] has ended, the deck lock's holder record (mdj_player.c's app_mx_lock,
+ *       app_mx_trylock, app_mx_unlock: g_ml_held, g_ml_owner, the buffer g_ml_buf) clear: no holder, nothing waiting; this test's own
+ *       locks (cap_from, find, fpcm_fail) take its mutexes with the real calls, not through those wrappers, which keep one record for
+ *       the one lock they guard (through them, [5]'s line was lost under qemu-arm in 4 runs of 8: the second trimmed run's one new failure)
  *   [5] (release A60's review, its low L2) the audio thread's SCHED_FIFO refused: thread_prio_audio on a thread standing in for it, the
  *       stand-in's answer EPERM (a run without root): the refusal kept in its word (g_au_fifo, which the device's decoder thread gives its
  *       window: preroll_test [13]), no stdio and no allocator call on it; the main loop's own app_au_rt_say says it once, on its own thread
@@ -109,7 +117,8 @@ static int t_setsched(pthread_t th, int pol, const struct sched_param *sp) { (vo
 static char g_work[400];
 typedef struct { int on, mirror; int64_t queued_x, last_us; unsigned rate, period, bufsize; int fail_next; } fpcm_t;   /* queued_x: frames x MDJ_T_SPEED */
 static fpcm_t g_fpcm[1024]; static pthread_mutex_t g_fpcm_mx = PTHREAD_MUTEX_INITIALIZER;
-static int g_refuse_periods;                                 /* HW_PARAMS refuses this many periods (EINVAL) */
+static int g_refuse_periods;                                 /* HW_PARAMS refuses this many periods (EINVAL); set by the main thread, read by the audio
+                                                              * thread's ioctl: relaxed atomics (6g's second check's L5) */
 static int64_t t_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
 static void t_sleep_us(long us) { struct timespec r; r.tv_sec = us / 1000000; r.tv_nsec = (us % 1000000) * 1000; while (nanosleep(&r, &r) != 0 && errno == EINTR) {} }
 static void fpcm_drain(fpcm_t *p) { int64_t t = t_now_us(); if (p->last_us && p->rate) { int64_t d = (t - p->last_us) * (int64_t)p->rate * MDJ_T_SPEED * MDJ_T_SPEED / 1000000; p->queued_x -= d; if (p->queued_x < 0) p->queued_x = 0; } p->last_us = t; }
@@ -126,7 +135,7 @@ static int t_ioctl(int fd, unsigned long req, ...) { va_list ap; va_start(ap, re
   fpcm_t *p = &g_fpcm[fd];
   if (req == SNDRV_PCM_IOCTL_HW_REFINE) return 0;
   if (req == SNDRV_PCM_IOCTL_HW_PARAMS) { struct snd_pcm_hw_params *h = arg; unsigned per = iv(h, SNDRV_PCM_HW_PARAM_PERIOD_SIZE)->min, n = iv(h, SNDRV_PCM_HW_PARAM_PERIODS)->min, rate = iv(h, SNDRV_PCM_HW_PARAM_RATE)->min;
-    if (!p->mirror && (int)n == g_refuse_periods) { errno = EINVAL; return -1; }
+    if (!p->mirror && (int)n == __atomic_load_n(&g_refuse_periods, __ATOMIC_RELAXED)) { errno = EINVAL; return -1; }
     iv(h, SNDRV_PCM_HW_PARAM_PERIOD_SIZE)->max = per; iv(h, SNDRV_PCM_HW_PARAM_PERIODS)->max = n; iv(h, SNDRV_PCM_HW_PARAM_RATE)->max = rate;
     iv(h, SNDRV_PCM_HW_PARAM_BUFFER_SIZE)->min = iv(h, SNDRV_PCM_HW_PARAM_BUFFER_SIZE)->max = per * n;
     pthread_mutex_lock(&g_fpcm_mx); p->rate = rate; p->period = per; p->bufsize = per * n; pthread_mutex_unlock(&g_fpcm_mx); return 0; }
@@ -196,7 +205,11 @@ static int fails = 0, oks = 0;
 
 /* ---- [1] the ring ---- */
 #ifdef MDJ_AULOG_H
-static int cap_from(int from, const char *s) { pthread_mutex_lock(&g_cap_mx); int r = -1; for (int i = from; i < g_ncap && r < 0; i++) if (strstr(g_cap[i].s, s)) r = i; pthread_mutex_unlock(&g_cap_mx); return r; }
+/* (test player 6g's fix round: the test's own locks below, its captured lines' and its stand-in PCM's, are taken with the real calls,
+ * (pthread_mutex_lock)(...), not through the player's deck-lock wrappers, which since 6g keep one holder record for the one lock they
+ * guard: through them, this thread's lock of g_cap_mx raced the audio thread's trylock of the deck lock, a holder stayed recorded
+ * once both were let go, and the main loop's later lines waited in the buffer for good, [5]'s among them, under qemu-arm 4 runs of 8) */
+static int cap_from(int from, const char *s) { (pthread_mutex_lock)(&g_cap_mx); int r = -1; for (int i = from; i < g_ncap && r < 0; i++) if (strstr(g_cap[i].s, s)) r = i; (pthread_mutex_unlock)(&g_cap_mx); return r; }
 static mdj_aulog_t g_r2; static volatile int g_r2_done; static long g_r2_got, g_r2_bad, g_r2_last = -1;
 static void *r2_prod(void *x) { (void)x; for (long i = 0; i < 20000; i++) { mdj_aulog_put(&g_r2, "line %ld\n", i); if ((i & 255) == 0) sched_yield(); }
   __atomic_store_n(&g_r2_done, 1, __ATOMIC_RELEASE); return 0; }
@@ -234,7 +247,8 @@ static void ring_tests(void) {
 /* ---- [4]: a crash ---- */
 static int crash_ioctl(int fd, unsigned long cmd, unsigned long arg) { (void)fd;    /* the control device's mute, marked on stderr */
   if (cmd == MDJ_IOCTL_EXT_MUTE && arg == 1) { ssize_t w = write(2, "mute\n", 5); (void)w; } return 0; }
-static int crash_case(char *buf, size_t cap, int *how) {   /* the child's stderr in buf; 1 if it died of SIGSEGV */
+static int crash_case(char *buf, size_t cap, int *how, int deck) {   /* the child's stderr in buf; 1 if it died of SIGSEGV. deck: (test player 6g's
+                                                                                    * fix round) a line said under the deck lock too, not written yet */
 #ifdef MDJ_CRASH_FLUSH_HOOK
   int pp[2]; buf[0] = 0; *how = 0; if (pipe(pp)) return 0;
   fflush(stdout); pid_t pid = fork(); if (pid < 0) return 0;
@@ -242,13 +256,15 @@ static int crash_case(char *buf, size_t cap, int *how) {   /* the child's stderr
     dup2(pp[1], 2); close(pp[0]); close(pp[1]);
     g_au_self = pthread_self(); __atomic_store_n(&g_au_self_set, 1, __ATOMIC_RELEASE);   /* this thread stands in for the audio thread */
     app_au_say("audio: crash line 1\n"); app_au_say("audio: crash line 2 (%d)\n", 2); app_au_say("audio: crash line 3\n");
+    static pthread_mutex_t dm = PTHREAD_MUTEX_INITIALIZER; if (deck) { app_mx_lock(&dm); app_fprintf(stderr, "deck: a line said under the deck lock (%d)\n", 4); }   /* (the player's
+                                                                                    * own lock and print: held, the line buffered, crashed before the unlock) */
     mdj_out_t o; memset(&o, 0, sizeof o); o.keyb_fd = -1; o.vfd_fd = -1; o.ioctl_fn = crash_ioctl; app_crash_install(&o);
     raise(SIGSEGV); _exit(0); }
   close(pp[1]); size_t got = 0; ssize_t r; while (got + 1 < cap && (r = read(pp[0], buf + got, cap - 1 - got)) > 0) got += (size_t)r;
   buf[got] = 0; close(pp[0]); int st = 0; waitpid(pid, &st, 0); *how = WIFSIGNALED(st) ? WTERMSIG(st) : -WEXITSTATUS(st);
   return WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
 #else
-  (void)cap; buf[0] = 0; *how = 0; return 0;
+  (void)cap; (void)deck; buf[0] = 0; *how = 0; return 0;
 #endif
 }
 
@@ -260,10 +276,16 @@ static void take(void) {
   app_au_take();                                                     /* the main loop's own function, as it runs once a pass */
 #endif
 }
-static int find(int from, const char *s) { pthread_mutex_lock(&g_cap_mx); int r = -1; for (int i = from; i < g_ncap && r < 0; i++) if (strstr(g_cap[i].s, s)) r = i; pthread_mutex_unlock(&g_cap_mx); return r; }
+static int find(int from, const char *s) { (pthread_mutex_lock)(&g_cap_mx); int r = -1; for (int i = from; i < g_ncap && r < 0; i++) if (strstr(g_cap[i].s, s)) r = i; (pthread_mutex_unlock)(&g_cap_mx); return r; }
+/* (test player 6h; 6g's fresh look, CHECK3_6G.md's L-b) the main loop's own readers of the words the audio thread writes, as it runs them each
+ * pass: app_out_lead (au_lat_frames; au_periods_now with audio_rewind on) and app_audio_step (au_xrun_seq, au_periods_now; its step-up held off
+ * by a step "just made", so its one line says so: the test's own step-up follows), on this thread while the audio thread runs (ThreadSanitizer:
+ * relaxed atomics on both sides, a race before) */
+static app_t *g_main_app; static int g_readers;
+static void readers(void) { if (!g_main_app) return; (void)app_out_lead(g_main_app); app_audio_step(g_main_app, now_us()); g_readers++; }
 /* the main loop's pass, every 2 ms, until a line with s shows after line from (or the time runs out); its index, or -1 */
-static int wait_for(int from, const char *s, int ms) { for (int t = 0; t < ms; t += 2) { take(); int i = find(from, s); if (i >= 0) return i; t_sleep_us(2000); } take(); return find(from, s); }
-static void fpcm_fail(int fd, int e) { pthread_mutex_lock(&g_fpcm_mx); g_fpcm[fd].fail_next = e; pthread_mutex_unlock(&g_fpcm_mx); }
+static int wait_for(int from, const char *s, int ms) { for (int t = 0; t < ms; t += 2) { take(); readers(); int i = find(from, s); if (i >= 0) return i; t_sleep_us(2000); } take(); return find(from, s); }
+static void fpcm_fail(int fd, int e) { (pthread_mutex_lock)(&g_fpcm_mx); g_fpcm[fd].fail_next = e; (pthread_mutex_unlock)(&g_fpcm_mx); }
 
 int main(int argc, char **argv) {
   if (argc < 2) { fprintf(stderr, "usage: aulog_test WORK_DIR [--ring]\n"); return 2; }
@@ -292,6 +314,7 @@ int main(int argc, char **argv) {
   int i_open = find(c0, "pcm: " T_PCM " rate=44100 period=256 buffer=1024 (23.2 ms latency)\n");
   CHECK(op == 0 && i_open >= 0 && !g_cap[i_open].by_au, "[3] the main thread's open says its line at once, as before: \"pcm: %s rate=44100 period=256 buffer=1024 (23.2 ms latency)\"", T_PCM);
   memset((void *)g_fr_ru, 0, sizeof g_fr_ru); __atomic_store_n(&g_fr_on, 1, __ATOMIC_RELAXED);   /* (test player 6f2: a per-frame record running) */
+  a->au_step_us = now_us() + 3600000000LL; g_main_app = a;                                 /* (6h: the readers each pass; the step-up "just made") */
   int tr = mdj_thread_start(&a->au_th, t_audio, a);                                       /* as main starts it */
   int i_mir = wait_for(c0, "audio: mirror " T_MIR " open\n", 20000);
   int i_geo = wait_for(c0, "audio: 256 x 4 (23.2 ms), rewind on jumps ON, self-tuning on\n", 20000);
@@ -311,7 +334,7 @@ int main(int argc, char **argv) {
   int i_live2 = i_xrun >= 0 ? wait_for(i_xrun, "audio: outputs live\n", 20000) : -1;
   /* the main loop's step-up: one more period, first on a node the device guard refuses (its line; the reopen fails, tried again in 1 s),
    * then on the PCM (the node's name put back while the thread sleeps its second) */
-  snprintf(g_pcm, sizeof g_pcm, "%s", T_BAD); a->au_periods_want = 5;
+  snprintf(g_pcm, sizeof g_pcm, "%s", T_BAD); __atomic_store_n(&a->au_periods_want, 5, __ATOMIC_RELAXED);   /* (as the main loop's app_audio_step writes it) */
   int i_bad = wait_for(c0, T_BAD ": char device 1:", 20000);
   int i_fail = wait_for(c0, "audio: reopen with 256 x 5 FAILED (", 20000);
   snprintf(g_pcm, sizeof g_pcm, "%s", T_PCM);
@@ -319,7 +342,7 @@ int main(int argc, char **argv) {
   int i_re5 = wait_for(c0, "audio: reopened with 256 x 5 (29.0 ms)\n", 20000);
   int i_live3 = i_re5 >= 0 ? wait_for(i_re5, "audio: outputs live\n", 20000) : -1;
   /* a geometry the driver refuses */
-  g_refuse_periods = 6; a->au_periods_want = 6;
+  __atomic_store_n(&g_refuse_periods, 6, __ATOMIC_RELAXED); __atomic_store_n(&a->au_periods_want, 6, __ATOMIC_RELAXED);
   int i_hwp = wait_for(c0, "pcm hw_params: ", 20000);
   int i_ref = wait_for(c0, "audio: 6 periods refused by the driver, back on 256 x 5\n", 20000);
   int i_live4 = i_ref >= 0 ? wait_for(i_ref, "audio: outputs live\n", 20000) : -1;
@@ -328,6 +351,12 @@ int main(int argc, char **argv) {
   int i_wr = wait_for(c0, "pcm writei: ", 20000);
   int i_sum = wait_for(c0, "latency: 1 timed events: min ", 20000);
   if (tr == 0) pthread_join(a->au_th, 0);
+  g_main_app = 0;
+  { int held = g_ml_held, mine = pthread_equal(g_ml_owner, pthread_self()) != 0, none = pthread_equal(g_ml_owner, (pthread_t)0) != 0; uint32_t wn = g_ml_n, wl = g_ml_lost;
+    CHECK(held == 0 && none && wn == 0 && wl == 0, "(test player 6g's fix round) the audio thread ended: the deck lock's holder record clear (held %d, a holder %s, %u bytes "
+          "and %u lines waiting in its buffer), so a line the main loop says next is printed at once; the test's own locks taken with the real calls, not through "
+          "the player's deck-lock wrappers (through them its find raced the audio thread's trylock and left a holder recorded under qemu-arm: [5]'s line lost, 4 runs of 8)",
+          held, none ? "none" : (mine ? "this thread" : "another thread"), wn, wl); }
   __atomic_store_n(&g_fr_on, 0, __ATOMIC_RELAXED); uint32_t anv = __atomic_load_n(&g_fr_ru[1][1], __ATOMIC_RELAXED), arn = __atomic_load_n(&g_fr_au.renders, __ATOMIC_RELAXED);
   take();
   free(a);
@@ -358,15 +387,23 @@ int main(int argc, char **argv) {
   CHECK(lq && qn >= 0 && !strcmp(tail, " fr)") && i_sum >= 0 && strstr(g_cap[i_sum].s, "; 0 rewinds; 1 xruns\n"),
         "the latency line and the summary in the words of before (\"... poll gap before the read; queued N fr)\": no \"fr0)\" since release A59; \"...; 0 rewinds; 1 xruns\"): \"%s\"", tail);
   CHECK(find(c0, "line(s) of the audio thread's log dropped") < 0, "nothing dropped while the main loop took the lines every pass");
+  { int i_step = find(c0, "audio: xrun while live at 256 x 4 (within 10 s of the last step)\n");
+    CHECK(g_readers > 100 && i_step > i_xrun && !g_cap[i_step].by_au, "(test player 6h) the main loop's readers of the audio thread's words ran every pass meanwhile, %d passes (app_out_lead; app_audio_step, which saw the xrun "
+          "and said so on this thread, its step-up held off): the race detector, the whole test under it, sees their relaxed atomics (a plain word there: its report)", g_readers); }
   CHECK(g_policy_asked == SCHED_FIFO && g_prio_asked == MDJ_AUDIO_PRIO, "the thread asked SCHED_FIFO %d as before (recorded, not set: %d %d)", MDJ_AUDIO_PRIO, g_policy_asked, g_prio_asked);
   { int c2 = g_ncap; app_au_rt_say(); int v = __atomic_load_n(&g_au_fifo, __ATOMIC_RELAXED);
     CHECK(v == 1 && find(c0, "SCHED_FIFO") < 0 && find(c2, "SCHED_FIFO") < 0, "(release A60's review, its low L2) the grant kept in the audio thread's word (%d: granted), which the device's decoder thread gives its window (dec_thread): its cue parts resized as before; the main loop's app_au_rt_say says nothing", v); }
   printf("[4] a crash: the lines the main loop has not taken, written out after the mute\n");
-  { static char cb[4096]; int how = 0, died = crash_case(cb, sizeof cb, &how);
+  { static char cb[4096]; int how = 0, died = crash_case(cb, sizeof cb, &how, 0);
     const char *want = "mute\naudio: crash line 1\naudio: crash line 2 (2)\naudio: crash line 3\n"; size_t wl = strlen(want);
     int got = !strncmp(cb, want, wl) && (!cb[wl] || !strncmp(cb + wl, "qemu: uncaught target signal 11 ", 32));   /* (qemu-user's own line when its guest dies of a signal) */
     CHECK(died && got, "a child with the player's crash handler (app_crash_install) and three lines in the ring dies of SIGSEGV (%d) with the mute first, then the three lines, in order, on its stderr (%zu bytes%s)",
-          how, strlen(cb), got ? "" : (strncmp(cb, "mute\n", 5) ? ": no mute first" : ": the lines missing or out of order")); }
+          how, strlen(cb), got ? "" : (strncmp(cb, "mute\n", 5) ? ": no mute first" : ": the lines missing or out of order"));
+    /* (test player 6g's fix round, its independent check's L5: the crash handler's write of the lines said under the deck lock had no test) */
+    died = crash_case(cb, sizeof cb, &how, 1); const char *want2 = "mute\naudio: crash line 1\naudio: crash line 2 (2)\naudio: crash line 3\ndeck: a line said under the deck lock (4)\n"; wl = strlen(want2);
+    got = !strncmp(cb, want2, wl) && (!cb[wl] || !strncmp(cb + wl, "qemu: uncaught target signal 11 ", 32));
+    CHECK(died && got, "(test player 6g) the same child with a line also said under the deck lock (app_mx_lock, app_fprintf: buffered, not written yet) dies of SIGSEGV (%d) with the mute, the ring's three lines, then that line on its stderr, written by the crash handler (%zu bytes%s)",
+          how, strlen(cb), got ? "" : ": the deck lock's line missing, or the order wrong"); }
   printf("[5] the audio thread's SCHED_FIFO refused (release A60's review, its low L2)\n");
   { int st0 = g_au_stdio, al0 = g_au_alloc, c3 = g_ncap; pthread_t th; g_setsched_ret = EPERM;
     int tr2 = pthread_create(&th, 0, t_prio, 0); if (tr2 == 0) pthread_join(th, 0); g_setsched_ret = 0;

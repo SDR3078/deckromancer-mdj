@@ -277,8 +277,8 @@ second report has them: 454.74 MHz (FINDINGS Addendum 59 §7).
 
 ## 5. The add-on image (`mdj_addon.gci`): the player and the LAN shell, opt-in per stick
 **Only after §4's gate** (`docs/RELEASES.md` lists `mdj_addon.gci` as CLEARED; check its sha256 on the PC first:
-`f2bc15bc953debcb34bb919e89c502ed568f0af7bce0fcf02551d79a3f77e045`, 11,672,096 bytes: release A60 (Addendum 87); A59's
-build `322ef441…`, the Addendum 58 build `e2240516…` and the Addendum 55 build `5daa8c9b…` are withdrawn, don't flash them). Flash it exactly like v2
+`f66d3ff705312554585aea3a06324ce88a2d55a848306ac888301a4d1b8b8c5c`, 11,672,096 bytes: release A61 (Addendum 92); A60's
+build `f2bc15bc…`, A59's `322ef441…`, the Addendum 58 build `e2240516…` and the Addendum 55 build `5daa8c9b…` are withdrawn, don't flash them). Flash it exactly like v2
 (§0, §2: rename the copy on the stick). What it is (Addendum 50, SAFETY E3): the stock image with one block appended to
 `rc.local` and our files baked under new names. **The stock keep-alive and the stock app are untouched, so with no
 marker on a stick the unit is a stock unit** — the report logger of v2 runs alongside, as before.

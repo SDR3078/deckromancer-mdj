@@ -194,7 +194,8 @@ int main(void){
       CHECK(d.hot[0]==fa&&d.hot_out[0]==fo,"deck hot A = frames %u..%u",d.hot[0],d.hot_out[0]);
       mdj_hot_press(&d,0,0); run(&d,RATE/10);
       CHECK(d.loop_active&&d.loop_in==fa&&d.loop_out==fo&&d.clk.playing,"press A -> plays the 16-beat hot loop");
-      CHECK(mdj_mem_call(&d,+1)==-1,"no memory cues in this track -> CALL does nothing");
+      CHECK(mdj_mem_call(&d,+1)==-2&&d.loop_in==fa&&d.loop_out==fa+2*(fo-fa)&&d.clk.playing,"playing the hot loop, CALL forward is LOOP 2X (test player 6h, as the CDJ: work/cdj_pause/CALL.md §4): doubled, still playing");
+      mdj_loop_exit(&d); CHECK(mdj_mem_call(&d,+1)==-1&&d.clk.playing,"no memory cues in this track -> CALL does nothing (out of the loop: no call, still playing)");
       mdj_hot_press(&d,0,1); CHECK(d.hot[0]==MDJ_NOCUE&&d.hot_out[0]==MDJ_NOCUE,"SHIFT+A deletes cue and loop");
       free(src2); free(g2.b); free(ext); } }
 
@@ -539,5 +540,37 @@ int main(void){
       CHECK(sp&&!d.kl_idle&&d.kl.nseq>s0+5&&d.slip_pos>sh0&&!off,"SLIP PAUSE with MASTER TEMPO: the stretcher goes on (%u sequences in a second) and the background with it (%.2f s on); the shown position on the stopped clock all the while, %d period(s) off it (the zeros it takes are no track: counted, the picture swung by up to the look-ahead)",d.kl.nseq-s0,(double)((d.slip_pos-sh0)>>32)/RATE,off);
       mdj_deck_free(&d); }
     free(t); }
+  printf("\n[24] test player 6g (FINDINGS Addendum 90 §5; DECISIONS Q200's second item): with REV and the stretcher in (MASTER TEMPO, KEY SHIFT) the heard position, which BEAT SYNC, the output clock and Pro DJ Link use, is the clock plus the look-ahead, not less it (test player 5.1's check, its low 5: up to 175 ms off) — 2 ms clicks every 0.7 s, played backwards, each where mdj_deck_heard_pos said the deck was\n");
+  { for(int ri=0;ri<3;ri++){ uint32_t SR=ri==1?96000:44100, N=SR*16; int16_t*t=calloc((size_t)N*2,2); enum { NC=10 }; uint32_t X[NC]; double mf=0;
+      for(uint32_t i=0;i<N;i++){ int v=(int)lrint(3000.0*sin(2*M_PI*220.0*i/SR)); t[i*2]=t[i*2+1]=(int16_t)v; }
+      for(int c=0;c<NC;c++){ X[c]=SR*12-(uint32_t)((uint64_t)SR*7*c/10); for(uint32_t k=0;k<SR/500;k++) t[(X[c]-k)*2]=t[(X[c]-k)*2+1]=30000; }   /* (each click's last frame: X) */
+      for(int rev=0;rev<2;rev++){ mdj_grid_t g0; memset(&g0,0,sizeof g0); mdj_deck_init(&d,t,N,SR,g0); d.clk.playing=1; d.clk.pitch_q16=65536+65536*6/100; mdj_clock_update_rate(&d.clk);
+        if(ri==2) mdj_key_shift_set(&d,3); else mdj_master_tempo(&d,1); mdj_reverse(&d,rev); mdj_deck_seek(&d,rev?SR*13:SR*5);
+        static int16_t ob[64*2]; uint64_t fr=0, quiet=0; int c=0; double sum=0,worst=0, sp=(double)d.clk.pitch_q16/65536.0*SR/RATE;   /* (source frames heard an output frame: the tempo) */
+        while(fr<(uint64_t)RATE*14&&c<NC){ uint32_t hb=mdj_deck_heard_pos(&d); uint32_t got=mdj_deck_render(&d,ob,64); if(!got) break;
+          for(uint32_t i=0;i<got&&c<NC;i++){ if(fr+i<quiet||ob[i*2]<10000) continue; double heard=rev?hb-(double)i*sp:hb+(double)i*sp; double best=1e9;
+            for(int k=0;k<NC;k++){ double e=(rev?(double)X[k]-heard:heard-((double)X[k]-SR/500+1))*1000.0/SR; if(fabs(e)<fabs(best)) best=e; } sum+=best; if(fabs(best)>fabs(worst)) worst=best; c++; quiet=fr+i+RATE/4; }
+          fr+=got; }
+        double mean=c?sum/c:1e9; const char*what=ri==2?"KEY SHIFT +3":"MASTER TEMPO";
+        if(!rev){ mf=mean; CHECK(c>=8&&fabs(mean)<15.0&&fabs(worst)<25.0,"%u Hz source, %s at +6 %%, forwards (as before): %d clicks heard %+.1f ms from mdj_deck_heard_pos on average, worst %+.1f ms",SR,what,c,mean,worst); }
+        else CHECK(c>=8&&fabs(mean-mf)<3.0&&fabs(worst)<25.0,"%u Hz source, %s at +6 %%, REV: %d clicks heard %+.1f ms from mdj_deck_heard_pos on average (forwards %+.1f: within 3 ms of it), worst %+.1f ms",SR,what,c,mean,mf,worst);
+        mdj_deck_free(&d); }
+      free(t); }
+    /* (6g's fix round, the independent check's L5: the fold had no test) REV in an active loop: the clock wraps from the in-point to the out-point
+     * the look-ahead before the ear does, and the frame heard, the clock plus the look-ahead, lies past the out-point until the ear wraps too:
+     * folded into the loop it is the frame the ear is on, near the in-point */
+    { uint32_t SR=44100, N=SR*16, L0=SR*5, L1=SR*6, X=L0+SR*3/1000; int16_t*t=calloc((size_t)N*2,2);
+      for(uint32_t i=0;i<N;i++){ int v=(int)lrint(3000.0*sin(2*M_PI*220.0*i/SR)); t[i*2]=t[i*2+1]=(int16_t)v; }
+      for(uint32_t k=0;k<SR/500;k++) t[(X-k)*2]=t[(X-k)*2+1]=30000;                 /* (a 2 ms click ending 3 ms after the in-point: heard backwards just before the ear wraps) */
+      mdj_grid_t g0; memset(&g0,0,sizeof g0); mdj_deck_init(&d,t,N,SR,g0); d.clk.playing=1; d.clk.pitch_q16=65536+65536*6/100; mdj_clock_update_rate(&d.clk);
+      mdj_master_tempo(&d,1); mdj_reverse(&d,1); mdj_deck_seek(&d,L0+SR/2); d.loop_in=L0; d.loop_out=L1; d.loop_active=1;
+      static int16_t ob[64*2]; uint64_t fr=0, quiet=0; int c=0, outside=0, blocks=0, folded=0; double worst=0, sp=(double)d.clk.pitch_q16/65536.0;
+      while(fr<(uint64_t)RATE*6){ uint32_t hb=mdj_deck_heard_pos(&d), cp=mdj_clock_frame(&d.clk); if(hb<L0||hb>=L1) outside++; if(cp>hb&&cp-hb>SR/2) folded++; blocks++;
+        uint32_t got=mdj_deck_render(&d,ob,64); if(!got) break;
+        for(uint32_t i=0;i<got;i++){ if(fr+i<quiet||ob[i*2]<10000) continue; double e=((double)X-(hb-(double)i*sp))*1000.0/SR; if(fabs(e)>fabs(worst)) worst=e; c++; quiet=fr+i+RATE/4; }
+        fr+=got; }
+      CHECK(d.loop_active&&d.reverse&&!outside&&folded>0&&c>=4&&fabs(worst)<25.0,"a 1 s loop played backwards with MASTER TEMPO at +6 %%: the heard position inside the loop at each of %d periods of 64 frames (%d outside; in %d of them the clock had wrapped to the out-point and the ear not yet: folded), a click 3 ms after the in-point heard on each of %d passes within %+.1f ms (worst) of where it said",blocks,outside,folded,c,worst);
+      mdj_deck_free(&d); free(t); } }
+
   printf("\n%s (%d failures)\n", fails?"SOME TESTS FAILED":"ALL DECK TESTS PASSED", fails); return fails?1:0;
 }

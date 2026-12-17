@@ -24,13 +24,14 @@
  * mdj_player.c's main) only for its own short work — no allocation, no stdio, no other lock, no system call — and reads and writes
  * the device outside it. It never WAITS for the deck lock (the guard, DECISIONS Q157; FINDINGS Addendum 78 §11): a reader blocked on it
  * would lend the main loop its priority, also where the main loop allocates under the lock (the ninth review's player-1, SAFETY D5), so
- * that a lower thread caught in the allocator's spin lock would hold the reader and the audio thread with it. It tries the lock; held
- * (by the main loop or the audio thread), the period is skipped and the device not read, which loses nothing a reader that waited
- * would have read: the driver adds the jog's and the knob's counts up until a read clears them, latches a key's word for 30 ms from a
- * read that reports it (a press that begins and ends between two reads is seen at no cadence: FINDINGS Addendum 78 §12.1, Addendum 82
- * §2), and counts the touch line's three-read hold in reads (modexample.ko's device1_read, wheel_getacc, rotary_getacc, keyboard_read,
- * keyboard_read_touchwheel). A record read while
- * the lock was free, but taken before the step could take it, is kept whole for the next period (its counts are out of the driver).
+ * that a lower thread caught in the allocator's spin lock would hold the reader and the audio thread with it. It reads first, every
+ * period, and then tries the lock (test player 6g, Sander's decision of 2026-12-01, DECISIONS Q200's fourth item; 6a's check, its
+ * follow-up's low 3: Q157's guard first probed the lock and skipped the read while it was held, so a busy stretch's first counts were read,
+ * and timed, only at its end); held (by the main loop or the audio thread), the record is kept whole, with its read's time, for the first
+ * period that gets the lock, and no other read is made meanwhile, which loses nothing a reader that waited would have read: the driver
+ * adds the jog's and the knob's counts up until a read clears them, latches a key's word for 30 ms from a read that reports it (a press
+ * that begins and ends between two reads is seen at no cadence: FINDINGS Addendum 78 §12.1, Addendum 82 §2), and counts the touch line's
+ * three-read hold in reads (modexample.ko's device1_read, wheel_getacc, rotary_getacc, keyboard_read, keyboard_read_touchwheel).
  * The jog's own cadence: the driver adds the sensor's delta to its count only every third TIMER2 interrupt (wheel_getacc_scratch,
  * about every 6 ms: the review's skeptic), so most 1 ms reads carry no count. The reader records when a count arrived (t_count, the
  * intervals between counts while the platter turns: mdj_rd_count), for the scratch round's estimator, which is to work over sensor
@@ -71,6 +72,8 @@
 #define MDJ_RD_NEV 256                    /* the mailbox's events (a power of two) */
 #define MDJ_RD_PAUSE_US 50000             /* a gap between two counts longer than this is a pause of the platter, not its sensor's cadence */
 #define MDJ_RD_LED_RETRY_US 100000        /* an LED record the driver refused is tried again this much later (the main loop's 4-frame cadence before) */
+#define MDJ_RD_NQ 32                      /* the nudge's reads that carried a count, held while a key waits (test player 6g): the driver's count comes every ~6 ms,
+                                           * a main loop's pass 93 ms at worst (FINDINGS Addendum 61 §2): 16; more are summed into the last, as before */
 
 enum { MDJ_RD_EV_KEY = 1, MDJ_RD_EV_ROT = 2 };
 /* one event: a key edge (key, down, the SHIFT layer it takes, the read's time and the time since the read before; val the physical
@@ -85,8 +88,9 @@ typedef struct {
   uint8_t hatch_toast, hatch_ready, hatch_go, cues_dirty; uint32_t bank_flips; int8_t bank_now;
   /* the jog's feed (mdj_rd_jog) */
   int32_t acc; uint32_t acc_dt; uint32_t feeds, feeds_touch;
-  /* the nudge's feed (mdj_rd_nudge): what waits while the reader may not act */
-  int32_t nacc; int64_t nacc_dt;
+  /* the nudge's feed (mdj_rd_nudge): what waits while the reader may not act, read by read (test player 6g): each read that carried a count,
+   * its own time since the read before and the time of the reads without one before it; the time of those after the last (nq_gap) */
+  struct { int64_t gap, dt; int32_t c; } nq[MDJ_RD_NQ]; uint32_t nq_n, nq_i; int64_t nq_gap;
   /* the pace (mdj_rd_loop): the periods at 1 ms and at the slow pace since the start (DECISIONS Q160) */
   uint32_t pace_fast, pace_slow;
   /* when the jog's counts arrive (mdj_rd_count) */
@@ -162,16 +166,29 @@ static inline int mdj_rd_jog_take(mdj_rd_t *r, int touched, int cur_touched, int
   *fd = (int16_t)(r->acc > 32767 ? 32767 : r->acc < -32768 ? -32768 : r->acc); *fdt = r->acc_dt ? r->acc_dt : 2000; *ft = !!touched;
   r->acc = 0; r->acc_dt = 0; r->feeds++; return 1; }
 /* the nudge's feed (test player 6b): every read's count (the direction applied) and its time since the read before, while open (fc, fdt to
- * pass to mdj_deck_nudge_read, and 1); otherwise they wait, summed, for the first open read, so that nothing acts while a key waits and
- * nothing is lost */
+ * pass to mdj_deck_nudge_read, and 1); otherwise they wait for the first open read, so that nothing acts while a key waits and nothing is
+ * lost — read by read since test player 6g (Sander's decision of 2026-12-01, DECISIONS Q199's third item; 6b's check, its low 1): 2, the
+ * reads that waited and this one to feed in their order (mdj_rd_nudge_next), each with its own time, as they would have come. Summed into one
+ * read, what a 30-93 ms wait held spanned the nudge's fixed 60 ms blocks: the block it closed counted none of it, and level A's bend dropped
+ * for up to a block after the wait (mdj_nudge.h's check: the last whole block's change). The reads without a count count by their time */
 static inline int mdj_rd_nudge(mdj_rd_t *r, int jog, int64_t dt, int open, int32_t *fc, int64_t *fdt) {
-  int64_t s = (int64_t)r->nacc + jog; r->nacc = (int32_t)(s > 0x3fffffff ? 0x3fffffff : s < -0x3fffffff ? -0x3fffffff : s); r->nacc_dt += dt > 0 ? dt : 0;
-  if (!open) return 0;
-  *fc = r->nacc; *fdt = r->nacc_dt; r->nacc = 0; r->nacc_dt = 0; return 1; }
-/* what waits, fed now (the sim at an event's end, the main loop's pass with the reader off), when open; 0 when nothing waits */
-static inline int mdj_rd_nudge_take(mdj_rd_t *r, int open, int32_t *fc, int64_t *fdt) {
-  if (!open || (!r->nacc && !r->nacc_dt)) return 0;
-  *fc = r->nacc; *fdt = r->nacc_dt; r->nacc = 0; r->nacc_dt = 0; return 1; }
+  if (dt < 0) dt = 0;
+  if (open && !r->nq_n && !r->nq_gap) { *fc = jog; *fdt = dt; return 1; }      /* (nothing waits: this read, as before) */
+  *fc = 0; *fdt = 0;
+  if (!jog) r->nq_gap += dt;
+  else if (r->nq_n < MDJ_RD_NQ) { r->nq[r->nq_n].gap = r->nq_gap; r->nq[r->nq_n].dt = dt; r->nq[r->nq_n].c = jog; r->nq_n++; r->nq_gap = 0; }
+  else { int64_t c = (int64_t)r->nq[MDJ_RD_NQ - 1].c + jog; r->nq[MDJ_RD_NQ - 1].c = (int32_t)(c > 0x3fffffff ? 0x3fffffff : c < -0x3fffffff ? -0x3fffffff : c);
+    r->nq[MDJ_RD_NQ - 1].dt += r->nq_gap + dt; r->nq_gap = 0; }                  /* (full: summed into the last, as before 6g) */
+  return open ? 2 : 0; }
+/* the next read that waited, in order (1: *fc, *fdt to feed), the reads without a count before each fed as one, then the time of those after
+ * the last; 0 when none is left */
+static inline int mdj_rd_nudge_next(mdj_rd_t *r, int32_t *fc, int64_t *fdt) {
+  if (r->nq_i < r->nq_n) { if (r->nq[r->nq_i].gap) { *fc = 0; *fdt = r->nq[r->nq_i].gap; r->nq[r->nq_i].gap = 0; return 1; }
+    *fc = r->nq[r->nq_i].c; *fdt = r->nq[r->nq_i].dt; r->nq_i++; return 1; }
+  r->nq_n = r->nq_i = 0; if (r->nq_gap) { *fc = 0; *fdt = r->nq_gap; r->nq_gap = 0; return 1; }
+  return 0; }
+/* what waits, fed now (the sim at an event's end, the main loop's pass with the reader off), when open: call until 0 */
+static inline int mdj_rd_nudge_take(mdj_rd_t *r, int open, int32_t *fc, int64_t *fdt) { return open && mdj_rd_nudge_next(r, fc, fdt); }
 /* a read that carried a count (the raw delta): when, and the interval since the count before while the platter turns */
 static inline void mdj_rd_count(mdj_rd_t *r, int64_t t, int raw) {
   if (!raw) return;
@@ -238,11 +255,11 @@ __attribute__((noinline,unused)) static void mdj_rd_wait(int64_t *next, int64_t 
   int e; while ((e = (cns ? cns : clock_nanosleep)(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, 0)) == EINTR) {}
   if (e) { struct timespec r; r.tv_sec = (time_t)(period / 1000000); r.tv_nsec = (long)(period % 1000000) * 1000; while (nanosleep(&r, &r) != 0 && errno == EINTR) {} } }
 __attribute__((noinline,unused)) static int64_t mdj_rd_mono_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
-/* the loop, a period at a time: one reading of the clock; the deck lock TRIED, never waited for (DECISIONS Q157: a reader blocked on it
- * would lend its priority to whoever holds it); held, the period is skipped and the device not read (the driver keeps what a read would
- * take: above); free, it is let go again for the read (no system call under it), and the record stepped under it, the LEDs written
- * after it; taken meanwhile (by the main loop or the audio thread, in the read's microseconds), the record is kept whole and stepped,
- * with its own time, in the first period that gets the lock, before any other read. The period (DECISIONS Q160): 1 ms while the jog is
+/* the loop, a period at a time: one reading of the clock; the device read first (test player 6g, DECISIONS Q200: no system call under the
+ * lock), then the deck lock TRIED, never waited for (DECISIONS Q157: a reader blocked on it would lend its priority to whoever holds it);
+ * held, the record is kept whole and stepped, with its own time, in the first period that gets the lock, before any other read (the driver
+ * keeps what a read would take meanwhile: above); free, the record is stepped under it, the LEDs written after it. (Before test player 6g
+ * the lock was probed first and a period that found it held skipped the read; skipped stays 0 now, busy still told it.) The period (DECISIONS Q160): 1 ms while the jog is
  * active — a record read with a count, the touch line up, or the touch line changed, within the last MDJ_RD_ACTIVE_US — else the slow pace;
  * each record's activity is seen as it is read, so the period after it is already 1 ms. Returns when stop says so (never early on an error:
  * a read that fails is counted and the next one tried a period later) */
@@ -256,9 +273,8 @@ static inline void mdj_rd_loop(mdj_rd_dev_t *d) {
   uint8_t rec[MDJ_KEYB_REC]; mdj_input_t in; memset(&in, 0, sizeof in);
   for (;;) {
     int64_t t = now(); uint32_t period;
-    if (!have) {
-      if (pthread_mutex_trylock(d->mx)) { skipped++; period = t - t_act <= (int64_t)hold ? fast : slow; if (period == fast) nfast++; else nslow++; mdj_rd_wait(&next, t, period, d->cns); continue; }
-      pthread_mutex_unlock(d->mx);
+    if (!have) {                                                    /* read first (test player 6g, DECISIONS Q200): the record and its time this period, whatever
+                                                                     * the lock; kept whole below while the lock is held (Q157's probe first skipped the read) */
       n = rd(d->fd, rec, MDJ_KEYB_REC); t_rec = t; have = 1;
       if (n == MDJ_KEYB_REC) { mdj_input_decode(rec, &in); if (in.jog || in.touched || in.touched != touched) t_act = t; touched = in.touched; } }   /* (the jog active) */
     period = t - t_act <= (int64_t)hold ? fast : slow; if (period == fast) nfast++; else nslow++;

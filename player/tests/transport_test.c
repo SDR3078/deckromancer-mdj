@@ -27,7 +27,12 @@
  *   [7] SEARCH on a paused deck (DECISIONS Q118): a tap moves one step, half a CD frame (1/150 s: 294 frames at 44.1 kHz, 320 at 48), heard
  *       as the frame search's scrub, the deck still paused; held, the 4x scan from MDJ_SEARCH_HOLD frames (300 ms) after the press; CUE and
  *       PLAY right after a step take the step; a playing deck scans at once, as before.
- * [1] to [4]'s lines end at a line of their own (verify.sh's [4] leg reads up to it).
+ *   test player 6g (FINDINGS Addendum 90 §4; Sander's decision of 2026-12-01, DECISIONS Q199's fourth item):
+ *   [8] PLAY with SYNC onto a loop the deck stands on (RELOOP, a memory loop's CALL): PLAY in phase moves the playhead up to half a beat
+ *       before the in-point, and it plays into the loop from there, in phase, as AUTO LOOP's waiting loop does ([3]); the render pulled it
+ *       onto the in-point, out of phase by the move (test player 4's check, its low 2; Addendum 75 §17). Moved past the in-point it plays
+ *       inside the loop as before; more than a beat before, a relocation, as before.
+ * [1] to [4]'s lines end at a line of their own (verify.sh's [4] leg reads up to it), and [5] to [7]'s too ([7]'s).
  * A 20 s ramp track (each sample is its frame / 8), 128 BPM from frame 0, 44.1 kHz. */
 #include "mdj_deck.h"
 #include <stdio.h>
@@ -164,7 +169,8 @@ int main(void){
     { static int16_t b[88*2]; FRESH4(P); int first=-1, last=0, quiet=0, i; for(i=0;i<400&&quiet<1000;i++){ mdj_jog(&d,i<48?8:0,2000,0); mdj_deck_render(&d,b,88);   /* the scrub's edges */
         for(int k=0;k<88;k++){ int v=b[k*2]; if(first<0&&v) first=abs(v); if(v){ last=abs(v); quiet=0; } else if(first>=0) quiet++; } }
       CHECK(first>=0&&first<=256&&last<=64&&quiet>=1000,"... out of the pause's silence and back without a click: the first sample %d, the last before the silence %d (the ramp at that frame is ~%d)",first,last,(int)((P/8)&0x7fff)); }
-    FRESH4(P); d.vinyl=0; jogp(&d,48,8,1); jogp(&d,150,0,1); CHECK(abs((int)mdj_pos(&d)-(int)want)<=1&&!d.clk.playing,"CDJ mode, the hand on the top: the same (%+d frames)",(int)(mdj_pos(&d)-P));
+    FRESH4(P); d.vinyl=0; jogp(&d,48,8,1); jogp(&d,150,0,1); CHECK(mdj_pos(&d)==P&&!d.clk.playing&&d.stut_cue&&!d.stut,"CDJ mode on its cue point (a fresh deck), the hand on the top: the turn ignored, the playhead where it was (%+d frames; test player 6g's fix round, DECISIONS Q249: \"Nothing, like the CDJ\")",(int)(mdj_pos(&d)-P));
+    mdj_search(&d,1); mdj_search(&d,0); jogp(&d,48,8,1); jogp(&d,150,0,1); CHECK(abs((int)mdj_pos(&d)-(int)want)<=1&&!d.clk.playing,"... a SEARCH tap first (paused the CDJ's way there, P unchanged), then the same turn: the same place, in whole half-frame steps since test player 6g (DECISIONS Q245: no scrub, the pause loop follows; %+d frames)",(int)(mdj_pos(&d)-P));
     FRESH4(P); jogp(&d,48,-8,0); jogp(&d,150,0,0); CHECK(abs((int)mdj_pos(&d)-(int)(2*P-want))<=1,"turned back: %+d frames",(int)(mdj_pos(&d)-P));
     FRESH4(P); mdj_reverse(&d,1); jogp(&d,48,8,0); jogp(&d,150,0,0); CHECK(abs((int)mdj_pos(&d)-(int)(2*P-want))<=1,"REV on, turned forward: backwards, as the hand drives the track there (%+d frames)",(int)(mdj_pos(&d)-P));
     FRESH4(RATE/20); jogp(&d,8,-500,0); jogp(&d,200,0,0); CHECK(mdj_pos(&d)==1&&!d.clk.playing,"0.05 s in, a full turn back (1.8 s): clamped at the track's start (frame %u)",mdj_pos(&d));
@@ -215,16 +221,16 @@ int main(void){
   { uint32_t p, q, sh0; int sp, sl;
     FRESH5(0); run(&d,BL); mdj_play_pause(&d); p=mdj_pos(&d); sp=d.slip_paused; sl=d.slipping; run(&d,RATE);
     CHECK(!d.clk.playing&&!sp&&!sl&&!d.slip_paused&&!d.slipping&&mdj_pos(&d)==p&&shadow(&d)==p,"CDJ mode, SLIP on, playing, PLAY/PAUSE: a plain pause, no SLIP PAUSE, nothing running on (1 s later the deck at %u, the shadow on it: %u)",mdj_pos(&d),shadow(&d));
-    mdj_play_pause(&d); run(&d,BL/4); CHECK(d.clk.playing&&mdj_pos(&d)==p+BL/4,"... PLAY: plays on from where it stopped (%+d frames, %u rendered), no jump by the paused second",(int)(mdj_pos(&d)-p),BL/4);
+    mdj_play_pause(&d); run(&d,BL/4); CHECK(d.clk.playing&&mdj_pos(&d)==p+BL/4-MDJ_STUT_PLAYZ,"... PLAY: plays on from where it stopped (%+d frames, %u rendered less the 12 frames of zero the CDJ's PLAY begins with after its pause loop: test player 6g, DECISIONS Q244), no jump by the paused second",(int)(mdj_pos(&d)-p),BL/4);
     FRESH5(1); run(&d,BL); mdj_play_pause(&d); p=mdj_pos(&d); sp=d.slip_paused; run(&d,RATE);
     CHECK(sp&&d.slipping&&!d.clk.playing&&mdj_pos(&d)==p&&shadow(&d)>p+RATE-64&&shadow(&d)<p+RATE+64,"VINYL mode: the SLIP PAUSE as before (Addendum 52), paused, the shadow 1 s on (%+d frames)",(int)(shadow(&d)-p));
     mdj_play_pause(&d); CHECK(d.clk.playing&&!d.slipping&&mdj_pos(&d)>p+RATE-64&&mdj_pos(&d)<p+RATE+64,"... PLAY lands where the track would have been (%+d frames)",(int)(mdj_pos(&d)-p));
     FRESH5(0); run(&d,BL); mdj_auto_loop(&d,1); q=mdj_pos(&d); run(&d,2*BL); sl=d.slipping; mdj_play_pause(&d); sh0=shadow(&d); run(&d,RATE);
     CHECK(sl&&!d.clk.playing&&!d.slip_paused&&d.slipping&&shadow(&d)==sh0,"CDJ mode, a 1-beat slip loop 2 beats on, PLAY/PAUSE: a plain pause, the slip held (its shadow at beat %.3f, 1 s later still at %.3f)",(double)sh0/BL,(double)shadow(&d)/BL);
     mdj_play_pause(&d); run(&d,BL); mdj_loop_exit(&d);
-    CHECK(d.clk.playing&&!d.loop_active&&!d.slipping&&mdj_pos(&d)==q+3*BL,"... PLAY, a beat more, LOOP EXIT: beat %.3f, the loop's start and the 3 beats played (%.3f; a SLIP PAUSE ran the shadow on through the paused second: %.3f)",(double)mdj_pos(&d)/BL,(double)(q+3*BL)/BL,(double)(q+3*BL+RATE)/BL);
+    CHECK(d.clk.playing&&!d.loop_active&&!d.slipping&&mdj_pos(&d)==q+3*BL-MDJ_STUT_PLAYZ,"... PLAY, a beat more, LOOP EXIT: beat %.3f, the loop's start and the 3 beats played less PLAY's 12 frames of zero after the pause loop (%.3f; a SLIP PAUSE ran the shadow on through the paused second: %.3f)",(double)mdj_pos(&d)/BL,(double)(q+3*BL-MDJ_STUT_PLAYZ)/BL,(double)(q+3*BL+RATE)/BL);
     FRESH5(0); run(&d,BL); q=mdj_pos(&d); mdj_reverse(&d,1); run(&d,BL); mdj_play_pause(&d); run(&d,RATE); mdj_play_pause(&d); run(&d,BL); mdj_reverse(&d,0);
-    CHECK(d.clk.playing&&!d.reverse&&!d.slipping&&mdj_pos(&d)==q+2*BL,"CDJ mode, slip reverse a beat, a plain pause 1 s, PLAY, a beat more backwards, REV off: beat %.3f, where REV started and the 2 beats played (%.3f)",(double)mdj_pos(&d)/BL,(double)(q+2*BL)/BL);
+    CHECK(d.clk.playing&&!d.reverse&&!d.slipping&&mdj_pos(&d)==q+2*BL-MDJ_STUT_PLAYZ,"CDJ mode, slip reverse a beat, a plain pause 1 s, PLAY, a beat more backwards, REV off: beat %.3f, where REV started and the 2 beats played less PLAY's 12 frames of zero after the pause loop (%.3f)",(double)mdj_pos(&d)/BL,(double)(q+2*BL-MDJ_STUT_PLAYZ)/BL);
     FRESH5(1); run(&d,BL); mdj_auto_loop(&d,1); q=mdj_pos(&d); run(&d,2*BL); mdj_play_pause(&d); run(&d,RATE);
     CHECK(d.slip_paused&&d.slipping&&!d.clk.playing&&shadow(&d)>q+2*BL+RATE-64&&shadow(&d)<q+2*BL+RATE+64,"VINYL mode, the same slip loop, PLAY/PAUSE: SLIP PAUSE, its shadow running on (beat %.3f)",(double)shadow(&d)/BL);
     FRESH5(0); run(&d,BL); mdj_play_pause(&d); d.vinyl=1; run(&d,BL); mdj_play_pause(&d); run(&d,BL/4); mdj_play_pause(&d); p=mdj_pos(&d); run(&d,BL);
@@ -291,6 +297,32 @@ int main(void){
     #undef PER
   }
   #undef FRESH7
+  printf("TRANSPORT TEST [5] to [7] end here; test player 6g's [8] follows (FINDINGS Addendum 90)\n");
+
+  printf("[8] PLAY with SYNC onto a loop the deck stands on (Q199): the phase's move before the in-point is played into, in phase\n");
+  #define FRESH8() do{ mdj_deck_free(&d); mdj_deck_init(&d,src,F,RATE,g); d.quantize=1; }while(0)
+  { /* RELOOP: a 2-beat loop at beats 8-10, the deck paused somewhere else, RELOOP takes it to the in-point; PLAY, and PLAY in phase moves the
+     * playhead 0.3 beat before it (app_sync_align's seek, the master a third of a beat behind) */
+    FRESH8(); mdj_clock_seek(&d.clk,AT(1200)); d.loop_in=8*BL; d.loop_out=10*BL; mdj_reloop(&d); uint32_t r0=mdj_pos(&d);
+    mdj_play_pause(&d); mdj_deck_seek_in_phase(&d,AT(770)); uint32_t s0=mdj_pos(&d); run(&d,256);
+    CHECK(r0==8*BL&&d.loop_active&&mdj_pos(&d)==s0+256&&s0==AT(770),"RELOOP on a paused deck (to the in-point, beat 8), PLAY, PLAY in phase 0.3 beat before it: a period later the playhead has moved by exactly the frames played (%+d of 256), not pulled onto the in-point (%u frames ahead)",(int)(mdj_pos(&d)-s0),8*BL-s0);
+    run(&d,8*BL-AT(770)-256+BL); CHECK(d.loop_active&&mdj_pos(&d)==9*BL,"... into the loop, in phase: at beat %.3f (9: the in-point reached 0.3 beat after the PLAY, a beat on)",(double)mdj_pos(&d)/BL);
+    run(&d,2*BL); CHECK(d.loop_active&&mdj_pos(&d)==9*BL,"... and round it (beat %.3f after a whole loop more)",(double)mdj_pos(&d)/BL);
+    /* a memory loop's CALL (beats 12-14), the same */
+    FRESH8(); mdj_clock_seek(&d.clk,AT(200)); d.mem_in[0]=12*BL; d.mem_out[0]=14*BL; d.mem_n=1; int k=mdj_mem_call(&d,1); uint32_t c0=mdj_pos(&d);
+    mdj_play_pause(&d); mdj_deck_seek_in_phase(&d,AT(1160)); run(&d,256);
+    CHECK(k==0&&c0==12*BL&&d.loop_active&&mdj_pos(&d)==AT(1160)+256,"a memory loop's CALL on a paused deck (to beat 12), PLAY, PLAY in phase 0.4 beat before it: played on, not pulled (%+d frames from the phased position)",(int)(mdj_pos(&d)-AT(1160)));
+    run(&d,12*BL-AT(1160)-256+BL/2); CHECK(d.loop_active&&mdj_pos(&d)==12*BL+BL/2,"... into the loop in phase (beat %.3f)",(double)mdj_pos(&d)/BL);
+    /* moved past the in-point: inside the loop as before; more than a beat before: a relocation (the loop left) */
+    FRESH8(); d.loop_in=8*BL; d.loop_out=10*BL; mdj_reloop(&d); mdj_play_pause(&d); mdj_deck_seek_in_phase(&d,AT(830)); run(&d,256);
+    CHECK(d.loop_active&&mdj_pos(&d)==AT(830)+256&&d.loop_pend==MDJ_NOCUE,"moved 0.3 beat into the loop: plays on inside it (%+d), nothing waits",(int)(mdj_pos(&d)-AT(830)));
+    FRESH8(); d.loop_in=8*BL; d.loop_out=10*BL; mdj_reloop(&d); mdj_play_pause(&d); mdj_deck_seek_in_phase(&d,AT(650)); run(&d,256);
+    CHECK(d.loop_active&&mdj_pos(&d)==8*BL+256,"moved 1.5 beats before it (no phase move goes so far, half a beat at most): the render's rule as before, pulled onto the in-point (%+d frames past it)",(int)(mdj_pos(&d)-8*BL));
+    FRESH8(); d.loop_in=8*BL; d.loop_out=10*BL; mdj_reloop(&d); mdj_play_pause(&d); mdj_deck_seek_in_phase(&d,AT(770)); int pend=d.loop_pend==d.loop_in;
+    CHECK(pend,"(the wait is armed by the in-phase seek: the loop's in-point waits for the playhead)");
+  }
+  #undef FRESH8
+  #undef AT
   mdj_deck_free(&d); free(src);
   printf(fails?"TRANSPORT TEST: %d FAILED\n":"TRANSPORT TEST PASSED (%d failures)\n",fails); return fails!=0;
 }

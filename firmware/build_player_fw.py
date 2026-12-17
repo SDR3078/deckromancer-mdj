@@ -9,7 +9,9 @@ appended (inodes 0x9200+i; a later member of a path replaces the earlier one whe
                                   should that ever end, stops any player and runs the stock keep-alive loop
   etc/mdj_build.txt               build id: the sha256 of every member (no timestamp: the image is reproducible)
   usr/bin/mdj_input_test, usr/bin/mdj_output_test, usr/bin/mdj_netd   bring-up tools (player/onbox)
-Kernel, cdmp_next, the driver and everything else stay byte-identical.
+Kernel, cdmp_next, the driver and everything else stay byte-identical. The initramfs is packed as the add-on's is
+(build_addon_fw.ZOPFLI_OPTS, zopfli's blocksplittingmax 60: DECISIONS Q90; for this image since Q240), so the room this
+test image leaves is measured with the add-on's packing; the unpacked files are the same with any packing.
 
 NOT CLEARED FOR FLASHING (docs/SAFETY.md §4, docs/RELEASES.md): the first player image must be the opt-in build
 (Addendum 43 H, not written yet) and comes only after the instrumentation-v2 gate. Until then this builder runs only
@@ -23,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.dont_write_bytecode = True   # no __pycache__ in the tree (python3 -I ignores PYTHONDONTWRITEBYTECODE)
 sys.path.insert(0, HERE)
 import initramfs_rebuild as IR
+from build_addon_fw import ZOPFLI_OPTS   # the add-on builder's packing, the one definition (DECISIONS Q90, Q240)
 
 CHECKER = os.path.join(ROOT, "player", "boot", "mdj_checker.sh")
 WRAPPER = os.path.join(ROOT, "player", "boot", "checker_wrapper.sh")
@@ -54,7 +57,7 @@ def main():
     members = [("usr/bin/mdj_player", pl, 0o100755), ("usr/bin/mdj_checker.sh", ck, 0o100755),
                ("usr/bin/cdmp_next_checker.sh", wr, 0o100755), ("etc/mdj_build.txt", build_id, 0o100644)] + \
               [(n, d, 0o100755) for n, d in tools]
-    img = IR.append_and_pack(stock, members, INO_BASE)
+    img = IR.append_and_pack(stock, members, INO_BASE, zopfli_opts=ZOPFLI_OPTS)
     if not IR.write_verified(a.stock, a.out, img, members):
         print("RESULT: FAILED (nothing written)"); sys.exit(1)
     print(f"[*] wrote {a.out} ({len(img)} B) sha256 {hashlib.sha256(img).hexdigest()}  -- TEST BUILD, NOT FOR FLASHING")

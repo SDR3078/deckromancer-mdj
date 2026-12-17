@@ -1,0 +1,16 @@
+# the phantom first beat (test player 6g; Sander's decision of 2026-12-01, DECISIONS Q200's third item; FINDINGS Addendum 75 §17 and
+# Addendum 90 §6; tests/beat0_check.py, which makes the analysis: the synthetic track's beat grid 200 ms later, its first beat at frame
+# 8820, the one before it extrapolated before the track's start). verify.sh runs it with MDJ_SIM_TRACE=1 on the synthetic track with
+# that analysis. Playing from within 2 ms of the track's start sent a "beat 0" from frame 0, which is no beat, before the first one:
+# after PLAY from frame 1, after BEAT JUMP back to the start while playing, and at each pass of a loop from the start.
+0     QUANT 0
+100   SEEK 0                # frame 1 (the clock's first)
+200   PLAY                  # the first beat sent: beat 1 at frame 8820, no beat 0
+1500  JUMP -8               # BEAT JUMP 8 back while playing: to frame 1; beat 1 next, no beat 0
+3000  PLAY                  # pause
+3100  SEEK 0
+3100  LOOP 1                # a 1-beat loop from frame 1 (QUANTIZE off): its one beat, beat 1 at frame 8820, each pass
+3100  PLAY
+3315  JITTER 6500           # (6g's fix round) on the last pass before the loop's first beat (due at 3334437 us, the pass 2.4 ms before it): the estimate past it, the beat after it the loop's first again (frame 8820 at the next wrap, not frame 0), so the pending one is judged: dropped as superseded
+5500  LOOP_EXIT
+6000  END

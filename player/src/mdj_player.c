@@ -107,6 +107,49 @@ static int64_t now_us(void);
 #include <dirent.h>
 #include <strings.h>
 #include <errno.h>
+#include <stdarg.h>
+
+/* the lines said with the deck lock held (test player 6g; Sander's decision of 2026-12-01, DECISIONS Q199's second item; release A59's second check,
+ * its low: FINDINGS Addendum 82 §23). The audio thread (SCHED_FIFO) takes the deck lock every period, and musl's stdio lock has no priority
+ * inheritance: the main loop inside a print with the deck lock held, waiting for stderr's lock while another thread printed (a toast, a sync or Pro
+ * DJ Link role, MASTER TEMPO, the hot cue bank, ...), made the audio thread wait for that thread (an xrun at worst). As the audio thread's own
+ * lines since A59 (mdj_aulog.h), this file's lines to stderr made while their thread holds the deck lock now go into a buffer (vsnprintf: no lock,
+ * no allocation, no system call) and out to stderr in their order once the lock is let go (app_mx_unlock, on the same thread: copied while it
+ * still holds the lock, app_mx_unlock_say); any other line as before. Below, every pthread_mutex_lock, _trylock and _unlock of this file (all of them the deck lock's) goes through app_mx_lock, app_mx_trylock
+ * and app_mx_unlock, which keep the holder, and every fprintf through app_fprintf. The audio thread prints nothing under the lock (its lines: app_au_say), so its unlock
+ * writes nothing; the 1 ms reader takes the lock with its own trylock (mdj_reader.h, included above) and never prints at all: since 6g's fix round (its independent
+ * check's L6) a line its thread says through app_fprintf is not printed, only counted (g_rdt_unsaid: no stdio, no system call on that SCHED_FIFO thread), and the main
+ * loop says how many (app_rd_say); tests/rdmain_test.c [7] counts every stdio call on the reader's thread, its step and the keys it acts on with their callees */
+static char g_ml_buf[8192]; static uint32_t g_ml_n, g_ml_lost; static int g_ml_held; static pthread_t g_ml_owner;
+static pthread_t g_rdt; static int g_rdt_set; static uint32_t g_rdt_unsaid;     /* the reader's thread, named by itself (app_reader); its lines not printed (one writer: it) */
+static int app_mx_lock(pthread_mutex_t*m){ int r=pthread_mutex_lock(m); if(!r&&!g_ml_held++) __atomic_store_n(&g_ml_owner,pthread_self(),__ATOMIC_RELAXED); return r; }
+static int app_mx_trylock(pthread_mutex_t*m){ int r=pthread_mutex_trylock(m); if(!r&&!g_ml_held++) __atomic_store_n(&g_ml_owner,pthread_self(),__ATOMIC_RELAXED); return r; }
+__attribute__((noinline)) static int app_mx_unlock_say(pthread_mutex_t*m){   /* (the holder's lines: copied while it still holds the lock, so the next holder's
+                                                                                    * cannot overwrite them, and written once it is let go) */
+  char b[sizeof g_ml_buf]; uint32_t n=g_ml_n, lost=g_ml_lost; memcpy(b,g_ml_buf,n); g_ml_n=0; g_ml_lost=0; g_ml_held=0; __atomic_store_n(&g_ml_owner,(pthread_t)0,__ATOMIC_RELAXED);
+  int r=pthread_mutex_unlock(m);
+  if(n) fwrite(b,1,n,stderr); if(lost) fprintf(stderr,"log: %u line(s) said under the deck lock dropped (its buffer full)\n",lost);
+  return r; }
+static int app_mx_unlock(pthread_mutex_t*m){
+  if(g_ml_held==1&&(g_ml_n||g_ml_lost)) return app_mx_unlock_say(m);
+  if(!--g_ml_held) __atomic_store_n(&g_ml_owner,(pthread_t)0,__ATOMIC_RELAXED);
+  return pthread_mutex_unlock(m); }
+__attribute__((format(printf,2,3))) static int app_fprintf(FILE*f,const char*fmt,...){
+  if(__atomic_load_n(&g_rdt_set,__ATOMIC_ACQUIRE)&&pthread_equal(pthread_self(),g_rdt)){ __atomic_store_n(&g_rdt_unsaid,__atomic_load_n(&g_rdt_unsaid,__ATOMIC_RELAXED)+1,__ATOMIC_RELAXED); return 0; }   /* (the
+                                                                                    * 1 ms reader's thread: not printed, counted) */
+  va_list ap; va_start(ap,fmt); int r;
+  if(f==stderr&&pthread_equal(__atomic_load_n(&g_ml_owner,__ATOMIC_RELAXED),pthread_self())){ uint32_t room=(uint32_t)sizeof g_ml_buf-g_ml_n; r=vsnprintf(g_ml_buf+g_ml_n,room,fmt,ap);
+    if(r>=0&&(uint32_t)r<room) g_ml_n+=(uint32_t)r; else { g_ml_buf[g_ml_n]=0; g_ml_lost++; } }
+  else r=vfprintf(f,fmt,ap);
+  va_end(ap); return r; }
+#undef pthread_mutex_lock
+#undef pthread_mutex_trylock
+#undef pthread_mutex_unlock
+#undef fprintf
+#define pthread_mutex_lock(m) app_mx_lock(m)
+#define pthread_mutex_trylock(m) app_mx_trylock(m)
+#define pthread_mutex_unlock(m) app_mx_unlock(m)
+#define fprintf(...) app_fprintf(__VA_ARGS__)
 
 #define PERIOD 512
 /* (the device output geometry is audio_period x audio_periods from the settings, Addendum 51; PERIOD is the sim render chunk) */
@@ -147,10 +190,13 @@ typedef struct {
   /* latency probe + self-tuning (Addendum 51): the main loop stamps transport events; the audio thread reports when the first
    * period rendered after one reaches the DAC, asks for a bigger buffer after an xrun while live */
   int64_t ev_t_us, ev_gap_us; uint32_t ev_seq; int ev_key;   /* ev_gap_us: the input-poll gap before the stamping read (the stamp is late by up to that) */
-  /* audio thread <-> main loop, single-writer plain words (from before Addendum 55, when the ARMv5 build's __sync helpers were not atomic): */
+  /* audio thread <-> main loop, one writer each, single aligned words read and written as relaxed atomics (__atomic_*_n, __ATOMIC_RELAXED: on the
+   * ARM926 one plain ldr or str each, no call, no lock — SAFETY D5), so that ThreadSanitizer sees no race: au_periods_want since 6g's second check's
+   * L5, the other three since test player 6h (6g's fresh look, CHECK3_6G.md's L-b). The start's and the sim's accesses, with no audio thread, plain.
+   * (Before, plain volatile words: from before Addendum 55, when the ARMv5 build's __sync helpers were not atomic) */
   volatile uint32_t au_xrun_seq;        /* audio thread writes: count of xruns while the outputs were live; the main loop remembers what it saw */
   volatile int au_periods_now;          /* audio thread writes: periods the PCM really runs with (the driver may round) */
-  volatile int au_periods_want;         /* main loop writes: reopen the PCM with this many periods (0 = nothing asked) */
+  volatile int au_periods_want;         /* main loop writes: reopen the PCM with this many periods (0 = nothing asked); the audio thread reads it and clears a refused request */
   volatile uint32_t au_lat_frames;      /* audio thread writes: output frames between a render and the DAC on average, (periods + 1/2) x period: the fallback when the output clock has nothing to say */
   mdj_oc_t oc;                          /* where the DAC is (mdj_outclock.h, Addendum 55 review finding 4): the audio thread (the sim's render loop) records and publishes, the main loop reads */
   uint32_t oc_gen;                      /* the deck's generation for it: bumped under the lock whenever a->deck is set or cleared */
@@ -264,7 +310,7 @@ static uint32_t app_dac_pos(app_t*a,const mdj_deck_t*d){
   int64_t trim=(int64_t)a->set.sync_trim_us*MDJ_OUT_RATE/1000000;                       /* output frames */
   uint32_t p; int64_t r;
   if(mdj_oc_dac(&a->oc,a->oc_gen,app_now(a),MDJ_OUT_RATE,&p)) r=(int64_t)p-((trim*sf)>>16);
-  else r=(int64_t)pos-((((int64_t)a->au_lat_frames+trim)*sf)>>16);
+  else r=(int64_t)pos-((((int64_t)__atomic_load_n(&a->au_lat_frames,__ATOMIC_RELAXED)+trim)*sf)>>16);
   if(r<0) r=0; if(d->loop_active&&d->loop_out!=MDJ_NOCUE&&d->loop_out>d->loop_in&&r>=(int64_t)d->loop_out) r=d->loop_in+(r-d->loop_in)%(d->loop_out-d->loop_in);
   return (uint32_t)r;
 }
@@ -294,8 +340,8 @@ static void app_oc_record(mdj_oc_t*oc,const app_oc_piece_t*pc,int np,uint32_t w,
 /* output frames from now until a change made now is heard (PLAY in phase seeks that far ahead): the output clock's lead — with
  * audio_rewind on, the seek is a jump that gives the queue back down to the margin (the audio thread's) — or the buffer's average */
 static int64_t app_out_lead(app_t*a){
-  int64_t fb=(int64_t)a->au_lat_frames;
-  if(a->set.audio_rewind&&!a->sim){ int pn=a->au_periods_now>0?a->au_periods_now:a->set.audio_periods; uint32_t P=(uint32_t)a->set.audio_period, margin=P+P/2; if(pn>3&&(uint32_t)(pn-2)*P>margin) margin=(uint32_t)(pn-2)*P;
+  int64_t fb=(int64_t)__atomic_load_n(&a->au_lat_frames,__ATOMIC_RELAXED);
+  if(a->set.audio_rewind&&!a->sim){ int pn=__atomic_load_n(&a->au_periods_now,__ATOMIC_RELAXED); if(pn<=0) pn=a->set.audio_periods; uint32_t P=(uint32_t)a->set.audio_period, margin=P+P/2; if(pn>3&&(uint32_t)(pn-2)*P>margin) margin=(uint32_t)(pn-2)*P;
     return mdj_oc_lead_rewound(&a->oc,app_now(a),MDJ_OUT_RATE,(uint32_t)pn*P,margin,fb)+(int64_t)a->set.sync_trim_us*MDJ_OUT_RATE/1000000; }
   return mdj_oc_lead(&a->oc,app_now(a),MDJ_OUT_RATE,fb)+(int64_t)a->set.sync_trim_us*MDJ_OUT_RATE/1000000; }
 
@@ -691,11 +737,14 @@ static int app_ppm_write(const char*path,const mdj_fb_t*fb);
 static void app_loading(app_t*a,const char*path){ mdj_fb_t*f=a->have_fb?&a->fb:a->sim_fb; if(!f) return;
   mdj_fb_clear(f,mdj_rgb565(6,6,10)); mdj_fb_print(f,&MDJ_F_MED,(f->w-mdj_fb_textw(&MDJ_F_MED,"LOADING"))/2,f->h/2-8,"LOADING",mdj_rgb565(255,200,60),0); mdj_fb_flip(f);
   if(a->sim){ char p[300]; snprintf(p,sizeof p,"%s/loading.ppm",a->shots?a->shots:"."); fprintf(stderr,"sim: LOADING on the screen before the load of %s%s\n",path,app_ppm_write(p,f)?" (not written)":""); } }
+static void app_sync_align(app_t*a);                                              /* (below: PLAY in phase with BEAT SYNC) */
 static int app_load_files(app_t*a,const char*mp3,const char*dat,const char*ext,const mdj_ui_meta_t*meta){
   /* -2: refused before anything changed — the playing track stays, and the caller must leave its key and identity alone (Addendum 54 review) */
   if(mdj_src_unsupported_ext(mp3)){ fprintf(stderr,"load: %s: AAC is not supported (MP3, WAV, AIFF, FLAC are)\n",mp3); app_toast(a,"AAC NOT SUPPORTED"); return -2; }
   { uint32_t sr=mdj_src_rate_of(mp3); if(sr>MDJ_SRC_MAX_RATE){ fprintf(stderr,"load: %s: %u Hz is above the %u Hz the player plays\n",mp3,sr,(unsigned)MDJ_SRC_MAX_RATE); app_toast(a,"SAMPLE RATE NOT SUPPORTED"); return -2; } }   /* (Addendum 54) */
   app_loading(a,mp3);                                                              /* (test player 6f2, DECISIONS Q216) */
+  int was=0; pthread_mutex_lock(&a->mx); if(!a->have_track||!a->deck) was=1; else if(a->deck->stut_cue&&!a->deck->clk.playing) was=2; pthread_mutex_unlock(&a->mx);   /* (test player 6h)
+                                                                                    * the deck before the load: empty (1), standing on a cue point (2), else 0 */
   app_unload(a);
   { int so=mdj_src_open(&a->mp3,mp3,a->trim_mode); if(so){ fprintf(stderr,"load: cannot open %s%s\n",mp3,so==MDJ_SRC_ERR_RATE?" (sample rate above 192 kHz)":""); return -1; } }
   a->rate=a->mp3.rate; a->total=(uint32_t)a->mp3.total;
@@ -743,6 +792,14 @@ static int app_load_files(app_t*a,const char*mp3,const char*dat,const char*ext,c
   a->meta.nphr=0; if(ext&&(d=slurp(ext,&n))){ int mood=0; int k=mdj_anlz_phrases(d,n,a->meta.phr,64,&mood); if(k>0){ a->meta.nphr=k; a->meta.mood=mood; } free(d); }
   a->meta.time_scale=!a->set.wave_phrase; a->meta.toast=a->toast; a->meta.toast_until_ms=a->toast_until_ms; a->meta.no_usb=!a->stick_present;
   app_auto_cue(a,dk); a->ts_start=dk->cue;                                         /* AUTO CUE: cue + position at the first sound / first memory cue (TRACK SEARCH's start) */
+  int autoplay=!a->set.auto_cue&&was;                                              /* (test player 6h, DECISIONS Q253; work/cdj_pause/REPORT.md "Loads", CODE_CHECK.md §5) without
+                                                                                    * AUTO CUE no cue is placed, and as the CDJ's a deck that was empty or standing on a cue point
+                                                                                    * plays the new track at once (below, once its decoder runs); a deck that was paused (6g's second
+                                                                                    * check's L1, DECISIONS Q244) stays paused where the load left it (the jog and SEARCH move P, CUE
+                                                                                    * sets the cue), its stutter silent there (the slice before the track's start); a deck that was
+                                                                                    * playing, or stood at the track's end, the same (the CDJ's not measured: as before 6h). With AUTO
+                                                                                    * CUE, standing on the cue it placed (mdj_deck_init's stut_cue), as before */
+  if(!a->set.auto_cue&&!autoplay) mdj_stut_here(dk);
   dk->key_sync=a->key_sync;
   uint32_t cf[MDJ_PCM_NCUE]; int nc, nb=0;
   pthread_mutex_lock(&a->mx); a->deck=dk; a->oc_gen++; mdj_sync_resync(&a->sync); mdj_sync_touch(&a->sync); app_key_sync_update(a); nc=app_cue_frames(a,cf,&nb); pthread_mutex_unlock(&a->mx);   /* BEAT SYNC catches the new track's phase; KEY SYNC its key (Addendum 53) */
@@ -752,6 +809,8 @@ static int app_load_files(app_t*a,const char*mp3,const char*dat,const char*ext,c
   if(!a->sim){ a->dec_run=1; int tr=mdj_thread_start(&a->dec_th,dec_thread,a);  /* the sim pumps the decoder itself, deterministically */
     if(tr){ a->dec_run=0; fprintf(stderr,"load: %s: the decoder thread could not start (%s), track unloaded\n",mp3,strerror(tr)); app_unload(a); app_toast(a,"CANNOT LOAD: OUT OF MEMORY"); return -1; } }   /* (it was started and never checked before Addendum 54) */
   fprintf(stderr,"loaded %s: %s %u Hz %d-bit, %.1f s, case %c, %u beats, %u wave entries, %d cues%s\n",mp3,mdj_src_name(a->mp3.kind),a->rate,a->mp3.bits,(double)a->total/a->rate,a->mp3.kase,a->grid.n,a->wave.det_n,a->cues.n,mem_str());
+  if(autoplay){ pthread_mutex_lock(&a->mx); if(a->deck==dk){ mdj_play_pause(dk); app_sync_align(a); } pthread_mutex_unlock(&a->mx);   /* (test player 6h) PLAY, as the key: a synced deck in phase */
+    fprintf(stderr,"load: AUTO CUE off, the deck was %s: playing at once, as the CDJ\n",was==1?"empty":"standing on a cue point"); }
   return 0;
 }
 /* EJECT/LOAD LOCK (CDJ): with the lock on, a playing deck does not take a new track */
@@ -959,12 +1018,16 @@ static int app_pl_beat_pkt(app_t*a,const mdj_deck_t*d,uint32_t nb,uint8_t*o){
  * again in a loop of one beat or less), and the frames from f to it; -1: none */
 /* the grid's beat at or before p: inside the grid its own entry (each PQTZ entry is a beat; mdj_grid_prev_beat extrapolates at the entry's
  * tempo, which puts a phantom a few frames before the next entry when rekordbox's whole-millisecond beat is longer: Addendum 58 review check) */
+/* frame b (mdj_grid_prev_beat's answer) is frame 0 and no beat: before the grid's first beat it answers 0 once the beat extrapolated there
+ * would lie before the track's start; 0 is a beat only where the first entry lies whole beats from it (test player 6g, DECISIONS Q200's third
+ * item: playing from within 2 ms of the track's start sent a phantom "beat 0", FINDINGS Addendum 75 §17) */
+static int app_no_beat0(const mdj_grid_t*g,uint32_t b,uint32_t rate){ uint32_t bl; return !b&&g->n&&(bl=mdj_grid_beatlen(&g->b[0],rate))&&g->b[0].frame%bl; }
 static uint32_t app_beat_before(const mdj_grid_t*g,uint32_t p,uint32_t rate){ int64_t i=app_grid_index(g,p,rate);   /* (its number: the entry's index + 1) */
-  return i>=1&&i<(int64_t)g->n&&p>=g->b[i-1].frame?g->b[i-1].frame:mdj_grid_prev_beat(g,p,rate); }
+  uint32_t b=i>=1&&i<(int64_t)g->n&&p>=g->b[i-1].frame?g->b[i-1].frame:mdj_grid_prev_beat(g,p,rate); return app_no_beat0(g,b,rate)?MDJ_NOCUE:b; }   /* (none: MDJ_NOCUE) */
 static int64_t app_pl_after(const mdj_deck_t*d,uint32_t f,uint32_t rate,int lp,uint32_t ls,uint32_t le,uint32_t tol,uint32_t*nb){
   if(lp&&f<ls&&ls-f<=tol) f=ls;                                                             /* (a first beat within 2 ms before the loop: heard at its start) */
   uint32_t n=mdj_grid_next_beat(&d->grid,f,rate);
-  if(lp&&f>=ls&&f<le&&(int64_t)n+tol>=(int64_t)le){ uint32_t b0=mdj_grid_prev_beat(&d->grid,ls,rate); if(ls-b0>tol) b0=mdj_grid_next_beat(&d->grid,ls,rate);
+  if(lp&&f>=ls&&f<le&&(int64_t)n+tol>=(int64_t)le){ uint32_t b0=mdj_grid_prev_beat(&d->grid,ls,rate); if(ls-b0>tol||app_no_beat0(&d->grid,b0,rate)) b0=mdj_grid_next_beat(&d->grid,ls,rate);
     if((int64_t)b0+tol>=(int64_t)le) return -1; *nb=b0; return (int64_t)(le-f)+(b0>ls?(int64_t)(b0-ls):0); }
   *nb=n; return n>f?(int64_t)(n-f):-1; }
 /* ... and *heard: when the beat still pending (bt) is heard by the latest estimate (our clock, the trim in it, as *due), if the beat found
@@ -989,9 +1052,9 @@ static int app_pl_next_beat(app_t*a,mdj_deck_t*d,int64_t now,uint8_t*o,int64_t*d
   int64_t t=0;                                                                              /* output frames from now to the stretch's start */
   for(int k=0;k<ns;k++){ const mdj_oc_seg_t*s=&sg[k]; int64_t ahead=-1; uint32_t nb=0;
     if(s->gen==a->oc_gen&&s->sf>0){ uint32_t p=s->pos; if(lp&&p>=le) p=ls+(p-ls)%(le-ls);
-      if(k>0){ uint32_t b=app_beat_before(&d->grid,p,a->rate); if(p-b<=tol){ nb=b; ahead=0; } }   /* a jump onto a beat: heard as the jump is */
+      if(k>0){ uint32_t b=app_beat_before(&d->grid,p,a->rate); if(b!=MDJ_NOCUE&&p-b<=tol){ nb=b; ahead=0; } }   /* a jump onto a beat: heard as the jump is */
       if(ahead<0){ nb=mdj_grid_next_beat(&d->grid,p,a->rate);
-        if(lp&&p<le&&(int64_t)nb+tol>=(int64_t)le){ uint32_t b0=mdj_grid_prev_beat(&d->grid,ls,a->rate); if(ls-b0>tol) b0=mdj_grid_next_beat(&d->grid,ls,a->rate);
+        if(lp&&p<le&&(int64_t)nb+tol>=(int64_t)le){ uint32_t b0=mdj_grid_prev_beat(&d->grid,ls,a->rate); if(ls-b0>tol||app_no_beat0(&d->grid,b0,a->rate)) b0=mdj_grid_next_beat(&d->grid,ls,a->rate);
           if((int64_t)b0+tol<(int64_t)le){ ahead=(int64_t)(le-p)+(b0>ls?(int64_t)(b0-ls):0); nb=b0; } }   /* the loop wraps first: its first beat */
         else if(nb>p&&nb<end) ahead=(int64_t)nb-p; } }
     if(ahead>=0&&ahead<=(int64_t)1<<30){ int64_t outf=(ahead<<16)/s->sf;
@@ -1384,7 +1447,9 @@ __attribute__((format(printf,1,2))) static void app_au_say(const char*fmt,...){ 
 static void app_au_take(void){ mdj_aulog_take(&g_aulog,stderr); }
 /* a crash: the crash handler, after the mute, writes out the lines the main loop has not taken (release A59: the independent check's
  * finding 7 on the round's first step, FINDINGS Addendum 82 §19; before, up to a pass of them was lost) */
-static void app_au_crash(void){ mdj_aulog_crash(&g_aulog,2); }
+static void app_au_crash(void){ mdj_aulog_crash(&g_aulog,2);
+  uint32_t n=g_ml_n; for(const char*b=g_ml_buf;n&&n<=sizeof g_ml_buf;){ ssize_t w=write(2,b,n); if(w<=0) break; b+=w; n-=(uint32_t)w; } }   /* (test player 6g) and the lines
+                                                                                    * said under the deck lock not written yet: write(2) alone, as the ring's */
 static void app_crash_install(mdj_out_t*o){ mdj_crash_flush=app_au_crash; mdj_out_crash_mute_install(o); }
 #define MDJ_AUDIO_SAY(...) app_au_say(__VA_ARGS__)
 #include "mdj_audio.h"
@@ -1418,24 +1483,24 @@ static void* audio_thread(void*arg){
   /* power-up: the DAC fix was sent before this thread started; now the settle signal (ext-mute still on), then silence,
    * then — after 0.3 s of clean output — the outputs go live. The mirror (digital out) opens after the settle so it never carries it. */
   int st=mdj_alsa_settle(mdj_alsa_write_frames,&g_alsa,audio_hp_on,a); if(st<0) app_au_say("audio: settle signal write failed at chunk %d\n",-st);
-  int periods_now=audio_periods_of(&g_alsa,a->set.audio_periods); a->au_periods_now=periods_now; a->au_lat_frames=(uint32_t)periods_now*g_alsa.period+g_alsa.period/2;
+  int periods_now=audio_periods_of(&g_alsa,a->set.audio_periods); __atomic_store_n(&a->au_periods_now,periods_now,__ATOMIC_RELAXED); __atomic_store_n(&a->au_lat_frames,(uint32_t)periods_now*g_alsa.period+g_alsa.period/2,__ATOMIC_RELAXED);
   mdj_oc_reset(&a->oc,0);                                                              /* (the settle signal's frames are not in the history: nothing is claimed until they have played out) */
   if(g_pcm2[0]&&strcmp(g_pcm2,"none")){ if(mdj_mirror_open(&g_mirror,g_pcm2,44100,g_alsa.period,(unsigned)periods_now)==0) app_au_say("audio: mirror %s open\n",g_pcm2); else app_au_say("audio: no mirror (%s)\n",g_pcm2); }
   mdj_mute_t mute={0,0}; uint32_t xr=g_alsa.xruns; mdj_deck_t*last_deck=0; uint32_t last_jump=0; uint32_t seen_ev=0; uint32_t xrun_live=0; int64_t fr_ru=0;
   uint32_t lat_n=0; int64_t lat_min=0,lat_max=0,lat_sum=0,lat_log_us=0; uint32_t rewinds=0; uint32_t oc_xr=g_alsa.xruns;
   app_au_say("audio: %u x %d (%.1f ms), rewind on jumps %s, self-tuning %s\n",g_alsa.period,periods_now,1000.0*g_alsa.bufsize/g_alsa.rate,a->set.audio_rewind?"ON":"off",a->set.audio_tune?"on":"off");
   while(a->run){
-    int want=a->au_periods_want;                                                      /* the main loop asked for another geometry */
+    int want=__atomic_load_n(&a->au_periods_want,__ATOMIC_RELAXED);                    /* the main loop asked for another geometry */
     if(want>0&&want!=periods_now){ if(a->have_out) mdj_out_ext_mute(&a->out,1); mute.live=0; mute.good=0;
       int r=mdj_alsa_reopen(&g_alsa,g_pcm,44100,(unsigned)a->set.audio_period,(unsigned)want);
       if(r<0){ app_au_say("audio: reopen with %d x %d FAILED (%s), retrying in 1 s\n",a->set.audio_period,want,strerror(errno)); usleep(1000000); continue; }
       if(a->have_out) mdj_out_dac_fix(&a->out);                                       /* as after the open at start-up (review finding 3) */
-      periods_now=audio_periods_of(&g_alsa,want); xr=g_alsa.xruns; a->au_periods_now=periods_now; a->au_lat_frames=(uint32_t)periods_now*g_alsa.period+g_alsa.period/2;
+      periods_now=audio_periods_of(&g_alsa,want); xr=g_alsa.xruns; __atomic_store_n(&a->au_periods_now,periods_now,__ATOMIC_RELAXED); __atomic_store_n(&a->au_lat_frames,(uint32_t)periods_now*g_alsa.period+g_alsa.period/2,__ATOMIC_RELAXED);
       mdj_oc_reset(&a->oc,(uint32_t)periods_now); oc_xr=g_alsa.xruns;                  /* (the queue was dropped) */
       mdj_mirror_depth(&g_mirror,(unsigned)periods_now);                              /* the mirror's level follows the main output's depth (test player 6c) */
       if(r==1) app_au_say("audio: %d periods refused by the driver, back on %u x %d\n",want,g_alsa.period,periods_now);
       else app_au_say("audio: reopened with %u x %d (%.1f ms)\n",g_alsa.period,periods_now,1000.0*g_alsa.bufsize/g_alsa.rate);
-      if(periods_now!=want) a->au_periods_want=0; }                                    /* (the audio thread is the one writer of au_periods_now; a refused request is not retried every period) */
+      if(periods_now!=want) __atomic_store_n(&a->au_periods_want,0,__ATOMIC_RELAXED); }                                    /* (the audio thread is the one writer of au_periods_now; a refused request is not retried every period) */
     unsigned P=g_alsa.period; if(P>MDJ_AUDIO_MAXP) P=MDJ_AUDIO_MAXP; if(P<32) P=32;
     int jumped=0; uint32_t ev; int64_t ev_t,ev_gap; int ev_key;
     uint32_t oc_h0=0,oc_ls=0,oc_le=0,oc_g; int oc_loop=0, oc_np=1; app_oc_piece_t oc_pc[2]; memset(oc_pc,0,sizeof oc_pc);   /* the period for the output clock: where the deck was, its rate and loop */
@@ -1472,7 +1537,7 @@ static void* audio_thread(void*arg){
     int xrun=g_alsa.xruns!=xr; xr=g_alsa.xruns;
     int m=mdj_mute_step(&mute,w>0?(uint32_t)w:0,xrun);
     if(m&&a->have_out){ mdj_out_ext_mute(&a->out,m<0); if(m>0) app_au_say("audio: outputs live\n"); else app_au_say("audio: xrun -> muted, live again after %u clean frames\n",MDJ_UNMUTE_FRAMES); }
-    if(m<0){ xrun_live++; a->au_xrun_seq=xrun_live; }                               /* an xrun while live: the main loop may step the buffer up */
+    if(m<0){ xrun_live++; __atomic_store_n(&a->au_xrun_seq,xrun_live,__ATOMIC_RELAXED); }                               /* an xrun while live: the main loop may step the buffer up */
     if(w==0){ if(++idle>=2) usleep(2000); } else idle=0; }                       /* a real-time thread must never spin: EINTR/xrun recovery paths return 0 without blocking */
   if(lat_n) app_au_say("latency: %u timed events: min %.1f ms, avg %.1f ms, max %.1f ms event -> DAC (the stamp is up to one input-poll gap late); %u rewinds; %u xruns\n",lat_n,lat_min/1000.0,(double)lat_sum/lat_n/1000.0,lat_max/1000.0,rewinds,g_alsa.xruns);
   if(a->have_out) mdj_out_ext_mute(&a->out,1);
@@ -1490,9 +1555,9 @@ static void app_mirror_log(app_t*a){ uint32_t v[4]={__atomic_load_n(&g_mirror.xr
  * none, kept for this run only, which the line now says: it said "saved" on Sander's read-only stick (test player 6c; FINDINGS Addendum 80 §3).
  * The main loop's, every pass; the sim's XRUN event */
 static void app_audio_step(app_t*a,int64_t t){
-  if(a->au_xrun_seq==a->au_xrun_seen) return;
-  a->au_xrun_seen=a->au_xrun_seq; int live=a->au_periods_now;
-  if(a->set.audio_tune&&live>0&&live<8&&t-a->au_step_us>10000000){ a->au_step_us=t; a->set.audio_periods=live+1; mdj_settings_touch(&a->set,t); a->au_periods_want=live+1;
+  uint32_t seq=__atomic_load_n(&a->au_xrun_seq,__ATOMIC_RELAXED); if(seq==a->au_xrun_seen) return;
+  a->au_xrun_seen=seq; int live=__atomic_load_n(&a->au_periods_now,__ATOMIC_RELAXED);
+  if(a->set.audio_tune&&live>0&&live<8&&t-a->au_step_us>10000000){ a->au_step_us=t; a->set.audio_periods=live+1; mdj_settings_touch(&a->set,t); __atomic_store_n(&a->au_periods_want,live+1,__ATOMIC_RELAXED);
     fprintf(stderr,"audio: xrun while live: stepping the buffer up to %d x %d (%.1f ms), %s\n",a->set.audio_period,live+1,1000.0*a->set.audio_period*(live+1)/44100.0,
             a->settings_from_arg||(a->stick_write&&a->stick_present)?"to be saved in the settings":"kept for this run only"); }
   else fprintf(stderr,"audio: xrun while live at %d x %d (%s)\n",a->set.audio_period,live,!a->set.audio_tune?"self-tuning off":live>=8?"at the 8-period cap: raise audio_period in the settings":"within 10 s of the last step"); }
@@ -1889,8 +1954,10 @@ static void app_rd_step(app_t*a,const mdj_input_t*in,int64_t t_us,int64_t dt_us)
   { int jog=a->km.jog_dir<0?-in->jog:in->jog; int16_t fd; uint32_t fdt; int ft;   /* JOG_DIR= (MDJ_KEYMAP.txt) */
     if(mdj_rd_jog(r,jog,dt_us,in->touched,a->deck?a->deck->touched:in->touched,mdj_rd_may_act(r),&fd,&fdt,&ft)&&a->deck){ mdj_jog(a->deck,fd,fdt,ft);
       if(a->sim&&getenv("MDJ_SIM_RDTRACE")) fprintf(stderr,"sim: reader: jog fed %d in %u us, touched %d, VINYL %d\n",fd,fdt,ft,a->deck->vinyl); }
-    int32_t nc; int64_t ndt; if(mdj_rd_nudge(r,jog,dt_us,mdj_rd_may_act(r),&nc,&ndt)&&a->deck) mdj_deck_nudge_read(a->deck,nc,ndt); }   /* the nudge: every read
-                                                                                    * (test player 6b, mdj_nudge.h), after the touch line's change reached the model */
+    int32_t nc; int64_t ndt; int nk=mdj_rd_nudge(r,jog,dt_us,mdj_rd_may_act(r),&nc,&ndt);   /* the nudge: every read (test player 6b, mdj_nudge.h), after
+                                                                                    * the touch line's change reached the model; and since test player 6g what waited, read by
+                                                                                    * read (mdj_rd_nudge_next) */
+    if(nk==1&&a->deck) mdj_deck_nudge_read(a->deck,nc,ndt); else if(nk==2) while(mdj_rd_nudge_next(r,&nc,&ndt)) if(a->deck) mdj_deck_nudge_read(a->deck,nc,ndt); }
   if(a->jr.on){ mdj_deck_t*d=a->deck; mdj_jr_read(&a->jr,t_us,in->jog,in->touched,dt_us);   /* the jog recorder: this read, then the deck's state after it */
     mdj_jr_state(&a->jr,t_us,d!=0,d&&d->clk.playing,d&&d->vinyl,d&&d->master_tempo,d&&d->reverse,d?d->clk.pitch_q16:0,1); }   /* (the level: A, the only one since
                                                                                     * DECISIONS Q174) */
@@ -1901,7 +1968,7 @@ static void app_rd_step(app_t*a,const mdj_input_t*in,int64_t t_us,int64_t dt_us)
 static void app_rd_jog_take(app_t*a){ int16_t fd; uint32_t fdt; int ft; mdj_rd_t*r=&a->rd;
   if(mdj_rd_jog_take(r,r->prev.touched,a->deck?a->deck->touched:r->prev.touched,mdj_rd_may_act(r),&fd,&fdt,&ft)&&a->deck){ mdj_jog(a->deck,fd,fdt,ft);
     if(a->sim&&getenv("MDJ_SIM_RDTRACE")) fprintf(stderr,"sim: reader: jog fed %d in %u us, touched %d, VINYL %d\n",fd,fdt,ft,a->deck->vinyl); }
-  int32_t nc; int64_t ndt; if(mdj_rd_nudge_take(r,mdj_rd_may_act(r),&nc,&ndt)&&a->deck) mdj_deck_nudge_read(a->deck,nc,ndt); }   /* (the nudge's too) */
+  int32_t nc; int64_t ndt; while(mdj_rd_nudge_take(r,mdj_rd_may_act(r),&nc,&ndt)) if(a->deck) mdj_deck_nudge_read(a->deck,nc,ndt); }   /* (the nudge's too, read by read) */
 /* the START and STOP TIME knobs (test player 6c, mdj_knob.h; two since its follow-up), the main loop's, the lock held: from the last record read,
  * each calibration's byte on the CDJ's scale and its time T(v); when one changes on a unit with the knobs, the deck's brake and start
  * (app_ramp_frames). And the raw bytes, for the session's calibration: 1 when they changed since they were last logged and that was a second
@@ -2017,12 +2084,16 @@ static void app_rd_dev_pace(void*ctx,uint32_t f,uint32_t sl){ app_t*a=ctx; a->rd
 static void app_rd_dev_tick(void*ctx,int64_t t){ app_t*a=ctx; if(__atomic_load_n(&g_fr_on,__ATOMIC_RELAXED)&&t-a->fr_rd_ru_us>=1000000){ a->fr_rd_ru_us=t; app_fr_ru(g_fr_ru[0]); } }   /* (test player 6f2:
                                                                                     * the reader's own counts for the per-frame record, once a second, the lock let go) */
 static void* app_reader(void*arg){
-  app_t*a=arg; struct sched_param sp={.sched_priority=MDJ_RD_PRIO}; int e=pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);
+  app_t*a=arg; g_rdt=pthread_self(); __atomic_store_n(&g_rdt_set,1,__ATOMIC_RELEASE);   /* (test player 6g's fix round) named: a line said on this thread is not printed, only counted */
+  struct sched_param sp={.sched_priority=MDJ_RD_PRIO}; int e=pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);
   while(pthread_mutex_trylock(&a->mx)) usleep(1000);                               /* (never waits in the deck lock, as its loop: DECISIONS Q157) */
   a->rd.fifo_err=e; pthread_mutex_unlock(&a->mx);
   mdj_rd_dev_t d; memset(&d,0,sizeof d); d.fd=a->out.keyb_fd; d.mx=&a->mx; d.ctx=a; d.out=&a->out;
   d.step=app_rd_dev_step; d.led=app_rd_dev_led; d.stop=app_rd_dev_stop; d.failed=app_rd_dev_failed; d.busy=app_rd_dev_busy; d.pace=app_rd_dev_pace; d.tick=app_rd_dev_tick;
-  mdj_rd_loop(&d); return 0; }
+  mdj_rd_loop(&d); __atomic_store_n(&g_rdt_set,0,__ATOMIC_RELEASE); return 0; }
+/* the main loop, once a pass: how many lines said on the reader's thread were not printed (none expected: SAFETY D5; rdmain_test [7]) */
+static void app_rd_say(void){ static uint32_t said; uint32_t n=__atomic_load_n(&g_rdt_unsaid,__ATOMIC_RELAXED); if(n==said) return;
+  fprintf(stderr,"reader: %u line(s) said on the 1 ms reader's thread, not printed (it never prints: SAFETY D5)\n",n-said); said=n; }
 
 /* ---------- the jog recorder (mdj_jogrec.h, FINDINGS Addendum 78 §2; DECISIONS Q145) ---------- */
 #define MDJ_JR_FLAG "/tmp/mdj_jogrec"          /* `: > /tmp/mdj_jogrec` starts a recording, removing it stops it (RAM on the unit) */
@@ -2205,8 +2276,10 @@ static int run_sim(app_t*a,const char*out,const char*script){
       pthread_mutex_lock(&a->mx); oc_g=a->oc_gen; uint32_t oc_j=0; if(a->deck){ mdj_deck_t*od=a->deck; oc_h0=mdj_deck_heard_pos(od); oc_loop=od->loop_active&&od->loop_out!=MDJ_NOCUE; oc_ls=od->loop_in; oc_le=od->loop_out; oc_j=od->jump_gen; }
       if(a->deck){ uint32_t p0=mdj_pos(a->deck); int plain=a->deck->clk.playing&&a->deck->clk.rate_q32==((int64_t)1<<32)&&(a->deck->clk.pos&0xffffffffu)==0&&!a->deck->loop_active&&!a->deck->master_tempo&&!a->deck->reverse
                  &&!a->deck->touched&&!a->deck->coast&&!a->deck->tb&&a->deck->nudge_q16==0&&a->deck->jog_vel_q16==65536&&a->deck->ramp_dir==0
-                 &&!a->deck->clk.edge&&!a->deck->clk.edge_in;   /* integer position, no jog activity or brake/start ramp (they change the rate inside the render), and since test player 6f2
-                                                                   * no silent stop holding or fading back in (a gain): output must equal the decode sample for sample */
+                 &&!a->deck->clk.edge&&!a->deck->clk.edge_in&&!a->deck->stut_zero&&!a->deck->stut_fade&&!a->deck->dip_hlen&&!a->deck->dip_in;   /* integer position, no jog activity or
+                                                                   * brake/start ramp (they change the rate inside the render), and since test player 6f2 no silent stop holding or fading back in
+                                                                   * (a gain), since 6g no PLAY's zero or CUE's fade after the CDJ's pause loop, since 6h no loop dip's hold or fade-in (SLIP's
+                                                                   * return from a loop): output must equal the decode sample for sample */
         uint32_t n=mdj_deck_render(a->deck,buf,sp); if(n<sp) memset(buf+n*2,0,(sp-n)*4);
         if(a->fr.on) __atomic_store_n(&g_fr_au.renders,g_fr_au.renders+1,__ATOMIC_RELAXED);   /* (the per-frame record: the sim's render loop stands in for the audio thread) */
         if(ref&&plain&&n==sp&&p0+sp<=(uint32_t)refn){ for(uint32_t i=0;i<sp;i++) if(buf[i*2]!=ref[(p0+i)*2]||buf[i*2+1]!=ref[(p0+i)*2+1]){ if(ref_bad++<3){ const int16_t*rf=mdj_pcm_frame(&a->win,p0+i); fprintf(stderr,"sim self-check: mismatch at frame %u (out %d,%d ring %d,%d ref %d,%d) window [%u,%u) rate %lld pos %lld\n",p0+i,buf[i*2],buf[i*2+1],rf[0],rf[1],ref[(p0+i)*2],ref[(p0+i)*2+1],a->win.base,a->win.base+a->win.len,(long long)a->deck->clk.rate_q32,(long long)a->deck->clk.pos); } break; } } }
@@ -2227,7 +2300,7 @@ static int run_sim(app_t*a,const char*out,const char*script){
                                                                                     * held renders, test player 6f2: as the underruns above) */
       if(a->have_track&&a->win.copies!=sim_copies){ if(a->win.copies>sim_copies&&getenv("MDJ_SIM_TRACE")) fprintf(stderr,"sim: a pre-roll copied into the window at %lld ms: [%u,%u)\n",(long long)t_ms,a->win.base,a->win.base+a->win.len);
         sim_copies=a->win.copies; }                                                /* (test player 6f: a far jump onto a pre-roll; a load starts the count again) */
-      if(!a->stick_present&&!a->track_remote&&a->deck&&a->win.underruns>a->under_at_gone){ pthread_mutex_lock(&a->mx); if(a->deck->clk.playing){ a->deck->clk.playing=0; app_toast(a,"USB REMOVED: PAUSED"); } pthread_mutex_unlock(&a->mx); }
+      if(!a->stick_present&&!a->track_remote&&a->deck&&a->win.underruns>a->under_at_gone){ pthread_mutex_lock(&a->mx); if(a->deck->clk.playing){ a->deck->clk.playing=0; if(!a->deck->slip_paused){ a->deck->ramp_dir=0; a->deck->ramp_q16=65536; } app_toast(a,"USB REMOVED: PAUSED"); } pthread_mutex_unlock(&a->mx); }
       if(app_track_ended(a)){ last_under=0; for(int i=0;i<100;i++) if(!mdj_pcm_fill_step(&a->win)) break; }   /* CONTINUE: the next track, with the decoder's head start */
       if(a->sim_net){ int64_t due=rt0+(int64_t)rendered*1000000/MDJ_OUT_RATE, w=due-now_us(); if(w>0) usleep((useconds_t)w); a->sim_now_us=now_us(); }   /* --net: rendered time in step with the wall clock; the block just rendered is "heard" now */
       else a->sim_now_us=(rendered<stall_to?(int64_t)stall_to*1000/MDJ_OUT_RATE:t_ms)*1000;  /* a STALL's catch-up writes: all at the end of the stall */
@@ -2558,7 +2631,7 @@ int main(int argc,char**argv){
       else if(!a->have_lib) app_mount_stick(a);
       app_log_cap(); }
     app_heartbeat(a);
-    if(!a->stick_present&&!a->track_remote&&a->deck&&a->win.underruns>a->under_at_gone){ pthread_mutex_lock(&a->mx); if(a->deck->clk.playing){ a->deck->clk.playing=0; app_toast(a,"USB REMOVED: PAUSED"); } pthread_mutex_unlock(&a->mx); }
+    if(!a->stick_present&&!a->track_remote&&a->deck&&a->win.underruns>a->under_at_gone){ pthread_mutex_lock(&a->mx); if(a->deck->clk.playing){ a->deck->clk.playing=0; if(!a->deck->slip_paused){ a->deck->ramp_dir=0; a->deck->ramp_q16=65536; } app_toast(a,"USB REMOVED: PAUSED"); } pthread_mutex_unlock(&a->mx); }
     app_track_ended(a);
     app_sync_step(a,t);                                                           /* BEAT SYNC / MASTER and the LINK port (Addendum 53) */
     app_link_poll(a);                                                             /* the LINK library job's result, when it is done */
@@ -2577,8 +2650,8 @@ int main(int argc,char**argv){
     if(a->set.dirty&&t-a->set.dirty_since_us>2000000) app_settings_flush(a);
     if((frame&15)==0) app_cue_tick(a,t);
     app_audio_step(a,t);                                                          /* self-tuning (Addendum 51) */
-    app_au_take(); app_au_rt_say();                                               /* the audio thread's lines (mdj_aulog.h): it never prints itself; its
-                                                                                    * SCHED_FIFO refused, said once (release A60's review, its L2) */
+    app_au_take(); app_au_rt_say(); app_rd_say();                                 /* the audio thread's lines (mdj_aulog.h): it never prints itself; its
+                                                                                    * SCHED_FIFO refused, said once (release A60's review, its L2); the reader's unprinted */
     if(a->dec_run) mdj_decprio_kick(&a->dprio,a->win.seek_req,a->win.want,a->win.base,a->win.len,a->win.total);   /* a re-centre asked for: the decoder's level
                                                                                     * raised at once, not after its step (test player 6f's check, M1) */
     usleep(2000);

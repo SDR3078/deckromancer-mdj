@@ -146,8 +146,9 @@ def append_and_pack(d_stock, members, ino_base, verbose=True, zopfli_opts=None):
     """Append (path, data, mode) members just before the stock TRAILER!!!, zopfli the cpio, zero-pad to the stock gzip
     length, fix that LOAD's CRC and command checksum, re-encrypt, re-trailer. Fails closed: stock input only, members
     as check_members() allows, gzip flags 0, at most the cap, an exact round trip; pack() refuses an image that breaks
-    a ROM rule. zopfli_opts: zopfli.gzip.compress options (None: the module's defaults, as the instrumentation and
-    player test images use; the add-on passes its own, build_addon_fw.ZOPFLI_OPTS). Returns the image bytes."""
+    a ROM rule. zopfli_opts: zopfli.gzip.compress options (None: the module's defaults, as the instrumentation image
+    uses; the add-on passes its own, build_addon_fw.ZOPFLI_OPTS, and so does the player test image since DECISIONS
+    Q240). Returns the image bytes."""
     open_stock(d_stock)
     sec, zoff, zlen, cpio, cap = read_initramfs(d_stock)
     if cap != INITRAMFS_CAP:
