@@ -1091,7 +1091,7 @@ no serial console, no ROM behaviour, no code of ours in the way (E3). F is there
    - G3: no unexpected bad blocks in the boot area;
    - G4: MemFree measured;
    - G5: the probe and the dry run are clean.
-4. **The add-on image** (`mdj_addon.gci`, `f66d3ff7…8c5c`, CLEARED; E3, Addendum 50, rebuilt in Addendum 58 and for releases A59, Addendum 82, A60, Addendum 87, and A61, Addendum 92), in three stages, each with
+4. **The add-on image** (`mdj_addon.gci`, `5dd35a73…700d`, CLEARED; E3, Addendum 50, rebuilt in Addendum 58 and for releases A59, Addendum 82, A60, Addendum 87, A61, Addendum 92, and A62, Addendum 94), in three stages, each with
    "pull the stick and power-cycle" as the way back: first with no marker (a stock unit; the report stick may be in),
    then `MDJ_NET` with a token (the LAN shell beside the running stock app), then `MDJ_PLAYER` on a *copy* of the
    rekordbox stick (BRINGUP §5), `MDJ_READONLY` first; since Addendum 57 it waited for the fix release, Addendum 58.

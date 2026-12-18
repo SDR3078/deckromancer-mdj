@@ -15,7 +15,7 @@ content.
   `cdmpnext_update_6.10.gci`.
 - **The product.** A replacement player that reads rekordbox USB exports (`export.pdb` and the ANLZ analysis files),
   shipped as the **add-on image** `mdj_addon.gci`: Gemini's 6.10 file with one opt-in hook appended to `rc.local` and
-  our files under names stock does not use. Our player runs only when a stick with an `MDJ_PLAYER` marker is in at
+  the add-on's files under names stock does not use. The player runs only when a stick with an `MDJ_PLAYER` marker is in at
   power-on; pull the stick and power-cycle, and the unit is stock again.
 - **The second image.** `mdj_instrument_v2.gci`: stock plus a read-only report logger and a pre-flight probe. Its
   report (`tools/mdj_report_check.py`) tells whether a unit has the safety nets the add-on relies on (SAFETY §4).
@@ -246,7 +246,7 @@ carries the player) only on a run with `MDJ_CLEAR=player`, which makes the playe
 ## 8. Lessons that cost time
 - zig cc treats `-c` with `-Wl,--gc-sections` as a relocatable link that keeps nothing: that is why there is a
   `PLAYER_ARM_C` line for `-c` compiles. `-Oz` is the same as `-Os`.
-- zig 0.17's malloc spins on `__sync` byte locks. On ARMv5 those are libcalls into our helpers, and the arguments arrive
+- zig 0.17's malloc spins on `__sync` byte locks. On ARMv5 those are libcalls into the project's helpers, and the arguments arrive
   without being extended: use `uint32_t` parameters with explicit masks, and return zero-extended values. The real-time
   thread must not allocate.
 - The image cap is real: a first gate run once found both images over it.
@@ -288,9 +288,9 @@ project's own, which first needs a recovery path proven on a unit without openin
 
 ## 11. Words used in this project
 - **stock**: Gemini's firmware 6.10 and its app `cdmp_next`.
-- **the checker** (`mdj_checker.sh`) and **the wrapper**: the boot-time logic that decides between stock and our player.
+- **the checker** (`mdj_checker.sh`) and **the wrapper**: the boot-time logic that decides between stock and the player.
 - **the hatch**: a way back to stock that needs no screen: an `MDJ_STOCK` file on a stick, or SHIFT+EJECT held 3 s.
-- **the markers**, files or folders on a stick: `MDJ_PLAYER` opts into our player; `MDJ_NET` into the LAN shell (its
+- **the markers**, files or folders on a stick: `MDJ_PLAYER` opts into the player; `MDJ_NET` into the LAN shell (its
   first line is the token); `MDJ_STOCK` hands the unit back to stock; `MDJ_DEBUG` takes the v2 report; `MDJ_DIAG` the
   first-boot diagnostics; `MDJ_READONLY*` (any case or extension) stops cue write-back and settings writes.
 - **the stick files**: `MDJ/mdj_settings.txt` holds the settings, `MDJ_KEYMAP.txt` the button map.
