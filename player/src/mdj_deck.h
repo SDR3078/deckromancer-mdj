@@ -423,7 +423,7 @@ static inline void mdj_slip_exit(mdj_deck_t*d);    /* defined below: land on the
 static inline int mdj_slip_runs(const mdj_deck_t*d){ return d->clk.playing||d->slip_paused; }
 static void mdj_coast_pause(mdj_deck_t*d); static void mdj_plat_quit(mdj_deck_t*d,int slip);   /* below: PAUSE during a coast (test player 6c); the platter's quit (A61's third check, L-4: a back cue, the preview's end, CALL) */
 static inline void mdj_play_pause(mdj_deck_t*d){
-  if(d->coast){ mdj_coast_pause(d); d->stut=1; d->stut_cue=0; return; }
+  if(d->coast){ if(d->clk.playing){ mdj_coast_pause(d); d->stut=1; d->stut_cue=0; return; } mdj_plat_quit(d,0); }   /* PLAY during a coast pauses (test player 6c); (A62, A61's final check's L-3) a coast a stop left on the deck (the track's end in a render, the app's USB stop, SLIP PAUSE's pad release l.490, a loop left in it l.728) quits as the next render would quit it (l.1071), and PLAY plays: it was taken as PAUSE before that render */
   if(d->cue_held){ d->cue_held=0;                                                       /* PLAY while CUE is held (Addendum 75, the DJ review's TRANSPORT-1, as Gemini's manual
                                                                                          * and the CDJs have it): the preview plays on from here, and the CUE release no longer returns */
     if(d->slip_paused){ d->slip_paused=0; d->slipping=0; d->slip_pos=d->clk.pos; }     /* (a preview started in SLIP PAUSE: playing on from here ends the pause, or the next PLAY jumped to the shadow) */
@@ -458,7 +458,7 @@ static inline void mdj_play_pause(mdj_deck_t*d){
 static inline void mdj_cue_press(mdj_deck_t*d){
   int pz=!d->vinyl&&d->stut&&!d->clk.playing;     /* (6g's fix round, DECISIONS Q248; MORE.md §3) paused, CDJ mode: the CDJ's cue state decides, as its program does */
   mdj_stut_cue(d);                                 /* (test player 6g) standing on the cue point: the stutter, or the sound, ended by the CDJ's fade */
-  if(!d->clk.playing){                             /* paused: set cue (snapped), then stutter-play while held */
+  if(!d->clk.playing){ if(d->coast) mdj_plat_quit(d,0);   /* paused: set cue (snapped), then stutter-play while held; (A62, A61's final check's L-3) a coast a stop left quits first, as in PLAY */
     if(mdj_pj_on(d)) d->clk.pos=d->pj_target;     /* the frame search (Addendum 75): the cue goes where the counts put the playhead, the scrub there or not */
     uint32_t p=mdj_pos(d); if(pz||d->vinyl||p!=d->cue) d->cue=mdj_snap(d,p); mdj_deck_seek(d,d->cue);   /* (CDJ mode on its cue point: the cue as it is, the
                                                                                     * CDJ's cue state sets nothing; VINYL mode as before) */
@@ -482,7 +482,7 @@ static inline void mdj_hot_press(mdj_deck_t*d,int n,int shift){
     if(d->loop_active&&d->loop_out!=MDJ_NOCUE){ d->hot[n]=d->loop_in; d->hot_out[n]=d->loop_out; d->hot_rgb[n][0]=0xff; d->hot_rgb[n][1]=0x8c; d->hot_rgb[n][2]=0x00; }
     else { d->hot[n]=mdj_snap(d,mdj_pos(d)); d->hot_out[n]=MDJ_NOCUE; d->hot_rgb[n][0]=0x1a; d->hot_rgb[n][1]=0xff; d->hot_rgb[n][2]=0x00; }
     d->hot_has_rgb[n]=1; d->cue_gen++; return; }
-  int runs=mdj_slip_runs(d); mdj_deck_seek(d,d->hot[n]); d->clk.playing=1;
+  if(d->coast&&!d->clk.playing) mdj_plat_quit(d,0); int runs=mdj_slip_runs(d); mdj_deck_seek(d,d->hot[n]); d->clk.playing=1;   /* (A62, A61's final check's L-3: a coast a stop left quits first, as in PLAY; the hot cue followed it) */
   if(d->hot_out[n]!=MDJ_NOCUE){ d->loop_in=d->hot[n]; d->loop_out=d->hot_out[n]; d->loop_active=1; }   /* hot loop */
   else d->loop_active=0;                                                                   /* a plain hot cue exits an active loop */
   if(d->slip&&runs) d->slipping=1;                                                         /* slip hot cue: momentary while held (from a plain pause: plays on, as with SLIP off) */
@@ -1230,7 +1230,7 @@ static inline uint32_t mdj_deck_render_raw(mdj_deck_t*d,int16_t*out,uint32_t n){
   if(d->stut_out||!done||!was_playing){ d->raw_last[0]=d->raw_last[1]=0; } else { d->raw_last[0]=out[done*2-2]; d->raw_last[1]=out[done*2-1]; }   /* (6h: the frame a jump's
                                                                                     * hold-and-fade holds; silence while the deck stood) */
   /* reverse/stopped scratch: render() can't step backwards; handle sign by negative rate */
-  if(force) d->clk.playing=was_playing; if(!d->clk.playing&&d->ramp_dir&&!d->slip_paused){ d->ramp_dir=0; d->ramp_q16=65536; }   /* (A61's third check, L-3) a stopped deck keeps no VINYL start or brake: one the track's end stopped in this render, or any stop since the last, ends here (a hot cue, CUE, LOAD LOCK, Pro DJ Link and the sync see it no more), but in SLIP PAUSE (PLAY there reads its brake, l.431-433) */
+  if(force) d->clk.playing=was_playing; if(!d->clk.playing&&d->ramp_dir&&!(d->slip_paused&&d->ramp_dir<0)){ d->ramp_dir=0; d->ramp_q16=65536; }   /* (A61's third check, L-3) a stopped deck keeps no VINYL start or brake: one the track's end stopped in this render, or any stop since the last, ends here (a hot cue, CUE, LOAD LOCK, Pro DJ Link and the sync see it no more), but SLIP PAUSE's brake (PLAY there reads it, l.431-433; A62, A61's final check's L-1: a start there, which nothing reads, ends too) */
   if(pj){ int32_t g=d->pj_gain; for(uint32_t i=0;i<n;i++){ g=pj_still?(g>MDJ_PJ_FADE_OUT?g-MDJ_PJ_FADE_OUT:0):(g<32768-MDJ_PJ_FADE_IN?g+MDJ_PJ_FADE_IN:32768);
       if(i<done){ out[i*2]=(int16_t)((out[i*2]*g)>>15); out[i*2+1]=(int16_t)((out[i*2+1]*g)>>15); } }   /* (over the whole block: a window that cannot
                                                                     * fill renders nothing, and the search must still fade out and end) */

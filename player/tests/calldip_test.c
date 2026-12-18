@@ -75,8 +75,16 @@
  *        shadow, as the render's quit); the safety net on a called point
  *   Its third check (work/rel61/patches/CHECK3_A61.md: its L-1 to L-4)
  *   [31] a stop that left VINYL's brake: the next render ends it; a hot cue plays on at full speed, CUE previews at full speed
- *   [32] a back cue, CALL or the preview's end during a coast, PLAY before the next render: PLAY plays (it was taken as PAUSE)
- *   [33] SLIP PAUSE keeps its brake on the stopped deck (the render's exception): PLAY spins up from the speed the brake had
+ *   [32] a back cue, CALL or the preview's end during a coast, PLAY before the next render: PLAY plays (it was taken as PAUSE); since release
+ *        A62 the coast is read ended at the stop itself, before PLAY (PLAY's own quit, [34], would hide a stop that kept it)
+ *   [33] SLIP PAUSE keeps its brake on the stopped deck (the render's exception): PLAY spins up from the speed the brake had; since release
+ *        A62 (A61's final check, work/rel61/patches/CHECK4_A61.md: its L-1, L-2) the exception is SLIP PAUSE's brake alone: a VINYL start on
+ *        the stopped deck in SLIP PAUSE ends at the next render (LOAD LOCK free, Pro DJ Link not moving), and a slip hot cue held into the
+ *        track's end (slipping, not SLIP PAUSE) during a start, or during the brake PAUSE makes of it, ends its ramp with the deck
+ *   Release A62 (A61's final check: its L-3)
+ *   [34] a stop that is no key handler during a coast (SLIP PAUSE's pad release, a loop left in SLIP PAUSE, the app's USB stop, the track's end
+ *        in a render), PLAY before the next render: PLAY plays (it was taken as PAUSE); a hot cue or CUE there plays at full speed from its point
+ *        (it followed the stale coast)
  * Prints its checks, "PASSED: 0 failure(s) (N checks)" and exits 0, or "FAILED: N failure(s)" and exits 1. usage: calldip_test */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -533,16 +541,52 @@ int main(void){
   for(int c=0;c<3;c++){ fresh(&d,rp,F,RATE,c==2?50000:100000,0); d.start_frames=44100; d.cue=50000; d.mem_in[0]=40000; d.mem_out[0]=MDJ_NOCUE; d.mem_n=1;
     if(c==2) mdj_cue_press(&d); else d.clk.playing=1; per(&d,4); d.coast=-1; d.coast_q16=32768;   /* (2: CUE held on the paused deck, the preview playing; a backspin let go in it) */
     if(c==0){ mdj_cue_press(&d); mdj_cue_release(&d); } else if(c==1) mdj_mem_call(&d,-1); else mdj_cue_release(&d);
-    int back=mdj_pos(&d)==(c==1?40000u:50000u); mdj_play_pause(&d); int pl=d.clk.playing&&!d.stut; uint32_t a=on; per(&d,20); int nz=0; for(uint32_t i=a;i<on;i++) if(!is_zero(ob,i)) nz++;
-    CHECK(back&&pl&&nz==20*PER&&(c!=1||same(rp,a,40000,20*PER)),"%s during a coast, PLAY at once: the deck plays, %d frames of sound in 20 periods%s (before: PAUSE, silence)",c==0?"a back cue":c==1?"CALL":"the preview's end (CUE let go)",nz,c==1?", bit for bit from the called point":""); }
+    int back=mdj_pos(&d)==(c==1?40000u:50000u)&&!d.coast; mdj_play_pause(&d); int pl=d.clk.playing&&!d.stut; uint32_t a=on; per(&d,20); int nz=0; for(uint32_t i=a;i<on;i++) if(!is_zero(ob,i)) nz++;   /* (since release
+                                                                                        * A62 the coast is read at the stop itself, before PLAY: PLAY's own quit of a coast left on a stopped deck would hide a stop that kept it) */
+    CHECK(back&&pl&&nz==20*PER&&(c!=1||same(rp,a,40000,20*PER)),"%s during a coast: the coast ended with the deck at once; PLAY at once: the deck plays, %d frames of sound in 20 periods%s (before: PAUSE, silence)",c==0?"a back cue":c==1?"CALL":"the preview's end (CUE let go)",nz,c==1?", bit for bit from the called point":""); }
 
-  printf("[33] SLIP PAUSE keeps its brake on the stopped deck (the exception in A61's third check's L-3: PLAY there reads it, l.431-433): a hot cue pressed and let go during SLIP PAUSE's brake, or the deck stopped in it, renders, then PLAY spins up from the speed the brake had\n");
+  printf("[33] SLIP PAUSE keeps its brake on the stopped deck (the exception in A61's third check's L-3: PLAY there reads it, l.431-433): a hot cue pressed and let go during SLIP PAUSE's brake, or the deck stopped in it, renders, then PLAY spins up from the speed the brake had; and only that brake (release A62, A61's final check's L-1 and L-2): a start in SLIP PAUSE ends, and a slip hot cue's ramp held into the track's end ends\n");
   for(int c=0;c<2;c++){ fresh(&d,rp,F,RATE,100000,0); d.start_frames=d.brake_frames=44100; d.hot[0]=300000; mdj_slip_set(&d,1); d.clk.playing=1; per(&d,4); mdj_play_pause(&d); per(&d,20);
     int sp=d.slip_paused&&d.clk.playing&&d.ramp_dir<0;
     if(c==0){ mdj_hot_press(&d,0,0); per(&d,2); mdj_hot_release(&d,0); } else d.clk.playing=0;   /* (the bare store: the app's USB stop leaves SLIP PAUSE's brake alone) */
     per(&d,2); int32_t q=d.ramp_q16; int kept=!d.clk.playing&&d.slip_paused&&d.ramp_dir<0&&q>0&&q<65536;
     mdj_play_pause(&d);
     CHECK(sp&&kept&&d.clk.playing&&d.ramp_dir>0&&d.ramp_q16==q,"%s during SLIP PAUSE's brake, two renders: the brake kept on the stopped deck (q16 %d); PLAY spins up from that speed (ramp %d), not from 0",c?"the deck stopped":"a hot cue pressed and let go",q,d.ramp_q16); }
+  { fresh(&d,rp,F,RATE,100000,0); d.start_frames=d.brake_frames=44100; d.hot[0]=300000; mdj_slip_set(&d,1); d.clk.playing=1; per(&d,4); mdj_play_pause(&d); per(&d,200);   /* SLIP PAUSE, its brake run out */
+    int sp=d.slip_paused&&!d.clk.playing&&!d.ramp_dir; mdj_hot_press(&d,0,0); per(&d,4); mdj_jog(&d,0,1000,1); per(&d,40); mdj_jog(&d,0,1000,0); per(&d,2);   /* a hand resting on the platter
+                                                                                        * during the hot cue (the touch's brake), then off it: the let-go's VINYL start (the final check's k.c) */
+    int st=d.clk.playing&&d.ramp_dir>0&&d.ramp_q16<65536; mdj_hot_release(&d,0); int kept=!d.clk.playing&&d.slip_paused&&d.ramp_dir>0;   /* the pad let go: SLIP PAUSE's silence, the start on the stopped deck */
+    per(&d,1); int ll=d.clk.playing||d.ramp_dir, pdl=(d.clk.playing||d.ramp_dir>0)&&!d.clk.ended;   /* (LOAD LOCK's "playing", mdj_player.c; Pro DJ Link's "moving") */
+    int gone=!ll&&!pdl&&d.ramp_q16==65536&&d.slip_paused; per(&d,4); mdj_play_pause(&d);
+    CHECK(sp&&st&&kept&&gone&&d.clk.playing&&!d.slip_paused&&d.ramp_dir>0&&d.ramp_q16==0,"SLIP PAUSE (its brake run out), a hot cue held, a hand resting on the platter and off it (the let-go's VINYL start), the pad let go: the start ends at the next render, the deck in SLIP PAUSE (LOAD LOCK's playing %d, Pro DJ Link's moving %d; before: the start ran on the stopped deck 0.87 s); PLAY: SLIP PAUSE ends, VINYL's start from 0 (ramp %d)",ll,pdl,d.ramp_q16); }
+  for(int c=0;c<2;c++){ fresh(&d,rp,F,RATE,100000,0); d.start_frames=d.brake_frames=88200; d.hot[0]=F-RATE/10; mdj_slip_set(&d,1); mdj_play_pause(&d); per(&d,c?300:4);
+    mdj_hot_press(&d,0,0); if(c){ per(&d,1); mdj_play_pause(&d); }                     /* (1: PAUSE under the pad late in the start: l.435 turns it into the brake, no SLIP PAUSE) */
+    int ramp=d.clk.playing&&d.slipping&&!d.slip_paused&&(c?d.ramp_dir<0:d.ramp_dir>0), last=0;
+    while(!d.clk.ended&&d.clk.playing&&on+PER<=OBN){ last=d.ramp_dir; per(&d,1); }
+    int ll=d.clk.playing||d.ramp_dir;
+    CHECK(ramp&&(c?last<0:last>0)&&d.clk.ended&&!ll&&d.ramp_q16==65536&&d.slipping&&!d.slip_paused,"SLIP and VINYL, a slip hot cue 0.1 s before the end held (slipping, not SLIP PAUSE) during a 2 s %s: the track's end reached in it ends the %s with the deck in that render, the pad still held (LOAD LOCK's playing %d; the exception widened to a slipping deck kept it until the pad was let go)",c?"start, PAUSE under the pad turning it into its brake":"start",c?"brake":"start",ll); }
+
+  printf("[34] a stop that is no key handler during a coast (SLIP PAUSE's pad release, a loop left in SLIP PAUSE, the app's USB stop, the track's end in a render), then PLAY before the next render: PLAY plays (it was taken as PAUSE); a hot cue or CUE there plays at full speed from its point (it followed the stale coast) (release A62, A61's final check's L-3)\n");
+  for(int c=0;c<4;c++){ fresh(&d,rp,F,RATE,c==3?F-2000:100000,0); d.start_frames=d.brake_frames=44100; d.hot[0]=300000; d.hot[1]=300000; d.hot_out[1]=320000; d.clk.playing=1;
+    if(c<2){ mdj_slip_set(&d,1); per(&d,4); mdj_play_pause(&d); per(&d,200); mdj_hot_press(&d,c,0); per(&d,2); if(c) mdj_hot_release(&d,1); per(&d,4); }   /* SLIP PAUSE, its brake run out; a hot cue held
+                                                                                        * (0) or a hot loop played (1) */
+    else per(&d,4);
+    d.coast=c==3?+1:-1; d.coast_q16=c==3?2*65536:32768;                                /* a coast under way: a backspin's at half speed, or (3) a forward spin's at twice */
+    if(c==0) mdj_hot_release(&d,0); else if(c==1) mdj_loop_exit(&d); else if(c==2) d.clk.playing=0; else { while(!d.clk.ended&&on+PER<=OBN) per(&d,1); d.clk.ended=0; }   /* the stop: the pad let go
+                                                                                        * (l.490), EXIT (l.728), the app's USB stop's store, the track's end in a render (its flag cleared as the main loop clears it) */
+    int stale=!d.clk.playing&&d.coast; mdj_play_pause(&d); int pl=d.clk.playing&&!d.stut&&!d.coast&&!d.slip_paused; uint32_t a=on; per(&d,c==3?0:20); int nz=0; for(uint32_t i=a;i<on;i++) if(!is_zero(ob,i)) nz++;
+    if(c<3) CHECK(stale&&pl&&nz==20*(int)PER,"%s during a backspin's coast (left on the stopped deck), PLAY before the next render: the deck plays%s, %d frames of sound in 20 periods (before: taken as PAUSE, the deck stopped%s, 0 frames)",c==0?"SLIP PAUSE's pad let go (l.490)":c==1?"a loop left in SLIP PAUSE (EXIT, l.728)":"the app's USB stop (its store)",c<2?", SLIP PAUSE ended":"",nz,c<2?" in SLIP PAUSE":"");
+    else CHECK(stale&&pl,"the track's end reached in a render during a forward coast (left on the stopped deck), PLAY before the next render: the deck set playing, no pause set (before: taken as PAUSE, the CDJ's pause state set at the end)"); }
+  for(int c=0;c<2;c++){ fresh(&d,rp,F,RATE,100000,0); d.start_frames=d.brake_frames=44100; d.hot[0]=300000; d.hot[1]=500000; d.clk.playing=1;
+    if(c==0){ mdj_slip_set(&d,1); per(&d,4); mdj_play_pause(&d); per(&d,200); mdj_hot_press(&d,0,0); per(&d,4); } else per(&d,4);
+    d.coast=-1; d.coast_q16=32768; if(c==0) mdj_hot_release(&d,0); else d.clk.playing=0;   /* a backspin's coast; the pad let go in SLIP PAUSE (0), the app's USB stop (1) */
+    int stale=!d.clk.playing&&d.coast; uint32_t P=c?mdj_pos(&d):500000; if(c==0) mdj_hot_press(&d,1,0); else mdj_cue_press(&d);
+    uint32_t a=on; per(&d,40); int nz=0; for(uint32_t i=a;i<on;i++) if(!is_zero(ob,i)) nz++;
+    CHECK(stale&&!d.coast&&!d.ramp_dir&&nz==40*(int)PER&&mdj_pos(&d)==P+40*PER,"%s during a backspin's coast, %s before the next render: it plays at full speed from %u, %d frames of sound in 40 periods, the deck at %u + %u (before: it followed the stale coast, then VINYL's start)",c?"the app's USB stop":"SLIP PAUSE's pad let go",c?"CUE":"a hot cue",P,nz,P,mdj_pos(&d)-P); }
+  { fresh(&d,rp,F,RATE,100000,0); d.start_frames=d.brake_frames=44100; d.hot[0]=300000; d.clk.playing=1; per(&d,4); d.coast=-1; d.coast_q16=32768;   /* a coast on a playing deck: no stale one */
+    mdj_hot_press(&d,0,0); int hc=d.clk.playing&&d.coast==-1&&mdj_pos(&d)==300000; mdj_play_pause(&d);
+    CHECK(hc&&!d.clk.playing&&!d.coast&&d.stut,"the quit acts on a stopped deck only: during a coast on a playing deck a hot cue keeps the coast going (from 300000), and PLAY pauses at once (test player 6c), as before");
+  }
 
   mdj_deck_free(&d); free(rp); free(lv);
   printf(fails?"FAILED: %d failure(s)\n":"PASSED: %d failure(s) (%d checks)\n",fails,checks); return fails!=0;

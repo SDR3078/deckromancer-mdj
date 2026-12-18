@@ -15,7 +15,7 @@ CDJs and DJM mixers over Pro DJ Link.
   cues and loops written back to the stick, quantize, slip, reverse, beat jump, MASTER TEMPO, KEY SHIFT and KEY SYNC
   and a measured scratch model; BEAT SYNC and MASTER over Pro DJ Link; playing from the other MDJ's stick over the
   LINK cable; and, opt-in with a token, a LAN debug shell.
-- **Shipped as an add-on, not as a new firmware.** The add-on image is Gemini's own 6.10 update file with our files
+- **Shipped as an add-on, not as a new firmware.** The add-on image is Gemini's own 6.10 update file with the add-on's files
   added to its initial RAM disk and one block appended to its `rc.local` start-up script. Gemini's kernel, boot path,
   stock player and its firmware updater stay exactly as they are.
 - **The tooling around it:** the image builders and their independent verifiers, the release gate `verify.sh`
@@ -55,14 +55,14 @@ CDJs and DJM mixers over Pro DJ Link.
 ## The safety design, in short
 - **Never brick the unit, soft or hard**, and never depend on opening it: that is the project's first rule.
   `docs/SAFETY.md` turns it into rules, and every rule names the check that enforces it.
-- **Gemini's boot stays in charge.** The add-on's start-up block only starts our checker in the background; the
+- **Gemini's boot stays in charge.** The add-on's start-up block only starts the add-on's checker in the background; the
   kernel, the stock app and its firmware updater are byte for byte Gemini's.
-- **Opt-in per stick.** Our player takes over only when a stick with an `MDJ_PLAYER` marker is in the unit at
+- **Opt-in per stick.** The player takes over only when a stick with an `MDJ_PLAYER` marker is in the unit at
   power-on. **Pull the stick and power-cycle, and the unit is a stock unit again.** `MDJ_STOCK` on a stick, or holding
   SHIFT + EJECT for 3 seconds while the player runs, hands the unit back to the stock app.
 - **Gemini's firmware can always go back on.** The stock app's SHIFT + USB update can flash Gemini's own 6.10 file at
-  any time, which removes everything of ours. Every image this project makes keeps that way back.
-- **Nothing persistent outside the stick.** Nothing of ours writes to the NAND flash, the fuses or the chip's other
+  any time, which removes everything this project added. Every image this project makes keeps that way back.
+- **Nothing persistent outside the stick.** Nothing this project runs on the unit writes to the NAND flash, the fuses or the chip's other
   persistent bits, reboots the unit, or writes under `/proc` or `/sys`; `firmware/brick_audit.py` checks this on the
   text of everything that runs on the unit, in every gate run.
 - **Only cleared images, only at their step.** An image may go on a unit only when `docs/RELEASES.md` lists its
@@ -101,7 +101,7 @@ Not yet: see the status. For testers, the procedure is `docs/BRINGUP.md`, step b
    |---|---|
    | none, or `MDJ_STOCK` | a stock unit |
    | `MDJ_NET` (its first line: a token of your choice) | a LAN debug shell beside the stock app: a root shell, so only on a network you trust, and remove it when done |
-   | `MDJ_PLAYER` | our player instead of the stock app; use a **copy** of your rekordbox stick (the player writes cues and settings back), with `MDJ_READONLY` at first |
+   | `MDJ_PLAYER` | the player instead of the stock app; use a **copy** of your rekordbox stick (the player writes cues and settings back), with `MDJ_READONLY` at first |
    | `MDJ_READONLY` | nothing is written to that stick |
    | `MDJ_DEBUG`, `MDJ_DIAG` | the read-only report, the first-boot diagnostics (bring-up) |
 
@@ -168,8 +168,9 @@ Corporation and its affiliates. This project is independent, and not affiliated 
 | `docs/RELEASES.md` | every firmware file by sha256: STOCK, CLEARED, WITHDRAWN, NEVER FLASH, TEST ONLY |
 | `docs/BRINGUP.md` | the procedure on the unit, step by step |
 | `docs/HARDWARE-ABI.md` | the control driver and the hardware, as read from the firmware |
-| `docs/FINDINGS.md` | the research log: the original findings and Addenda 58 on; how every fact was established |
+| `docs/FINDINGS.md` | the research log: the original findings and Addenda 90 on; how every fact was established |
 | `docs/FINDINGS-archive.md` | Addenda 1–57, closed, moved unchanged from `docs/FINDINGS.md` on 2026-11-15 |
+| `docs/FINDINGS-archive-2.md` | Addenda 58–89, closed, moved unchanged from `docs/FINDINGS.md` on 2026-12-17 |
 | `docs/images/`, `docs/reports/` | screenshots of the player (sim renders of the synthetic test track; those rendered from the owner's library are not in the public copy); the soak reports: 60 minutes, 4 hours, 80 seeds, 480 boots |
 | `firmware/` | making and checking `.gci` images (runs on the PC) |
 | `player/` | the replacement player and everything that runs on the unit with it: `src/`, `boot/`, `onbox/`, `tests/`, `bench/`, `gen/` (see `player/README.md`) |
@@ -226,7 +227,7 @@ To rebuild the images by hand, cross-build the ARM binaries first (see `verify.s
 `python3 firmware/build_instrument_fw.py cdmpnext_update_6.10.gci -o mdj_instrument_v2.gci --probe mdj_probe.armv5`
 and
 `python3 firmware/build_addon_fw.py cdmpnext_update_6.10.gci -o mdj_addon.gci --player mdj_player.armv5 --netd mdj_netd.armv5 --input-test mdj_input_test.armv5 --output-test mdj_output_test.armv5`.
-With zig 0.17.0, this tree gives `e4af1e2f…` and `f66d3ff7…`, the cleared images (`docs/RELEASES.md`).
+With zig 0.17.0, this tree gives `e4af1e2f…` and `5dd35a73…`, the cleared images (`docs/RELEASES.md`).
 
 ## History
 `docs/FINDINGS.md` is the log of how every fact was established, Addendum by Addendum (Addenda 1–57 in
@@ -262,7 +263,7 @@ AlphaTheta players and mixers, so an MDJ shares one tempo master with CDJs and D
 status and its beat packets at the moment each beat is heard (a small thread; kernel receive times for what arrives), and
 hands master over the protocol's way. Its codec rebuilds every packet of Deep Symmetry's CDJ-2000nexus and DJM-2000nexus
 captures byte for byte and replays their master handoffs as the real CDJ did, and a CDJ stand-in on a network of two
-namespaces (`tools/mdj_prolink_peer.py`) sees our beats within ~1 ms of its own. The library's tables now grow to the export
+namespaces (`tools/mdj_prolink_peer.py`) sees the player's beats within ~1 ms of its own. The library's tables now grow to the export
 instead of their caps (2.5 MB → 0.4 MB for the real stick), which brings a LINK session's locked RAM from 18.6 to 14.6 MB.
 Its independent review found a crash on BROWSE in an empty playlist view, an on-air tempo jump when a master stalls in a
 track load, a peer table that dropped the master on a crowded network, beat packets inside loops naming a beat never
