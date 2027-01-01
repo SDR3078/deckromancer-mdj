@@ -1,0 +1,33 @@
+MYSETTING.DAT byte 8, on_air_display: 80=0 81=1
+MYSETTING.DAT byte 9, lcd_brightness: 80=0 81=1 82=2 83=3 84=4 85=5
+MYSETTING.DAT byte 10, quantize: 80=0 81=1
+MYSETTING.DAT byte 11, auto_cue_level: 80=0 81=1 82=2 83=3 84=4 85=5 86=6 87=7 88=8
+MYSETTING.DAT byte 12, language: 80=0 81=1 82=2 83=3 84=4 85=5 86=6 87=7 88=8 89=9 8a=10 8b=11 8c=12 8d=13 8e=14 8f=15 90=16 91=17 92=18
+MYSETTING.DAT byte 14, jog_ring_brightness: 80=0 81=1 82=2
+MYSETTING.DAT byte 15, jog_ring_indicator: 80=0 81=1
+MYSETTING.DAT byte 16, slip_flashing: 80=0 81=1
+MYSETTING.DAT byte 20, disc_slot_illumination: 80=0 81=1 82=2
+MYSETTING.DAT byte 21, eject_lock: 80=0 81=1
+MYSETTING.DAT byte 22, sync_on: 80=0 81=1
+MYSETTING.DAT byte 23, play_mode: 80=0 81=1
+MYSETTING.DAT byte 24, quantize_beat: 80=0 81=1 82=2 83=3
+MYSETTING.DAT byte 25, hotcue_autoload: 80=0 81=1 82=2
+MYSETTING.DAT byte 26, hotcue_color: 80=0 81=1
+MYSETTING.DAT byte 29, needle_lock: 80=0 81=1
+MYSETTING.DAT byte 32, time_mode: 80=0 81=1
+MYSETTING.DAT byte 33, jog_mode: 80=0 81=1
+MYSETTING.DAT byte 34, auto_cue: 80=0 81=1
+MYSETTING.DAT byte 35, master_tempo: 80=0 81=1
+MYSETTING.DAT byte 36, tempo_range: 80=0 81=1 82=2 83=3
+MYSETTING.DAT byte 37, phase_meter: 80=0 81=1
+MYSETTING2.DAT byte 0, vinyl_speed_adjust: 80=0 81=1 82=2
+MYSETTING2.DAT byte 1, jog_display_mode: 80=0 81=1 82=2 83=3
+MYSETTING2.DAT byte 2, pad_button_brightness: 80=0 81=1 82=2 83=3 84=4
+MYSETTING2.DAT byte 3, jog_lcd_brightness: 80=0 81=1 82=2 83=3 84=4 85=5
+MYSETTING2.DAT byte 4, waveform_divisions: 80=0 81=1
+MYSETTING2.DAT byte 10, waveform: 80=0 81=1
+MYSETTING2.DAT byte 12, beat_jump: 80=0 81=1 82=2 83=3 84=4 85=5 86=6 87=7
+DEVSETTING.DAT byte 9, overview_waveform: 00=0 01=1 02=2
+DEVSETTING.DAT byte 10, waveform_color: 00=0 01=1 02=2 03=3 04=4
+DEVSETTING.DAT byte 12, key_display: 00=0 01=1 02=2
+DEVSETTING.DAT byte 13, waveform_position: 00=0 01=1 02=2

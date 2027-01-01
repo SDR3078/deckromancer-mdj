@@ -202,7 +202,7 @@ def run_boot(i, w, T, B, CKSH, mock):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--boots", type=int, default=200); ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--jobs", type=int, default=2); ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--jobs", type=int, default=2); ap.add_argument("--keep", action="store_true", help="its folder stays, as it does after a failure")
     ap.add_argument("--only", type=int, action="append", help="run only these boot numbers of the seed's sequence (to replay a failure); implies --keep")
     a = ap.parse_args()
     if a.only: a.keep = True
@@ -223,7 +223,7 @@ def main():
             elif os.environ.get("BOOT_SOAK_VERBOSE"): print(f"  ok   boot {i}: {end} after {len(starts)} start(s) ({dt:.1f} s)")
     print(f"   outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(ends.items())))
     print(f"{'BOOT SOAK PASSED' if not fails else 'BOOT SOAK FAILED'}: {len(sel) - fails}/{len(sel)} boots matched the model in {time.time()-t0:.0f} s, {fails} failure(s)")
-    if not a.keep: shutil.rmtree(T, ignore_errors=True)
+    if not a.keep and not fails: shutil.rmtree(T, ignore_errors=True)
     else: print(f"   kept: {T}")
     sys.exit(fails)
 

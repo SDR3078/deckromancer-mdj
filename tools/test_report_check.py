@@ -86,7 +86,7 @@ mtd0: copy #0 at 0x300000, copy #1 at 0x1A80000, equal available sizes):
      all of the active kind and then all of the other, and hrtimer_interrupt with ticks' .resolution only, each
      "unclear"; a .resolution or an event_handler line in another form, "unreadable").
   In all 123 checks (A 7, A2 1, B 1, C 4, D 13, E 16, F 44, G 10, H 13, I 14). The last line gives the count when every
-  check passes, "REPORT CHECK TESTS PASSED (123 checks)", and leg 113 of verify.sh pins that line; each list of cases
+  check passes, "REPORT CHECK TESTS PASSED (123 checks)", and verify.sh's report.check pins that line; each list of cases
   that one check runs is pinned by its length: D's 96 bits, 18 read cases and 12 regs.txt texts; F's 56 refused and 2
   accepted layouts and its 3 "!=" dumps; G's 8 dumps and H's 12, 5 and 7 of them in the factory layout; I's 6 operating
   points from the PLL (454.74 MHz twice, with two EMI clocks; the 24 MHz state is a check of its own), 29 edge cases,

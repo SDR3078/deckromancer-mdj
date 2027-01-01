@@ -28,7 +28,7 @@ usage: prolink_interop.py [--arm|--tsan] PLAYER STICK WORKDIR   (root: namespace
          dropped in a slow session (3 allowed), a counted beat 140 ms from one received (150 ms), a beat received twice 0.4 beat apart
          (half a beat; Addendum 58 seventh review gate-10); and, since its eighth review (gate-5), a counted beat that is neither near
          one player 2 received nor inside a gap of its stream, one with no posting in the trace, and a gap of 1.58 beats. What the
-         selftest's counts pin, and what they do not, is in selftest()'s docstring; the gate leg's text and player/README.md's row say
+         selftest's counts pin, and what they do not, is in selftest()'s docstring; the check's text in docs/gate-checks.md says
          the same)
        prolink_interop.py --check [--arm|--tsan] WORKDIR   (no root: every check above again on a session already run, its WORKDIR's
          net.out and peer.jsonl)
@@ -43,6 +43,9 @@ import bisect, json, os, re, shutil, statistics, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)                                             # (python3 -I leaves the script's folder off the path)
+sys.dont_write_bytecode = True                                       # (and ignores PYTHONDONTWRITEBYTECODE)
+import netns_pair                                                    # noqa: E402
 SUPERSEDED_MAX = 1                                                   # beats superseded unsent allowed in a session, in every mode (review F8)
 STATS = re.compile(r"(\d+) without a kernel time; beats sent (\d+), late \(> 2 ms\) (\d+), dropped (\d+), latest (\d+) us; superseded unsent (\d+), held (\d+)")
 POSTED = re.compile(r"^sim: beat (-?\d+) \(\d/4\) due (\d+) us")
@@ -287,7 +290,7 @@ def check(w, arm, tsan, rc):
     if n:
         need(n["nots"] == 0 or arm, f"{n['nots']} datagram(s) without a kernel receive time")
     if fails:
-        print("PRO DJ LINK INTEROP FAILED:")
+        print(f"PRO DJ LINK INTEROP FAILED ({netns_pair.IN_REAL_TIME}):")
         for f in fails:
             print("  " + f)
         return len(fails)
@@ -320,25 +323,25 @@ def main():
         print("prolink_interop: needs root, unshare and nsenter (network namespaces): skipped"); return 77
     shutil.rmtree(w, ignore_errors=True); os.makedirs(os.path.join(w, "sysnet", "eth0")); os.makedirs(os.path.join(w, "shots"))
     shutil.copytree(stick, os.path.join(w, "stick"), symlinks=True)
-    pair = [sys.executable, "-I", os.path.join(HERE, "netns_pair.py")]
-    subprocess.run(pair + ["up", "mdjA", "mdjB"], check=True)        # (a failed `up` takes down what it made)
+    na, nb = netns_pair.own_names("mdjA", "mdjB")
+    netns_pair.up(na, nb)                                            # (a failed `up` takes down what it made)
     peer = None
     try:
         with open(os.path.join(w, "peer.out"), "w") as po:
-            peer = subprocess.Popen(["nsenter", "--net=/run/netns/mdjB", sys.executable, "-I", os.path.join(ROOT, "tools", "mdj_prolink_peer.py"), "--iface", "eth0",
+            peer = subprocess.Popen(["nsenter", f"--net={netns_pair.ns_path(nb)}", sys.executable, "-I", os.path.join(ROOT, "tools", "mdj_prolink_peer.py"), "--iface", "eth0",
                                      "--number", "2", "--json", os.path.join(w, "peer.jsonl"), "player", "--bpm", "128", "--master", "--seconds", "32", "--request-at", "24"],
                                     stdout=po, stderr=subprocess.STDOUT)
             time.sleep(0.3)
             with open(os.path.join(w, "net.out"), "w") as so:
                 env = dict(os.environ, MDJ_SIM_TRACE="1")
-                sim = subprocess.run(["nsenter", "--net=/run/netns/mdjA"] + (["qemu-arm-static", "-strace", "-D", os.path.join(w, "net.strace")] if arm else []) + [player, "--sim", os.path.join(w, "net.raw"), os.path.join(HERE, "testdata", "sim_prolink.txt"),
+                sim = subprocess.run(["nsenter", f"--net={netns_pair.ns_path(na)}"] + (["qemu-arm-static", "-strace", "-D", os.path.join(w, "net.strace")] if arm else []) + [player, "--sim", os.path.join(w, "net.raw"), os.path.join(HERE, "testdata", "sim_prolink.txt"),
                                       "--stick", os.path.join(w, "stick"), "--shots", os.path.join(w, "shots"), "--net", os.path.join(w, "sysnet")],
                                      stdout=so, stderr=subprocess.STDOUT, env=env, cwd=os.path.dirname(HERE), timeout=120)
             peer.wait(timeout=60)
     finally:
         if peer is not None and peer.poll() is None:                      # (the sim timed out or failed: the stand-in does not outlive the run — review note)
             peer.kill(); peer.wait()
-        subprocess.run(pair + ["down", "mdjA", "mdjB"])
+        netns_pair.down(na, nb)
     return check(w, arm, tsan, sim.returncode)
 
 

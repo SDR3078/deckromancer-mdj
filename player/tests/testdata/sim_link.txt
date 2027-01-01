@@ -1,7 +1,8 @@
 # ms  event  args — LINK (Addendum 53): the other player's stick over the loopback file service (--link-serve DIR PORT --link-peer PORT):
 #                  LINK fetches its export.pdb and browses it; LOAD 522 streams track B from it (mdj_fopen -> TCP); the audio must equal a local load.
 #                  Back to our own stick and LINK again: the peer's library is unchanged (STAT: same mtime), so it is not fetched a second time.
-#                  (LINK runs the library job on its worker thread; the sim waits for it.)
+#                  (LINK runs the library job on its worker thread; the sim waits for it.) Since test player 6i LINK and UNLINK are the LINK and USB
+#                  buttons' function (the source picked: FINDINGS Addendum 96 §1); verify.sh's local reference runs this without them.
 0     LINK
 100   SHOT  link_browse.ppm
 200   LOAD  522

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """check_pins_test.py — release/check_pins.py on synthetic trees (release A60, FINDINGS Addendum 87 §3): the full tree and the
-public copy (maint/github/PUBLISH.md in the private tree: HANDOVER.md, docs/DECISIONS.md and maint/ left out, the agent files
-AGENTS.md, CLAUDE.md and release/REVIEW_PROMPT.md by default, the guide docs/DEVELOPING.md added), each consistent and with one
+public copy (maint/github/PUBLISH.md in the private tree: STATUS.md, HANDOVER.md, docs/DECISIONS.md and maint/ left out, and the
+agent files AGENTS.md, CLAUDE.md and release/REVIEW_PROMPT.md by default; a THIRD-PARTY.md at its top), each consistent and with one
 fault planted at a time. Every case runs the check_pins.py beside this file as a program (python3 -I -B check_pins.py ROOT) and
 wants its exit code and a phrase of its output:
-  - the full tree: consistent; a maintainer file missing (AGENTS.md, HANDOVER.md, both) refused, also where the tree has a guide
-    or lacks only some of what the public copy leaves out (docs/DECISIONS.md or maint/ still there, or no guide), and a public
-    copy with HANDOVER.md put back; AGENTS.md's and HANDOVER.md's checks still made (a WITHDRAWN hash on an AGENTS.md
-    line that does not say so, a pinned hash on a HANDOVER.md line without CLEARED, the add-on's full hash gone from HANDOVER.md);
+  - the full tree: consistent; a maintainer file missing (AGENTS.md, HANDOVER.md, STATUS.md, all three) refused, also where the tree
+    lacks only some of what the public copy leaves out (docs/DECISIONS.md or maint/ still there), or all of it and has no
+    THIRD-PARTY.md at its top (a main tree that lost its private files, with and without AGENTS.md), and a public copy with
+    HANDOVER.md or STATUS.md put back; a tree of either kind without the guide refused; the checks of AGENTS.md, HANDOVER.md, STATUS.md and the guide still made (a
+    WITHDRAWN hash on a line of each that does not say so, a pinned hash on a line of STATUS.md or HANDOVER.md without CLEARED, the
+    full hash of either image gone from STATUS.md);
   - the public copy: consistent, without the agent files and with AGENTS.md kept (then read as in the full tree, a fault in it
     found); every other document's checks still made: a stale pin in README.md, docs/SAFETY.md's or docs/BRINGUP.md's quote
     gone, verify.sh's PASS text or its V3_SHA line gone, two CLEARED add-on rows, a CLEARED row with another hash, a row NOT
@@ -16,7 +18,7 @@ wants its exit code and a phrase of its output:
 The trees hold stand-in hashes (sha256 of a label), never the real pins, so the test passes in the full tree and in the public
 copy alike, whatever is pinned. Nothing is written outside WORK_DIR.
 usage: python3 -I -B release/check_pins_test.py [WORK_DIR]   (WORK_DIR: new, removed after; default: a temporary one)
-  -> one line per case, then "CHECK_PINS TESTS PASSED: 27 cases" (exit 0), or the failures and a count (exit 1)"""
+  -> one line per case, then "CHECK_PINS TESTS PASSED: 36 cases" (exit 0), or the failures and a count (exit 1)"""
 import hashlib, os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,56 +37,78 @@ FULL = {
     "README.md": f"This tree gives `{V2[:8]}…` and `{V3[:8]}…`, the cleared images.\n",
     "docs/SAFETY.md": f"The order of flashes: `{V2[:8]}…{V2[-4:]}`, then `{V3[:8]}…{V3[-4:]}`.\n",
     "docs/BRINGUP.md": f"The instrumentation image: {V2}\nThe add-on: {V3}\n",
-    "HANDOVER.md": f"| the instrumentation image | {V2} | CLEARED |\n| the add-on | {V3} | CLEARED |\n"
-                   f"The add-on before it, `{OLD3[:8]}…`, is withdrawn.\n",
+    "docs/DEVELOPING.md": "The developer guide: the toolchain, the gate, the release process.\n",
+    "STATUS.md": f"| the instrumentation image | {V2} | CLEARED |\n| the add-on | {V3} | CLEARED |\n"
+                 f"The add-on before it, `{OLD3[:8]}…`, is withdrawn.\n",
+    "HANDOVER.md": "The people, the machines, the open items.\n",
     "AGENTS.md": "The working rules.\n",
     "CLAUDE.md": "@AGENTS.md\n",
     "release/REVIEW_PROMPT.md": "The independent review's prompt.\n",
     "docs/DECISIONS.md": "| Q1 | a question | an answer |\n",
     "maint/README.md": "The maintainer's tools.\n",
 }
-LEFT_OUT = ["HANDOVER.md", "AGENTS.md", "CLAUDE.md", "release/REVIEW_PROMPT.md", "docs/DECISIONS.md", "maint"]
-GUIDE = {"docs/DEVELOPING.md": "The developer guide: the toolchain, the gate, the release process.\n"}
+LEFT_OUT = ["STATUS.md", "HANDOVER.md", "AGENTS.md", "CLAUDE.md", "release/REVIEW_PROMPT.md", "docs/DECISIONS.md", "maint"]
 
 def public(**more):
-    """the public copy: the full tree less what the export leaves out, with the guide"""
+    """the public copy: the full tree less what the export leaves out, with the list of licences at its top"""
     t = {k: v for k, v in FULL.items() if not any(k == p or k.startswith(p + "/") for p in LEFT_OUT)}
-    t.update(GUIDE); t.update(more); return t
+    t["THIRD-PARTY.md"] = "The vendored code and its licences.\n"
+    t.update(more); return t
 def without(t, *paths): return {k: v for k, v in t.items() if not any(k == p or k.startswith(p + "/") for p in paths)}
 def edit(t, path, old, new):
     assert t[path].count(old) == 1, (path, old)
     return dict(t, **{path: t[path].replace(old, new)})
 
 CASES = [  # (name, tree, exit code, a phrase its output must hold)
-    ("the full tree, consistent", FULL, 0, "(verify.sh, docs/RELEASES.md, README.md, docs/SAFETY.md, docs/BRINGUP.md, HANDOVER.md, AGENTS.md)"),
+    ("the full tree, consistent", FULL, 0, "(verify.sh, docs/RELEASES.md, README.md, docs/SAFETY.md, docs/BRINGUP.md, docs/DEVELOPING.md, STATUS.md, HANDOVER.md, AGENTS.md)"),
     ("the full tree without AGENTS.md: refused", without(FULL, "AGENTS.md"), 1,
      "AGENTS.md: missing, and this tree is not the public copy"),
     ("the full tree without HANDOVER.md: refused", without(FULL, "HANDOVER.md"), 1,
      "HANDOVER.md: missing, and this tree is not the public copy"),
-    ("the full tree without both, a guide added: refused (docs/DECISIONS.md, maint/ there)",
-     dict(without(FULL, "HANDOVER.md", "AGENTS.md"), **GUIDE), 1, "HANDOVER.md and AGENTS.md: missing, and this tree is not the public copy, the only one that may leave them out (docs/DECISIONS.md is there; maint is there)"),
+    ("the full tree without STATUS.md: refused", without(FULL, "STATUS.md"), 1,
+     "STATUS.md: missing, and this tree is not the public copy"),
+    ("the full tree without the three: refused (docs/DECISIONS.md, maint/ there)",
+     without(FULL, "STATUS.md", "HANDOVER.md", "AGENTS.md"), 1, "STATUS.md and HANDOVER.md and AGENTS.md: missing, and this tree is not the public copy, the only one that may leave them out (docs/DECISIONS.md is there; maint is there; THIRD-PARTY.md is not)"),
+    ("the full tree without the guide: refused", without(FULL, "docs/DEVELOPING.md"), 1, "docs/DEVELOPING.md: missing"),
     ("all the copy leaves out gone but docs/DECISIONS.md: refused",
      dict(public(), **{"docs/DECISIONS.md": FULL["docs/DECISIONS.md"]}), 1, "(docs/DECISIONS.md is there)"),
     ("all the copy leaves out gone but maint/: refused", dict(public(), **{"maint/README.md": FULL["maint/README.md"]}), 1,
      "(maint is there)"),
-    ("all the copy leaves out gone, but no guide: refused", without(public(), "docs/DEVELOPING.md"), 1,
-     "(docs/DEVELOPING.md is not)"),
+    ("all the copy leaves out gone, but no THIRD-PARTY.md at the top: refused", without(public(), "THIRD-PARTY.md"), 1,
+     "(THIRD-PARTY.md is not)"),
+    ("the full tree that lost its private files (STATUS.md, HANDOVER.md, docs/DECISIONS.md, maint/): refused, not taken for the copy",
+     without(FULL, "STATUS.md", "HANDOVER.md", "docs/DECISIONS.md", "maint"), 1,
+     "STATUS.md and HANDOVER.md: missing, and this tree is not the public copy, the only one that may leave them out (THIRD-PARTY.md is not)"),
+    ("the public copy without the guide: refused", without(public(), "docs/DEVELOPING.md"), 1, "docs/DEVELOPING.md: missing"),
+    ("the full tree with a THIRD-PARTY.md at its top: read as the full tree", dict(FULL, **{"THIRD-PARTY.md": "x\n"}), 0,
+     "docs/DEVELOPING.md, STATUS.md, HANDOVER.md, AGENTS.md)"),
     ("the public copy with HANDOVER.md put back: a full tree, AGENTS.md refused", dict(public(), **{"HANDOVER.md": FULL["HANDOVER.md"]}),
      1, "AGENTS.md: missing, and this tree is not the public copy, the only one that may leave them out (HANDOVER.md is there)"),
+    ("the public copy with STATUS.md in it: refused", dict(public(), **{"STATUS.md": FULL["STATUS.md"]}),
+     1, "AGENTS.md: missing, and this tree is not the public copy, the only one that may leave them out (STATUS.md is there)"),
     ("the full tree: AGENTS.md names the WITHDRAWN add-on on a line that does not say so",
      edit(FULL, "AGENTS.md", "The working rules.", f"The working rules; the add-on `{OLD3[:8]}…`."), 1,
      f"AGENTS.md:1: {OLD3[:8]}... is WITHDRAWN in docs/RELEASES.md, and this line doesn't say so"),
+    ("the full tree: the guide names the WITHDRAWN add-on on a line that does not say so",
+     edit(FULL, "docs/DEVELOPING.md", "The developer guide:", f"The developer guide, for the add-on `{OLD3[:8]}…`:"), 1,
+     f"docs/DEVELOPING.md:1: {OLD3[:8]}... is WITHDRAWN in docs/RELEASES.md, and this line doesn't say so"),
     ("the full tree: HANDOVER.md names the pinned add-on without CLEARED",
-     edit(FULL, "HANDOVER.md", f"| the add-on | {V3} | CLEARED |", f"| the add-on | {V3} | the newest |"), 1,
-     "HANDOVER.md:2: names a pinned image without saying CLEARED"),
-    ("the full tree: HANDOVER.md without the add-on's full hash",
-     edit(FULL, "HANDOVER.md", f"| the add-on | {V3} | CLEARED |", f"| the add-on | `{V3[:8]}…` | CLEARED |"), 1,
-     f"HANDOVER.md: does not quote the pinned image as '{V3}'"),
+     edit(FULL, "HANDOVER.md", "the open items.", f"the open items, and the add-on {V3}."), 1,
+     "HANDOVER.md:1: names a pinned image without saying CLEARED"),
+    ("the full tree: STATUS.md names the pinned add-on without CLEARED",
+     edit(FULL, "STATUS.md", f"| the add-on | {V3} | CLEARED |", f"| the add-on | {V3} | the newest |"), 1,
+     "STATUS.md:2: names a pinned image without saying CLEARED"),
+    ("the full tree: STATUS.md without the add-on's full hash",
+     edit(FULL, "STATUS.md", f"| the add-on | {V3} | CLEARED |", f"| the add-on | `{V3[:8]}…` | CLEARED |"), 1,
+     f"STATUS.md: does not quote the pinned image as '{V3}'"),
+    ("the full tree: STATUS.md without the instrumentation image's full hash",
+     edit(FULL, "STATUS.md", f"| the instrumentation image | {V2} | CLEARED |", f"| the instrumentation image | `{V2[:8]}…` | CLEARED |"), 1,
+     f"STATUS.md: does not quote the pinned image as '{V2}'"),
     ("the public copy, consistent", public(), 0,
-     "(verify.sh, docs/RELEASES.md, README.md, docs/SAFETY.md, docs/BRINGUP.md, docs/DEVELOPING.md; the public copy: HANDOVER.md and AGENTS.md are not in it)"),
+     "(verify.sh, docs/RELEASES.md, README.md, docs/SAFETY.md, docs/BRINGUP.md, docs/DEVELOPING.md; the public copy: STATUS.md, HANDOVER.md and AGENTS.md are not in it)"),
     ("the public copy with the agent files kept: AGENTS.md read", public(**{"AGENTS.md": FULL["AGENTS.md"], "CLAUDE.md": FULL["CLAUDE.md"],
      "release/REVIEW_PROMPT.md": FULL["release/REVIEW_PROMPT.md"]}), 0,
-     "(verify.sh, docs/RELEASES.md, README.md, docs/SAFETY.md, docs/BRINGUP.md, AGENTS.md, docs/DEVELOPING.md; the public copy: HANDOVER.md is not in it)"),
+     "(verify.sh, docs/RELEASES.md, README.md, docs/SAFETY.md, docs/BRINGUP.md, docs/DEVELOPING.md, AGENTS.md; the public copy: STATUS.md, HANDOVER.md are not in it)"),
     ("the public copy with AGENTS.md kept: the WITHDRAWN add-on on a line of it that does not say so",
      public(**{"AGENTS.md": f"The working rules; the add-on `{OLD3[:8]}…`.\n"}), 1,
      f"AGENTS.md:1: {OLD3[:8]}... is WITHDRAWN in docs/RELEASES.md, and this line doesn't say so"),
@@ -122,7 +146,7 @@ CASES = [  # (name, tree, exit code, a phrase its output must hold)
      public(**{"docs/DEVELOPING.md": f"The developer guide; the test image {NF}.\n"}), 1,
      f"docs/DEVELOPING.md:1: {NF[:8]}... is **NEVER FLASH** in docs/RELEASES.md, and this line doesn't say so"),
     ("the public copy: the guide names it on a line that says never flash", public(**{"docs/DEVELOPING.md":
-     f"The developer guide; the test image {NF} (never flash it).\n"}), 0, "the public copy: HANDOVER.md and AGENTS.md are not in it"),
+     f"The developer guide; the test image {NF} (never flash it).\n"}), 0, "the public copy: STATUS.md, HANDOVER.md and AGENTS.md are not in it"),
 ]
 
 def main():

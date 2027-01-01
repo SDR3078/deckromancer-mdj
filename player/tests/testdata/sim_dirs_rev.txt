@@ -3,6 +3,8 @@
 0     LOAD    134
 500   PLAY
 1000  PUSH    -180 300
+# (test player 6i, DECISIONS Q274: a source opens on its categories, TRACK and PLAYLIST) TRACK opened first, as BROWSE's push on it: the list this scenario turns in
+1900  TRACKS
 2000  DELTAS  -30 0
 2100  DELTAS  12 0
 2200  SHOT    dirs.ppm

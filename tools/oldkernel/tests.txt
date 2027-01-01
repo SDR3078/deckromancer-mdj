@@ -1,0 +1,35 @@
+# The programs that run on the old kernel: NAME | how it is built | its arguments | the line that says it passed (a pattern for grep)
+# Built: "plain" with the player's headers alone; "whole" with the MP3 decoder too, as the tests that contain the player's source need it.
+# In the arguments {w} is a folder of the program's own, {d} the player's test data, {s} the made-up stick.
+# First the ones that ask the kernel something: threads and their priorities on the one processor, clocks and sleeps, sockets, files.
+# (This kernel sleeps in steps of 10 ms, the unit's in microseconds: how well a beat keeps its moment is measured elsewhere.
+# Left out, tried on 2026-12-22, for the same reason or for what the machine is: README.md.)
+atomics_test    | plain |                          | ALL ATOMICS TESTS PASSED
+beatclaim_test  | plain |                          | ^PASSED
+decprio_test    | plain |                          | ^PASSED
+decprio_test+shares | plain | --shares             | ^PASSED
+job_test        | plain |                          | ^PASSED
+aulog_test      | whole | {w}                      | ^PASSED
+aulog_test+lost | whole | {w} --lost               | ^PASSED
+linkreply_test  | plain | {w} 27244                | ^PASSED
+link_test       | plain | {w}                      | ^PASSED
+prolink_test    | plain |                          | ^PASSED
+loadoff_test    | whole | {s} {w}                  | ^PASSED
+loadoff_test+sync | whole | {s} {w} sync           | ^PASSED
+stick_test      | plain |                          | ALL STICK TESTS PASSED
+# The new sync, by its own clock and by the kernel's slow one
+clockreal_test  | here  |                          | ^PASSED
+tclk_test       | plain |                          | ^PASSED
+beatclk_test    | plain |                          | ^PASSED
+grid_test       | plain |                          | ^PASSED
+sync_test       | plain |                          | ^PASSED
+syncdeck_test   | whole | {w}                      | ^PASSED
+syncclock_test  | whole | {w}                      | ^PASSED
+# Damaged files, and what the unit's processor makes of the rest
+parts_test      | plain | {w}                      | ^PASSED
+limits_test     | whole | {w} {d}                  | ^PASSED
+libcut_test     | whole | {w}                      | ^PASSED
+outclock_test   | plain |                          | ^PASSED
+deck_test       | plain |                          | ALL DECK TESTS PASSED
+keylock_test    | plain |                          | KEYLOCK TEST PASSED
+src_test        | whole |                          | ALL SRC TESTS PASSED

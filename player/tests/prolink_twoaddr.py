@@ -3,7 +3,7 @@
 its DHCP lease and, from zcip, a link-local 169.254/16 address; it announced on the first, then on the second, and logged its number
 "gone (another device claims it)" with no other device on the network).
 
-Two network namespaces joined by a cable (tests/netns_pair.py, mdj2A and mdj2B, not prolink_interop.py's pair): the player's eth0 on
+Two network namespaces joined by a cable (tests/netns_pair.py, mdj2A and mdj2B with this process's number, a pair of its own): the player's eth0 on
 192.168.77.1/24 (as from DHCP), tools/mdj_prolink_peer.py listening as player 4 on 192.168.77.2/24 (a CDJ on the DHCP network). The sim
 (--net, tests/testdata/sim_twoaddr.txt) plays track A (row 134) for 22 s. At 6 s the test gives the player's eth0 two more addresses: 169.254.77.1/16
 with scope link, as the stock /zcip.script adds one (`ip address add ... scope link`: the kernel lists it first, and SIOCGIFADDR, the
@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)                                             # (python3 -I leaves the script's folder off the path)
 sys.dont_write_bytecode = True                                       # (and ignores PYTHONDONTWRITEBYTECODE: no __pycache__ in the tree, which the gate checks)
 import netns_pair                                                    # noqa: E402
-NA, NB = "mdj2A", "mdj2B"
+NA, NB = netns_pair.own_names("mdj2A", "mdj2B")
 DHCP, PEER, LL, OTHER = "192.168.77.1", "192.168.77.2", "169.254.77.1", "192.168.78.1"
 OWN = re.compile(r"(\d+) datagrams of ours from another of our addresses")
 
@@ -81,7 +81,7 @@ def check(w, tsan, rc):
     gone = [r for r in pj if r["ev"] == "device_gone" and r.get("number") == 1]
     need(not gone, f"player 4 lost player 1 at {[r['t'] for r in gone]} s")
     if fails:
-        print("PRO DJ LINK TWO ADDRESSES FAILED:")
+        print(f"PRO DJ LINK TWO ADDRESSES FAILED ({netns_pair.IN_REAL_TIME}):")
         for f in fails:
             print("  " + f)
         return len(fails)

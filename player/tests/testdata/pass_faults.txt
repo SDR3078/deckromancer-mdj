@@ -1,0 +1,886 @@
+# pass_faults.txt — what tests/pass_faults.py breaks in the pass of the main loop, and in the way into it and out of it, one thing at a time:
+# tests/pass_test.c must notice each, tests/ways_test.py the W's, and tests/savejob_test.c the J's (release A65, FINDINGS Addendum 108 §7 and §10, and
+# Addendum 111). How a block is written: testdata/deck_faults.txt says it at its head. The third word of a W is the ways to go.
+#   U the unit's pass, its flag files, its look at the stick   P what every pass does   S the screen's part of it   D the deck without its stick
+#   W the start and the end: what the way back to the stock app rests on (docs/SAFETY.md B3, D2)   J what is written to the stick, beside all that
+
+== U1_input pass_test -
+the keys are not taken
+in app_unit_pass
+- app_input_pass(a,l->kfd,t,&l->last);
+
+== U2_flags pass_test -
+the flag files are not looked at
+in app_unit_pass
+- app_unit_flags(a,t);
+
+== U3_stick pass_test -
+the stick is not looked at
+in app_unit_pass
+- app_unit_stick(a,l,t);
+
+== U4_heart pass_test -
+no heartbeat
+in app_unit_pass
+- app_heartbeat(a);
+
+== U5_pass pass_test -
+nothing behind the keys
+in app_unit_pass
+- app_pass(a,l,t);
+
+== U6_rest pass_test -
+no rest: the main loop takes the whole processor
+in app_unit_pass
+- usleep(2000);
+
+== U7_longer pass_test -
+it rests for 20 ms
+in app_unit_pass
+- usleep(2000);
++ usleep(20000);
+
+== U8_stale pass_test -
+the keys get the time of the pass before
+in app_unit_pass
+- app_input_pass(a,l->kfd,t,&l->last);
++ app_input_pass(a,l->kfd,l->last,&l->last);
+
+== U9_always pass_test -
+the pass reads /dev/keyb beside the reader
+in app_input_pass
+- if(!a->inp.rd_thread&&kfd>=0){
++ if(kfd>=0){
+
+== U10_never pass_test -
+nobody reads /dev/keyb where there is no reader
+in app_input_pass
+- int r=read(kfd,rec,MDJ_KEYB_REC);
++ int r=0;
+
+== U11_mailbox pass_test -
+what the reader has posted stays there
+in app_input_pass
+- app_input_drain(a);
+
+== U12_back pass_test -
+the decoder is not told that the deck plays backwards
+in app_input_drain
+- MDJ_STORE(a->dec.dprio.back,a->dk.deck&&mdj_deck_back(a->dk.deck));
+
+== F1_every pass_test -
+the flag files are looked at with each pass
+in app_unit_flags
+- if(t-a->rec.jr_poll_us<100000)
+- return;
+
+== F2_seldom pass_test -
+... once a second
+in app_unit_flags
+- if(t-a->rec.jr_poll_us<100000)
++ if(t-a->rec.jr_poll_us<1000000)
+
+== F3_noted pass_test -
+that they were looked at is not noted
+in app_unit_flags
+- a->rec.jr_poll_us=t;
+
+== F4_jogrec pass_test -
+the jog's recorder has no look at its flag
+in app_unit_flags
+- app_jogrec_poll(a,access(MDJ_JR_FLAG,F_OK)==0,MDJ_JR_OUT);
+
+== F6_framerec pass_test -
+the per-frame record has no look at its flag
+in app_unit_flags
+- app_framerec_poll(a,access(MDJ_FR_FLAG,F_OK)==0,MDJ_FR_OUT);
+
+== K1_every pass_test -
+the stick is looked at with each pass
+in app_unit_stick
+- if(t-l->last_stick<=1000000)
+- return;
+
+== K2_seldom pass_test -
+... every ten seconds
+in app_unit_stick
+- if(t-l->last_stick<=1000000)
++ if(t-l->last_stick<=10000000)
+
+== K3_noted pass_test -
+that it was looked at is not noted
+in app_unit_stick
+- l->last_stick=t;
+
+== K4_out pass_test -
+a stick that is out is not noticed
+in app_unit_stick
+- if(a->usb.stick_present&&!app_stick_probe(a))
++ if(0)
+
+== K5_unmounted pass_test -
+a mount that has gone is not noticed
+in app_unit_stick
+- else if(a->usb.stick_present&&a->usb.stick_dev[0]&&path_is_mountpoint(a->usb.stick)==0)
++ else if(0)
+
+== K8_unasked pass_test -
+a second mount is laid over one that nobody can tell to be there
+in app_unit_stick
+- else if(a->usb.stick_present&&a->usb.stick_dev[0]&&path_is_mountpoint(a->usb.stick)==0)
++ else if(a->usb.stick_present&&a->usb.stick_dev[0]&&path_is_mountpoint(a->usb.stick)!=1)
+
+== K9_once pass_test -
+a stick without a library is looked at once, and never again
+in app_unit_stick
+- else if(!a->nav.have_lib)
++ else if(!a->usb.stick_present)
+
+== K6_new pass_test -
+a new stick is not looked for
+in app_unit_stick
+- app_mount_stick(a);
+
+== K7_log pass_test -
+the log grows without an end
+in app_unit_stick
+- app_log_cap();
+
+== P1_dry pass_test -
+the deck is not paused when its sound has run out with the stick
+in app_pass
+- app_stick_dry(a);
+
+== P2_ended pass_test -
+the track's end is not seen to
+in app_pass
+- app_track_ended(a);
+
+== P3_network pass_test -
+no network step
+in app_pass
+- app_sync_step(a,t);
+
+== P4_link pass_test -
+a LINK job's result is not taken
+in app_pass
+- app_link_poll(a);
+
+== P5_screen pass_test -
+no screen
+in app_pass
+- app_pass_screen(a,l,t);
+
+== P6_minute pass_test -
+the minute's lines with each pass
+in app_pass
+- if(t-a->proc.min_log_us>60000000){
++ if(1){
+
+== P7_minutenoted pass_test -
+... and without an end
+in app_pass
+- a->proc.min_log_us=t;
+
+== P8_minutelog pass_test -
+the reader's line does not come
+in app_pass
+- app_minute_log(a);
+
+== P9_mirrorlog pass_test -
+the mirror's line does not come
+in app_pass
+- app_mirror_log(a);
+
+== P10_ring pass_test -
+the jog's display with each pass
+in app_pass
+- if(t-a->ui.last_jog_us>40000){
++ if(1){
+
+== P11_ringnoted pass_test -
+that it was drawn is not noted
+in app_pass
+- a->ui.last_jog_us=t;
+
+== P12_noring pass_test -
+the jog's display stands still
+in app_pass
+- app_jog(a,t);
+
+== P13_settings pass_test -
+a changed setting is written at once
+in app_pass
+- if(a->cfg.set.dirty&&t-a->cfg.set.dirty_since_us>2000000&&app_save_may(a,t-a->cfg.set.dirty_since_us))
++ if(a->cfg.set.dirty&&app_save_may(a,t-a->cfg.set.dirty_since_us))
+
+== P14_nosettings pass_test -
+a changed setting is not written
+in app_pass
+- app_settings_flush(a);
+
+== P15_nocues pass_test -
+changed cue points are not written
+in app_pass
+- app_cue_tick(a,t);
+
+== P23_eachpass pass_test -
+... or looked at with every pass, 500 times a second
+in app_pass
+- if((l->frame&15)==0)
++ if(1)
+
+== P16_underrun pass_test -
+no longer buffer after an underrun
+in app_pass
+- app_audio_step(a,t);
+
+== P17_nosound pass_test -
+the screen does not say that there is no sound
+in app_pass
+- app_au_lost_show(a);
+
+== P18_lines pass_test -
+the audio thread's lines are not printed
+in app_pass
+- app_au_take();
+
+== P19_refused pass_test -
+nobody says that the audio thread was refused its priority
+in app_pass
+- app_au_rt_say();
+
+== P20_unsaid pass_test -
+nobody says that the reader had something to say
+in app_pass
+- app_rd_say();
+
+== P21_hurry pass_test -
+the decoder is not made to hurry
+in app_pass
+- if(MDJ_LOAD(a->dec.dec_run))
+- mdj_decprio_kick(&a->dec.dprio,mdj_pcm_urgent(&a->dec.win),a->dec.win.want,a->dec.win.base,a->dec.win.len,a->dec.win.total);
+
+== P22_nothread pass_test -
+a thread is raised that does not run
+in app_pass
+- if(MDJ_LOAD(a->dec.dec_run))
++ if(1)
+
+== S1_gate pass_test -
+a gate of its own, which does not know of a measured refresh
+in app_pass_screen
+- if(mdj_fb_due(&a->ui.fb,t,l->last_ui)){
++ if(t-l->last_ui>40000){
+
+== S2_equal pass_test -
+... or takes 40 ms for more than 40
+in app_pass_screen
+- if(mdj_fb_due(&a->ui.fb,t,l->last_ui)){
++ if(t-l->last_ui>=40000){
+
+== S3_noted pass_test -
+that a frame was drawn is not noted
+in app_pass_screen
+- l->last_ui=t;
+
+== S16_fromitsend pass_test -
+the next frame counts from where the last one ended
+in app_pass_screen
+- mdj_fb_flip(&a->ui.fb);
++ mdj_fb_flip(&a->ui.fb);
++ l->last_ui=mdj_now_us();
+
+== S4_draw pass_test -
+the frame is not drawn
+in app_pass_screen
+- app_draw(a,&a->ui.fb);
+
+== S5_flip pass_test -
+the frame does not reach the panel
+in app_pass_screen
+- mdj_fb_flip(&a->ui.fb);
+
+== S6_lights pass_test -
+the lights with every second frame
+in app_pass_screen
+- if((l->frame++&3)==0||a->ui.lamp_fast)
++ if((l->frame++&1)==0||a->ui.lamp_fast)
+
+== S7_nolights pass_test -
+no lights
+in app_pass_screen
+- if((l->frame++&3)==0||a->ui.lamp_fast)
+- app_leds(a);
++ l->frame++;
+
+== S17_slowlight pass_test -
+a light that blinks fast is seen to with every fourth frame alone
+in app_pass_screen
+- if((l->frame++&3)==0||a->ui.lamp_fast)
++ if((l->frame++&3)==0)
+
+== S8_retry pass_test -
+the refresh is not measured again
+in app_pass_screen
+- app_fb_retry(a,t);
+
+== S9_retrybefore pass_test -
+... or with every pass, whether a frame was drawn or not
+in app_pass_screen
+- if(!a->ui.have_fb)
+- return;
++ if(!a->ui.have_fb)
++ return;
++ app_fb_retry(a,t);
+
+== S10_record pass_test -
+the per-frame record gets no frame
+in app_pass_screen
+- if(a->rec.fr.on)
+- app_fr_end(a,&a->ui.fb);
+
+== S11_minute pass_test -
+the line about the frames with each pass
+in app_pass_screen
+- a->ui.fb_log_us=t;
+
+== S12_nominute pass_test -
+no line about the frames
+in app_pass_screen
+- app_fb_log(a,0);
+
+== S13_noscreen pass_test -
+a unit without a screen is drawn on
+in app_pass_screen
+- if(!a->ui.have_fb)
+- return;
+
+== S14_second pass_test -
+a second gate in front of the pass, and frames of its own
+in app_unit_pass
+- app_input_pass(a,l->kfd,t,&l->last);
++ app_input_pass(a,l->kfd,t,&l->last);
++ if(l->last_ui+40000<t){
++ l->last_ui=t;
++ app_draw(a,&a->ui.fb);
++ mdj_fb_flip(&a->ui.fb);
++ }
+
+== S15_retryearly pass_test -
+the refresh is measured before the flip
+in app_pass_screen
+- app_draw(a,&a->ui.fb);
+- mdj_fb_flip(&a->ui.fb);
++ app_draw(a,&a->ui.fb);
++ app_fb_retry(a,t);
++ mdj_fb_flip(&a->ui.fb);
+
+== R1_plays pass_test -
+... and while a track plays, whose sound that would disturb
+in app_fb_retry
+- if(a->dk.deck)
+- still=mdj_deck_still(a->dk.deck);
+
+== R2_key pass_test -
+... or was played since the last look
+in app_fb_retry
+- seq=a->dk.ev_seq;
++ seq=a->ui.fb.vs_seq;
+
+== R3_locked pass_test -
+... with the deck lock in its hand, 38 ms long
+in app_fb_retry
+- pthread_mutex_unlock(&a->dk.mx);
+- if(mdj_fb_refresh_retry(&a->ui.fb,t,still,seq,m,sizeof m))
+- fprintf(stderr,"fb: %s\n",m);
++ if(mdj_fb_refresh_retry(&a->ui.fb,t,still,seq,m,sizeof m))
++ fprintf(stderr,"fb: %s\n",m);
++ pthread_mutex_unlock(&a->dk.mx);
+
+== D1_present pass_test -
+the deck stops while the stick is in
+in app_stick_dry
+- if(a->usb.stick_present||a->trk.track_remote||!app_has_deck(a)||a->dec.win.underruns<=a->usb.under_at_gone)
++ if(a->trk.track_remote||!app_has_deck(a)||a->dec.win.underruns<=a->usb.under_at_gone)
+
+== D2_remote pass_test -
+the other player's track stops with our stick
+in app_stick_dry
+- if(a->usb.stick_present||a->trk.track_remote||!app_has_deck(a)||a->dec.win.underruns<=a->usb.under_at_gone)
++ if(a->usb.stick_present||!app_has_deck(a)||a->dec.win.underruns<=a->usb.under_at_gone)
+
+== D3_empty pass_test -
+an empty deck is asked
+in app_stick_dry
+- if(a->usb.stick_present||a->trk.track_remote||!app_has_deck(a)||a->dec.win.underruns<=a->usb.under_at_gone)
++ if(a->usb.stick_present||a->trk.track_remote||a->dec.win.underruns<=a->usb.under_at_gone)
+
+== D4_atonce pass_test -
+the deck stops as soon as the stick is out
+in app_stick_dry
+- if(a->usb.stick_present||a->trk.track_remote||!app_has_deck(a)||a->dec.win.underruns<=a->usb.under_at_gone)
++ if(a->usb.stick_present||a->trk.track_remote||!app_has_deck(a))
+
+== D5_ramp pass_test -
+a brake that was under way stays on the paused deck
+in app_stick_dry
+- mdj_deck_stop(a->dk.deck,MDJ_STANDS_HERE);
++ a->dk.deck->clk.playing=0;
+
+== D6_slip pass_test -
+... in SLIP PAUSE alone
+in app_stick_dry
+- mdj_deck_stop(a->dk.deck,MDJ_STANDS_HERE);
++ const int ramp=a->dk.deck->slip_paused?a->dk.deck->ramp_dir:0;
++ mdj_deck_stop(a->dk.deck,MDJ_STANDS_HERE);
++ a->dk.deck->ramp_dir=ramp;
+
+== D6_stutter pass_test -
+the deck stutters where it has stopped
+in app_stick_dry
+- mdj_deck_stop(a->dk.deck,MDJ_STANDS_HERE);
++ mdj_deck_stop(a->dk.deck,MDJ_STANDS_PAUSED);
+
+== D7_silent pass_test -
+the screen does not say why it stopped
+in app_stick_dry
+- app_toast(a,"USB REMOVED: PAUSED");
+
+== D8_again pass_test -
+it says so again with every pass
+in app_stick_dry
+- if(a->dk.deck->clk.playing){
++ if(1){
+
+== W1_hatch ways_test hatch
+the hatch ends the player with 0: no stock app comes
+in main
+- if(a->proc.handover)
+- app_shutdown(a,42,a->proc.handover);
+
+== W2_refused ways_test no_audio_thread
+a player whose audio thread was refused stays, and looks alive without a sound
+in app_start_or_leave
+- if(a->ui.have_fb&&a->ui.have_out&&a->au.have_audio)
++ if(a->ui.have_fb&&a->ui.have_out&&(a->au.have_audio||a->au.au_thread_err))
+
+== W3_unlocked ways_test stop
+the memory is not locked
+in app_start
+- if(mlockall(MCL_CURRENT|MCL_FUTURE)!=0)
++ if(0)
+
+== W4_oldmount ways_test old_mount
+a mount that a crash has left behind stays
+in app_start_stick
+- if(path_is_mountpoint(a->usb.stick)==1){
++ if(0){
+
+== W5_ping ways_test ping
+the player answers --ping in other words than the checker compares: no player from a stick starts
+in main
+- puts("mdj_player ping ok");
++ puts("mdj_player ping: ok");
+
+== W6_unsaid ways_test hatch
+the screen does not say that the stock app comes
+in app_shutdown
+- app_draw(a,&a->ui.fb);
+
+== W7_nonote ways_test hatch,stock
+no note: the stock app comes by the exit code alone
+in app_shutdown
+- if(code==42&&a->proc.ho_path[0]){
++ if(0){
+
+== W8_loud ways_test stop,no_sound
+the outputs are not muted on the way out
+in app_shutdown
+- if(a->ui.have_out)
+- mdj_out_ext_mute(&a->ui.out,1);
+
+== W9_busy ways_test stop
+the stick is not let go: the stock app finds it busy
+in app_shutdown
+- if(path_is_mountpoint(a->usb.stick)==1)
+- umount2(a->usb.stick,MNT_DETACH);
+
+== W10_beats ways_test stop
+the heartbeat's file stays: the checker watches a player that is gone
+in app_shutdown
+- if(a->proc.hb_path[0])
+- unlink(a->proc.hb_path);
+
+== W11_setting ways_test saved
+a setting changed just before the end is lost
+in app_save_end
+- app_settings_flush(a);
++ {}
+
+== W12_cues ways_test saved
+the hot cues set just before the end are lost
+in app_save_end
+- app_save_cues(a,mdj_now_us());
++ {}
+
+== W13_writable ways_test saved
+the stick stays writable behind a saved setting
+in app_save_settings
+- S->ro=app_stick_back(a);
++ S->ro=0;
+
+== W14_elsewhere ways_test stop
+the start makes a folder on the unit's own disk
+in app_start_process
+- signal(SIGPIPE,SIG_IGN);
++ signal(SIGPIPE,SIG_IGN);
++ mkdir("/mnt/mdj",0755);
+
+== W15_nobody ways_test hatch_main_loop
+the 1 ms reader could not start, and nobody else reads the buttons: no hatch
+in app_start_reader
+- a->inp.rd_thread=tr==0;
++ a->inp.rd_thread=1;
+
+== W16_noreader ways_test hatch
+no 1 ms reader is started
+in app_start
+- app_start_reader(a);
+
+== W17_drawn ways_test stock
+a start with MDJ_STOCK draws on the panel before it hands the unit back
+in app_start_stick
+- if(a->proc.handover)
+- app_shutdown(a,42,a->proc.handover);
+
+== W18_kept ways_test stop
+SIGTERM does not end the player
+in on_term
+- MDJ_STORE(g_app->au.run,0);
+
+== W19_nominute ways_test heartbeat
+the way out has no heartbeat behind the stick: something slow there, and the checker ends the player
+in app_save_end
+- if(step==3)
+- app_save_ro(a,1);
+- }
+- a->proc.hb_last_us=0;
+- app_heartbeat(a);
++ if(step==3)
++ app_save_ro(a,1);
++ }
+
+== S18_judge pass_test -
+the simulator's self-check takes the block for plain in which a cue held in SLIP is over by itself: a soak fails with nothing wrong
+in app_sim_plainly
+- if(!d->jump.busy)
++ if(1)
+
+== S19_blind pass_test -
+... or leaves that block out altogether: what is wrong in it is not found
+in app_sim_plainly
+- return d->jump.at!=MDJ_NO_JUMP?d->jump.at-MDJ_SEAM:n-d->jump.down;
++ return 0;
+
+== S20_landed pass_test -
+... or looks past the edge when the track is back in the same block
+in app_sim_plainly
+- return d->jump.at!=MDJ_NO_JUMP?d->jump.at-MDJ_SEAM:n-d->jump.down;
++ return n-d->jump.down;
+
+== J1_first savejob_test -
+the first cue of a track is never saved, if a save of the one before still ran as it came
+in app_ld_finish
+- a->trk.saving_gen=0;
+
+== J2_twice savejob_test -
+a track that leaves the deck while its change is being saved has it saved once more
+in app_cue_pending
+- return g!=a->trk.saved_gen&&g!=a->trk.saving_gen&&g!=a->trk.heal_gen;
++ return g!=a->trk.saved_gen&&g!=a->trk.heal_gen;
+
+== J3_umount savejob_test -
+a stick that is pulled is unmounted under the save that is at work there
+in app_stick_gone
+- if(a->sv.job.running){
++ if(0){
+
+== J4_mount savejob_test -
+... and another one mounted
+in app_unit_stick
+- else if(a->sv.job.running){
++ else if(0){
+
+== J5_stays savejob_test -
+... and never unmounted at all: no stick is mounted any more
+in app_save_poll
+- umount2(a->usb.stick,MNT_DETACH);
+
+== J6_prints savejob_test -
+the save that waited does not know its files again, for the one before has written them
+in app_save_next
+- memcpy(N->anlz,S->anlz,sizeof N->anlz);
++ {}
+
+== J7_third savejob_test -
+a third track's changes find no place, and the load does not wait: the main loop does
+in app_ld_begin
+- if(app_save_full(a)){
++ if(0){
+
+== J8_unsaid savejob_test -
+... it waits, and the screen does not say why
+in app_ld_begin
+- app_toast(a,"SAVING TO USB, THEN LOADING");
+
+== J9_old savejob_test -
+a track that is loaded again is read before its own cue points are written
+in app_ld_analysis
+- while(L->after&&(int32_t)(MDJ_LOAD(a->sv.done)-L->after)<0&&!app_ld_stop(a))
+- usleep(2000);
+
+== J10_hangs savejob_test -
+... or is never read, for nobody says that they are
+in app_save_poll
+- MDJ_STORE(a->sv.done,S->no);
+
+== J11_cover savejob_test -
+the browser reads a cover from the stick on which a save is at work
+in app_browse_art
+- if(id&&id!=a->nav.br_art_id&&!a->nav.browse_remote&&a->sv.job.running){
++ if(0){
+
+== J12_header savejob_test -
+the main loop looks at a track's file on that stick itself
+in app_ld_begin
+- const int far=L->remote||a->sv.job.running;
++ const int far=L->remote;
+
+== J13_open savejob_test -
+the stick is not made read-only behind a save if a replaced file is open somewhere, not even a moment later
+in app_stick_back
+- for(int us=0;e==EBUSY&&us<MDJ_SAVE_RO_US&&!mdj_job_stopped(&a->sv.job);us+=50000){
++ for(;0;){
+
+== J14_again savejob_test -
+... and the save counts as failed for it
+in app_save_files
+- if(S->ro&&S->ro!=EBUSY){
++ if(S->ro){
+
+== J15_writable savejob_test -
+... and nobody comes back to it: the stick stays writable
+in app_save_poll
+- app_save_ro(a,0);
+
+== J16_allthetime savejob_test -
+... or that is tried without a rest
+in app_save_ro
+- const int due=at_once||(app_now(a)>=a->sv.rw_us&&!app_cue_pending(a));
++ const int due=1;
+
+== J17_locked savejob_test -
+the kernel has locked the stick, and the player goes on writing
+in app_stick_locked
+- if(a->sv.locked)
++ if(0)
+
+== J18_silent savejob_test -
+a stick that does not answer: the screen says nothing
+in app_save_slow
+- app_toast(a,"USB SLOW: NOT SAVED YET");
++ {}
+
+== J19_loud savejob_test -
+... or says it with every pass
+in app_save_slow
+- a->sv.slow=1;
+
+== J20_hurry savejob_test -
+a save begins while the decoder hurries
+in app_save_may
+- return since>MDJ_SAVE_LATER_US||!MDJ_LOAD(a->dec.dec_run)||!mdj_decprio_high(&a->dec.dprio);
++ return 1;
+
+== J21_never savejob_test -
+... or never, as long as that lasts
+in app_save_may
+- return since>MDJ_SAVE_LATER_US||!MDJ_LOAD(a->dec.dec_run)||!mdj_decprio_high(&a->dec.dprio);
++ return !MDJ_LOAD(a->dec.dec_run)||!mdj_decprio_high(&a->dec.dprio);
+
+== J22_nice savejob_test -
+the job works at the main loop's level
+in app_save_job
+- app_save_nice(a,MDJ_DEC_NICE_BG);
+
+== J23_joins savejob_test -
+... or ends behind the decoder, and the main loop waits for it there
+in app_save_job
+- app_save_nice(a,0);
+
+== J24_nowait savejob_test -
+the player leaves without waiting for the save that is under way
+in app_save_end
+- usleep(5000);
+- continue;
++ break;
+
+== J25_forever savejob_test -
+... or waits as long as the stick likes
+in app_save_end
+- if(mdj_now_us()>until){
++ if(0){
+
+== J26_heart savejob_test -
+... and its heartbeat stops meanwhile: the checker ends it
+in app_save_end
+- app_heartbeat(a);
+- if(app_save_poll(a)){
++ if(app_save_poll(a)){
+
+== J27_once savejob_test -
+a write that failed is not made again, if its track has left the deck meanwhile
+in app_cues_failed
+- return more;
++ return 0;
+
+== J28_endless savejob_test -
+... or again and again
+in app_save_poll
+- S->last=1;
+
+== J29_pull savejob_test -
+a write that fails for the stick is out counts as a stick that cannot be written
+in app_cues_saved
+- if(app_stick_away(a)){
++ if(0){
+
+== J30_probe savejob_test -
+... since nobody has looked whether it is still in
+in app_save_poll
+- app_stick_gone(a);
+
+== J31_vanished savejob_test -
+Gemini's supervisor unmounts the stick under a save, and that is taken for another stick
+in app_stick_away
+- return !a->usb.stick_present||(!a->simu.sim&&a->usb.stick_dev[0]&&path_is_mountpoint(a->usb.stick)==0);
++ return !a->usb.stick_present;
+
+== J32_setting savejob_test -
+a setting that is changed while the settings are written is lost
+in app_settings_saved
+- a->sv.set_fails=0;
++ a->sv.set_fails=0;
++ a->cfg.set.dirty=0;
+
+== J33_dropped savejob_test -
+settings that could not be written are not tried again
+in app_settings_failed
+- a->cfg.set.dirty=1;
+
+== J34_thread savejob_test -
+where no thread can be started nothing is written
+in app_save_begin
+- app_save_job(a);
++ mdj_job_done(&a->sv.job);
+
+== J35_loader savejob_test -
+... and the main loop, which then loads a track itself, waits for that track's cue points for ever
+in app_ld_begin
+- app_save_wait(a);
+
+== J36_out savejob_test -
+a load that waits for a save goes on although the stick was pulled: the deck is empty then
+in app_ld_begin
+- if(L->check>=2&&!L->remote&&L->sets&&!a->usb.stick_present){
++ if(0){
+
+== J37_heals savejob_test -
+old lists that could not be put right are on the screen
+in app_cues_cut
+- app_cue_dropped(a,"the stick is out, and the track is unloaded",S->heals?0:"CUES NOT SAVED: USB REMOVED");
++ app_cue_dropped(a,"the stick is out, and the track is unloaded","CUES NOT SAVED: USB REMOVED");
+
+== J38_nodeck savejob_test -
+the cue points of the track that has left the deck are taken for those of the one that has come
+in app_cues_saved
+- const int here=a->trk.have_track&&S->load==a->dk.load_gen&&!S->last,*r=S->r,*res=S->res;
++ const int here=a->trk.have_track&&!S->last,*r=S->r,*res=S->res;
+
+== J39_cut_ms savejob_test -
+a loop that is cut at the track's end goes to the stick up to half a millisecond longer than the track
+in mdj_f2ms
+- return(uint32_t)(f<end&&ms*d->rate>end*1000?ms-1:ms);
++ return(uint32_t)ms;
+
+== J40_waits_silent savejob_test -
+a cue that waits behind another save, and cannot be saved any more, is dropped without a word
+in app_save_next
+- app_cue_dropped(a,why,toast);
++ app_cue_dropped(a,why,0);
+
+== J41_leaves savejob_test -
+a save that fails at once, as its track leaves the deck, waits for the stick; the deck goes, and nobody says anything
+in app_cues_saved
+- const int here=a->trk.have_track&&S->load==a->dk.load_gen&&!S->last,*r=S->r,*res=S->res;
++ const int here=a->trk.have_track&&S->load==a->dk.load_gen,*r=S->r,*res=S->res;
+
+== J42_two_tries savejob_test -
+the second try, made at once, counts too: a bad moment as two tracks leave the deck uses up all three
+in app_cues_failed
+- *fail-=more;
+
+== J43_put_off savejob_test -
+old lists that cannot be put right put off what the DJ has set meanwhile
+in app_cues_failed
+- if(here&&!(S->heals&&app_cue_pending(a)))
++ if(here)
+
+== J44_half_pair savejob_test -
+the stick's mount goes between a load's reads of the two files, and the next cue goes into one of them alone
+in app_ld_analysis
+- unread++;
+
+== J45_covered savejob_test -
+NOT SAVED is covered by whatever comes next
+in app_toast
+- if(!app_toast_stays(a)||!strcmp(a->ui.toast,msg))
++ if(1)
+
+== J46_waits_for_ever savejob_test -
+the message that waits behind NOT SAVED never comes
+in app_pass
+- app_toast_step(a);
+
+== J47_second_word savejob_test -
+a second NOT SAVED that waits behind the first one is lost to the next message
+in app_toast
+- else if(strstr(msg,"NOT SAVED")||!strstr(a->ui.toast_next,"NOT SAVED"))
++ else
+
+== J48_again_drops savejob_test -
+a save that is made a second time drops the one of another track that waits behind it
+in app_save_poll
+- S->last=1;
++ S->last=1;
++ a->sv.next.what=0;
+
+== J49_why savejob_test -
+the kernel has locked the stick, and the screen speaks of a write error
+in app_save_next
+- const int ro=S->rwe||!a->usb.stick_write;
++ const int ro=0;
+
+== J50_protected savejob_test -
+a stick that cannot be made writable is written to all the same
+in app_save_files
+- if(go&&!(S->rwe=app_stick_rw(a,1))){
++ S->rwe=app_stick_rw(a,1);
++ if(go){
+
+== J51_end_writable savejob_test -
+a stick that is still writable behind the last save is left so at the player's end
+in app_save_end
+- if(step==3)
+- app_save_ro(a,1);

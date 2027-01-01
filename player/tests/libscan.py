@@ -10,7 +10,8 @@ count). A term of fewer than 4 letters and digits is left out (initials, a word 
 own text), unless it is one of the rows the gate uses (below). The export must be the pinned one (libpin.py), and the number of terms
 of each kind is pinned too (COUNTS), so a reader that stopped reading a kind fails.
 
-The gate's files: verify.sh, setup.sh, release/, tools/ (the gate VM's lock tools in tools/gatevm/ among them: they were a folder
+The gate's files: verify.sh and its checks' texts (docs/gate-checks.md, which held them itself until release A64), setup.sh,
+release/, tools/ (the gate VM's lock tools in tools/gatevm/ among them: they were a folder
 of their own, maint/gatevm/, before release A60), firmware/ (its vendored code too), player/tests/, player/bench/ and player/gen/:
 every file in them but the .git and __pycache__ folders; a folder or file of these missing from the tree fails.
 A term is found as its words in a row, in any case, with or without accents, and with any punctuation, spaces or underscores between
@@ -64,11 +65,12 @@ The scan prints the file and line of a hit, and a named path's folder, never the
 The public copy (release A60, FINDINGS Addendum 87 §8; DECISIONS Q227: the gate passes on the public copy itself): the copy that
 maint/github/export_public.py makes redacts the lines ALLOW_LINES allows in the private inputs' manifests and the documents' gallery
 (PRIVATE_LINES: the manifests' names by its library step, the gallery's two shot names rewritten whole). A tree is taken for that
-copy by release/check_pins.py's marks alone: no HANDOVER.md, no docs/DECISIONS.md, no maint/, and a docs/DEVELOPING.md. There the
-line allowances of PRIVATE_LINES are withdrawn, not excused: a term or the size on any line of those files is a hit, and every other
+copy by release/check_pins.py's marks alone: no STATUS.md, no HANDOVER.md, no docs/DECISIONS.md, no maint/, and a THIRD-PARTY.md at
+its top (since release A65; the guide docs/DEVELOPING.md, the mark until then, is in both trees now). There the line
+allowances of PRIVATE_LINES are withdrawn, not excused: a term or the size on any line of those files is a hit, and every other
 allowance (the 19 terms, the vendored credit line) must still be used. Every other tree is the full tree, with every allowance and
 the same output as before: the marks can only take allowances away, so a full tree taken for the public copy fails on its own lines.
-Not pinned: what else a tree with the four marks holds (it is the public copy for this scan, as for check_pins.py).
+Not pinned: what else a tree with these marks holds (it is the public copy for this scan, as for check_pins.py).
 
   libscan.py EXPORT.pdb TREE           the scan: its last line "LIBSCAN CLEAN (K term and L line allowances, each used; F files)"
                                        ("LIBSCAN CLEAN (the public copy: K term and L line allowances, each used; W line allowances
@@ -102,7 +104,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import libpin, pdb_read, real_tracks
 
-ROOTS = ("verify.sh", "setup.sh", "release", "tools", "firmware", "player/tests", "player/bench", "player/gen")
+ROOTS = ("verify.sh", "docs/gate-checks.md", "setup.sh", "release", "tools", "firmware", "player/tests", "player/bench", "player/gen")
 SKIP_DIRS = (".git", "__pycache__")
 MIN_LEN = 4                      # a term's letters and digits (a term of the rows the gate uses: any number)
 SQUASH_MIN = 5                   # a term's words run together, to be found as one word
@@ -429,11 +431,10 @@ def shadowing(folder):
                   and (os.path.isdir(os.path.join(folder, e)) or e.endswith((".py", ".pyc", ".pyo", ".so", ".pyd"))))
 
 def public_copy(tree):
-    """whether tree is the public copy, by release/check_pins.py's marks: no HANDOVER.md, no docs/DECISIONS.md, no maint/, and a
-    docs/DEVELOPING.md"""
+    """whether tree is the public copy, by release/check_pins.py's marks: none of the maintainer's four, and a THIRD-PARTY.md at its top"""
     there = lambda p: os.path.lexists(os.path.join(tree, p))
-    return (not there("HANDOVER.md") and not there("docs/DECISIONS.md") and not there("maint")
-            and os.path.isfile(os.path.join(tree, "docs/DEVELOPING.md")))
+    return (not any(there(p) for p in ("STATUS.md", "HANDOVER.md", "docs/DECISIONS.md", "maint"))
+            and os.path.isfile(os.path.join(tree, "THIRD-PARTY.md")))
 
 def line_allowances(tree, allow_lines):
     """the line allowances that hold in tree: all of them in the full tree; on the public copy those of PRIVATE_LINES withdrawn"""
@@ -851,18 +852,18 @@ def selftest(pdb):
     man, keep = "release/inputs/corpus.sha256", "firmware/imgverify/vendor/y.c"
     mline, kline = f"0  stick/{A['file']}", f" * {other_album}"
     allow2 = {man: ("a test", {lib.line_pin(man, mline)}), keep: ("a test", {lib.line_pin(keep, kline)})}
-    both = [(man, T(mline)), (keep, T(kline))]; guide = ("docs/DEVELOPING.md", b"the guide\n")
-    full, pub = go(both, {}, allow2), go(both + [guide], {}, allow2)
+    both = [(man, T(mline)), (keep, T(kline)), ("docs/DEVELOPING.md", b"the guide\n")]; its_own = ("THIRD-PARTY.md", b"the licences\n")
+    full, pub = go(both, {}, allow2), go(both + [its_own], {}, allow2)
     check(man in PRIVATE_LINES and keep not in PRIVATE_LINES and full["hits"] == [] and not full["unused"]
           and pub["hits"] == [f"{man}:3"] and not pub["unused"],
-          "the public copy (no HANDOVER.md, docs/DECISIONS.md or maint/, and a docs/DEVELOPING.md): the line allowances of the files "
-          "the export redacts are withdrawn there (track A's file, as a manifest names it: allowed in the full tree, a hit there, its "
-          "allowance not reported unused); another file's line allowance still passes and counts as used")
-    marks = [("HANDOVER.md", T("x")), ("docs/DECISIONS.md", T("x")), ("maint/README.md", T("x"))]
-    each = [go(both + [guide, m], {}, allow2) for m in marks] + [go(both + [("docs/DEVELOPING.md/x.md", T("x"))], {}, allow2)]
+          "the public copy (no STATUS.md, HANDOVER.md, docs/DECISIONS.md or maint/, and a THIRD-PARTY.md at its top): the line allowances "
+          "of the files the export redacts are withdrawn there (track A's file, as a manifest names it: allowed in the full tree, a hit "
+          "there, its allowance not reported unused); another file's line allowance still passes and counts as used")
+    marks = [("STATUS.md", T("x")), ("HANDOVER.md", T("x")), ("docs/DECISIONS.md", T("x")), ("maint/README.md", T("x"))]
+    each = [go(both + [its_own, m], {}, allow2) for m in marks] + [go(both + [("THIRD-PARTY.md/x.md", T("x"))], {}, allow2)]
     check(all(r["hits"] == [] and not r["unused"] for r in each),
-          "a tree that misses one of the public copy's marks (HANDOVER.md there, docs/DECISIONS.md there, maint/ there, or "
-          "docs/DEVELOPING.md not a file) is the full tree: every allowance holds (the marks only ever take allowances away)")
+          "a tree that misses one of the public copy's marks (STATUS.md, HANDOVER.md, docs/DECISIONS.md or maint/ there, or THIRD-PARTY.md "
+          "not a file) is the full tree: every allowance holds (the marks only ever take allowances away)")
     res = go([], roots=[r for r in ROOTS if r != "player/gen"])
     check("error" in res, "a folder of the gate's missing from the tree (player/gen/) fails the scan")
     other = bytearray(blob); other[len(other) // 2] ^= 1

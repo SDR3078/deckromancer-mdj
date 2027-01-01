@@ -2,6 +2,8 @@
 # sim_rotary.txt, the same turn with bursts the other way, with --unit 0x0d on copies of the stick layout. DELTAS rotary jog is one raw
 # record through the real decode and input handler (each a read 2 ms long; the MDJ-900 counts negative turned right, which is down the
 # list). The first count opens the browser (rot_a.ppm); 24 more, 12 ms apart, move it down (rot_b.ppm).
+# (test player 6i, DECISIONS Q274: a source opens on its categories, TRACK and PLAYLIST) TRACK opened first, as BROWSE's push on it: the list this scenario turns in
+0     TRACKS
 80    DELTAS  -1 0
 90    SHOT    rot_a.ppm
 100   DELTAS  -1 0

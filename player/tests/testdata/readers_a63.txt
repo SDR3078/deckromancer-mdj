@@ -1,0 +1,20 @@
+# what release A63's readers make of the synthetic test files and of 200 damaged copies of each: tests/readers_test.c built with that release's headers
+# (FINDINGS Addendum 102 §2). verify.sh holds the present readers to these. A change that is meant to read a file otherwise makes them anew, and says why.
+# Made anew since: small.pdb (release A64, Addendum 104): in one damaged copy, the 121st, a track's path is too long for its field and is cut before a
+# letter of two bytes now, not in the middle of it.
+# synth_caseD.DAT and made.EXT (release A65, Addendum 109): each is read as it was, in every copy; what a write-back would make of them is new. The .DAT's
+# memory points get their links, and the word @0x0c in the file's head becomes 0, which two damaged copies of synth_caseD.DAT did not have.
+# made.EXT once more (Addendum 109): it has hot cues D to H, and a write-back puts them into its PCOB too, where a CDJ looks for them.
+synth_src.wav: whole 15915668a187397c, with 191 damaged copies c25759a94fef9e68 (9 more of them outside)
+synth_src24.aiff: whole 5025ccd93b0a00af, with 195 damaged copies 26133b43808c8c40 (5 more of them outside)
+synth_src.flac: whole 1f24b8e22c732532, with 5 damaged copies daa8847185fcef5b (195 more of them outside)
+synth_src48.flac: whole 0c6d385ff6eef648, with 3 damaged copies fb799385982c60ef (197 more of them outside)
+synth_caseA.mp3: whole e470ebcd699de8f4, with 200 damaged copies b3e230a4b717bf9d (0 more of them outside)
+synth_caseD_lame.mp3: whole e3181161f5166d16, with 200 damaged copies d6c1f93925780121 (0 more of them outside)
+synth_caseD.DAT: whole c754330d7504ac2c, with 200 damaged copies 7aa03af01e9102de (0 more of them outside)
+synth_caseD.EXT: whole 4a270cd433243e1c, with 200 damaged copies ed37a277c1f9d7f4 (0 more of them outside)
+made.EXT: whole 75deb0f7c961c303, with 200 damaged copies fc61a99c9590d7c3 (0 more of them outside)
+made.2EX: whole 8b5d8cf5233dca74, with 200 damaged copies a31510e87c3db8bf (0 more of them outside)
+made.jpg: whole 79bfbf18bb239047, with 193 damaged copies 6b54ea425da4fe74 (7 more of them outside)
+small.pdb: whole cbffcb24b9eea900, with 200 damaged copies df1bfaf5a6a6b941 (0 more of them outside)
+stick.pdb: whole f1dfb02ecf35c087, with 200 damaged copies 217735c30f0ae5d8 (0 more of them outside)

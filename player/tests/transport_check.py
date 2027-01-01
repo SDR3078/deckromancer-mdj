@@ -4,10 +4,10 @@ synthetic 128 BPM track) and checks test player 4's deck fixes (FINDINGS Addendu
   - CUE held, PLAY pressed (the DJ review's TRANSPORT-1), by the sim's events: the preview plays on through PLAY and the CUE release,
     1.2 s of play from the cue at 1.3 s; by the panel's buttons: the CUE key down, then in one record PLAY down before CUE up, and
     the deck playing on from the cue, 0.7 s on at 2.3 s;
-  - SLIP from a paused deck (TRANSPORT-5, M3): a hot cue held 0.5 s on a paused deck with SLIP on, let go: playing on from the cue
-    (0.7 s on from it at 3.4 s), never slipping, not on the paused position's timeline; a hand 1 s on the paused platter, still:
-    paused where it was, never slipping;
-  - KEYLOCK pressed twice: "keylock: MASTER TEMPO on", then "... off", in the log;
+  - SLIP from a paused deck: a hot cue held 0.5 s on a paused deck with SLIP on, let go: the music goes on from the paused place, as if
+    PLAY had been pressed there with the button (release A65, FINDINGS Addendum 107 §3d; 0.7 s on from it at 3.4 s); a hand 1 s on the
+    paused platter, still: paused where it was, never slipping (TRANSPORT-5, M3);
+  - KEYLOCK pressed twice: "keylock: MASTER TEMPO on", then "... off", in the log; and once more by MT 1 and MT 0, which press it too;
   - the jog on a paused deck (PLATTER-8, TRANSPORT-6): one record of +384 counts (a tenth of the MDJ-900's 3840-count platter turn,
     through the real decode and input handler) moves the paused playhead 7939 frames (0.18 s: 1.8 s a turn), +-1, the deck paused;
     CUE then sets the cue exactly there, and its release goes back to it, paused;
@@ -31,7 +31,7 @@ synthetic 128 BPM track) and checks test player 4's deck fixes (FINDINGS Addendu
     shadow on the paused position for 0.5 s), PLAY (slipping from there), 1.5 s round the loop, LOOP EXIT: exactly the frames rendered
     since the PLAY on;
   - PLAY in phase carries that slip (Addendum 76 §3; this check since §19): CDJ mode, a plain pause, the sim's player 2 (128 BPM, master)
-    and SYNC on, a 1-beat loop set on the pause (no slip, the shadow on the paused position for 0.5 s); PLAY: app_sync_align moves the
+    and SYNC on, a 1-beat loop set on the pause (no slip, the shadow on the paused position for 0.5 s); PLAY: app_sync_start moves the
     playhead into phase, by 0.1 beat or more (the log's "PLAY in phase ... moved" line, exactly one), and the slip that PLAY started moves
     with it (mdj_deck_seek_in_phase: slipping, the shadow on the new position; mdj_deck_seek left it on the paused one), locked in phase
     50 ms later; 1.5 s round the loop, LOOP EXIT: where the track, started in phase, would have been — the frames rendered since the
@@ -45,7 +45,7 @@ import re, sys
 
 SEC, BLOCK = 44100, 512          # the DAC's rate; the sim's render block
 BEAT = SEC * 6000 // 12800       # the synthetic track's beat in frames, as the deck takes it (128 BPM: 20671)
-PLAYZ = 12                       # (test player 6g) PLAY after the CDJ's pause loop begins with 12 frames of zero (src/mdj_deck.h's MDJ_STUT_PLAYZ)
+PLAYZ = 12                       # (test player 6g) PLAY after the CDJ's pause loop begins with 12 frames of zero (src/dj/mdj_deck_state.h's MDJ_STUT_PLAYZ)
 
 def rendered_at(ms):             # the frames the sim has rendered when it handles an event at ms (whole blocks)
     r = 0
@@ -106,11 +106,11 @@ def main():
               and ev[2100]['playing'] == 1 and ev[2300]['playing'] == 1 and ev[2300]['pos'] >= c2 + rendered_at(2300) - rendered_at(1600) - BLOCK,
               "the panel: CUE held (its ladder), then PLAY, whose record lets CUE go (%s): playing on from the cue %d, %d frames past it at 2.3 s"
               % ('; '.join(k2100[:3]), c2, ev[2300]['pos'] - c2))
-        a = ev[2700]['pos']                                                   # (where the hot cue put it: hot cue A, stored at 1 s, on its beat)
-        check(ev[2650]['slip'] == 1 and ev[2650]['playing'] == 0 and ev[2650]['pos'] > 5 * SEC and a < 2 * SEC and ev[2700]['slipping'] == 0
-              and ev[3200]['slipping'] == 0 and ev[3400]['playing'] == 1 and ev[3400]['pos'] == a + rendered_at(3400) - rendered_at(2700),
-              'SLIP on, paused at 6 s, hot cue A (%d) held 0.5 s and let go: playing on from the cue, %d frames on at 3.4 s (%d rendered), never slipping'
-              % (a, ev[3400]['pos'] - a, rendered_at(3400) - rendered_at(2700)))
+        stood, a = ev[2650]['pos'], ev[2700]['pos']                           # (the second: where hot cue A is, stored at 1 s, on its beat)
+        check(ev[2650]['slip'] == 1 and ev[2650]['playing'] == 0 and stood > 5 * SEC and a < 2 * SEC and ev[2700]['slipping'] == 1
+              and ev[3200]['slipping'] == 0 and ev[3400]['playing'] == 1 and ev[3400]['pos'] == stood + rendered_at(3400) - rendered_at(2700),
+              'SLIP on, paused at 6 s (%d), hot cue A (%d) held 0.5 s and let go: the music goes on from the pause, %d frames on at 3.4 s (%d rendered since the button)'
+              % (stood, a, ev[3400]['pos'] - stood, rendered_at(3400) - rendered_at(2700)))
         p = ev[3650]['pos']
         check(ev[3650]['slip'] == 1 and ev[3650]['playing'] == 0 and ev[3700]['slipping'] == 0 and ev[4700]['slipping'] == 0
               and ev[4800]['playing'] == 0 and ev[4800]['pos'] == p and ev[4800]['slipping'] == 0,
@@ -168,7 +168,7 @@ def main():
               'CDJ mode, a plain pause, a 1-beat loop set on it (no slip, the shadow on the paused %d), PLAY: slipping from there; 1.5 s round the loop, LOOP EXIT '
               'lands %+d frames on (%d rendered since the PLAY less PLAY\'s 12 frames of zero after the pause loop, test player 6g; test player 5, DECISIONS Q121)'
               % (l1['pos'], l3['pos'] - l2['pos'], rendered_at(12450) - rendered_at(10950)))
-        # PLAY in phase carries the slip that PLAY started (FINDINGS Addendum 76 §3; checked since §19): app_sync_align moves the playhead into
+        # PLAY in phase carries the slip that PLAY started (FINDINGS Addendum 76 §3; checked since §19): app_sync_start moves the playhead into
         # phase right after PLAY with mdj_deck_seek_in_phase, which moves the background of a slip this PLAY started with it; mdj_deck_seek left
         # it on the paused position, and LOOP EXIT landed out of phase by the move (0.28 beat here). The sync's err: beats Q16, + = we are ahead
         q0, q1, q2, q3, q4, q5, q6 = ev[12550], ev[12700], ev[13200], ev[13250], ev[13300], ev[14750], ev[14800]
@@ -188,7 +188,7 @@ def main():
     except (KeyError, IndexError) as e:
         check(False, 'the log has no trace line for event %s' % e)
     kl = [l for l in log if l.startswith('keylock: ')]
-    check(kl == ['keylock: MASTER TEMPO on', 'keylock: MASTER TEMPO off'], 'KEYLOCK pressed twice: the log says %s' % (kl or 'nothing'))
+    check(kl == ['keylock: MASTER TEMPO on', 'keylock: MASTER TEMPO off'] * 2, 'KEYLOCK pressed twice, and twice more by MT 1 and MT 0: the log says %s' % (kl or 'nothing'))
     print('%s: %d failure(s)' % ('PASSED' if not fails else 'FAILED', fails))
     return fails
 

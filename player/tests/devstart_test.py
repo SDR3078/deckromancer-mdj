@@ -277,6 +277,7 @@ check(rc == 43 and "fb: one buffer, copied to fb0 (the fallback): the panel driv
       and sum(1 for l in L if l.startswith("close fbuf ")) == 1 and fbio == ["ioctl fb pan xoffset=0 yoffset=0"],
       f"a node that is char 252:1: refused before any flip or mapping and closed, the log says why; the copy and its one pan as before (exit {rc})")
 
-subprocess.run(["rm", "-rf", T])
+if fails: print(f"  its files stay in {T}")
+else: subprocess.run(["rm", "-rf", T])
 print(f"{'DEVICE START TEST PASSED' if not fails else 'DEVICE START TEST FAILED'}: {fails} failure(s)")
 sys.exit(fails)

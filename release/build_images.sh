@@ -7,8 +7,8 @@
 # STOCK.gci: Gemini's cdmpnext_update_6.10.gci (sha256 d0983e3f...). OUT_DIR must not exist yet.
 # PREVIOUS_ADDON.gci (optional): the add-on image this build replaces; lists the image members that differ from it
 # (a release that changes only the player: usr/bin/mdj_player and etc/mdj_build.txt, nothing else -- unless it changes one of
-# the six player/src headers the on-box tools compile too: mdj_input.h and mdj_keymap.h are in mdj_input_test, mdj_output.h and
-# mdj_jog.h, with the mdj_devguard.h and mdj_thread.h they include, in mdj_output_test; then usr/bin/mdj_input_test or
+# the six headers of player/src/common the on-box tools compile too: mdj_input.h and mdj_keymap.h are in mdj_input_test, mdj_lights.h
+# and mdj_jogring.h, with the mdj_devguard.h and mdj_thread.h they include, in mdj_output_test; then usr/bin/mdj_input_test or
 # usr/bin/mdj_output_test can differ as well, as A59's keymap changes moved mdj_input_test: FINDINGS Addendum 82 §24).
 # Toolchain: setup.sh (zig 0.17.0 and zopfli 0.4.3 are pinned: the image hashes depend on both).
 # Exit 0: both images built and byte-identical to their pins. Exit 3: both built, but at least one differs from its pin

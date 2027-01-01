@@ -3,8 +3,9 @@
 #   CUE held, PLAY pressed (the DJ review's TRANSPORT-1): the preview plays on, and the CUE release does not return to the cue; once by
 #   the sim's events (CUE_DOWN, PLAY, CUE_UP), once by the panel (CUE held on its ladder, bank 0; then PLAY, bank 2: the sim's LADDER
 #   idles the other banks, so the record that presses PLAY lets CUE go, and the input handler takes PLAY first);
-#   SLIP from a paused deck (TRANSPORT-5 and its check's M3): SLIP on, a hot cue held 0.5 s on a paused deck plays on from the cue when
-#   let go; a hand on the paused platter 1 s, still, leaves the deck where it was, paused;
+#   SLIP from a paused deck: SLIP on, QUANTIZE off, a hot cue held 0.5 s on a paused deck: let go, the music goes on from the paused
+#   place, as if PLAY had been pressed there with the button (release A65); a hand on the paused platter 1 s, still, leaves the deck
+#   where it was, paused (TRANSPORT-5's check's M3);
 #   KEYLOCK (the MDJ-900's MASTER TEMPO, bank 0 at 2345) pressed twice: on, then off, each in the log;
 #   the jog on a paused deck (PLATTER-8, TRANSPORT-6): a tenth of a platter turn, 384 of the MDJ-900's 3840 counts in one record
 #   through the real decode and input handler, moves the paused playhead 0.18 s (7939 frames), the deck staying paused; CUE then sets
@@ -21,7 +22,7 @@
 #   PLAY, 1.5 s round the loop, LOOP EXIT: where the track would have been since that PLAY;
 #   and PLAY in phase carries that slip (Addendum 76 §3; its check since §19): CDJ mode, a plain pause, the sim's player 2 (128 BPM, master,
 #   its grid from 300 ms) and SYNC on, a 1-beat loop set on the pause, 0.5 s, PLAY: the playhead moves into phase with player 2 (0.23 beat
-#   on, app_sync_align) and the slip's background with it (mdj_deck_seek_in_phase), 1.5 s round the loop, LOOP EXIT: where the track,
+#   on, app_sync_start) and the slip's background with it (mdj_deck_seek_in_phase), 1.5 s round the loop, LOOP EXIT: where the track,
 #   started in phase, would have been, in phase with player 2 (left at the paused position, the background landed 0.28 beat out).
 0     SEEK      2000
 100   CUE_DOWN
@@ -38,9 +39,11 @@
 2550  HOT       0 0
 2600  SEEK      6000
 2650  SLIP      1
+2680  QUANT     0
 2700  HOT       0 0
 3200  HOT_UP    0
 3400  TRACE
+3450  QUANT     1
 3500  SLIP      0
 3550  PLAY
 3600  SLIP      1

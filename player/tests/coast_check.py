@@ -11,7 +11,7 @@ follow-up; FINDINGS Addendum 80 §10; DECISIONS Q177, Q178).
   --beats LOG   tests/testdata/sim_coastbeat.txt's log (MDJ_SIM_TRACE=1): no beat packet sent (the sim's beat thread, "sim: beat N sent (due
             D us)") due while a forward spin's coast drives the track, nor while a resting hand's brake runs (6c: app_pl_next_beat), and beats
             sent before and after each; PLAY during a backspin's coast pauses and starts nothing in phase, the PLAY after it starts in phase
-            with player 2 (app_sync_align: one "sync: PLAY in phase" line, after the second PLAY)
+            with player 2 (app_sync_start: one "sync: PLAY in phase" line, after the second PLAY)
 Exit 0 and PASSED, else FAILED with what differs."""
 import os
 import re

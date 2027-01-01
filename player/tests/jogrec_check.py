@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """jogrec_check.py FILE — the jog recorder's file from tests/testdata/sim_jogrec.txt (test player 6a, FINDINGS Addendum 78 §2), read
-from the format in player/src/mdj_jogrec.h's header comment (not from the writer's code): the header (MDJJOGR1, 64 and 12 bytes,
+from the format in player/src/dj/mdj_jogrec.h's header comment (not from the writer's code): the header (MDJJOGR1, 64 and 12 bytes,
 unit type 0x0d, the MDJ-900's 3840 counts a turn, JOG_DIR 1 (no MDJ_KEYMAP.txt), 33.33 rpm, a read every 1000 us, not filled) and exactly the session's
 records: its nine reads between JOGREC 1 and JOGREC 0 (the record at 50 ms before it and the one at 400 ms after it not there), each
 with its time from the first (0, 10, 20, 30, 40, 42, 44, 46, 100 ms), the count as the driver gave it (5, -3, 0, 0, 0, 0, 0, 0, 7), the

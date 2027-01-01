@@ -1,0 +1,12 @@
+# two tracks with old cue lists (DECISIONS W74). The first leaves the deck again after a second: its lists are left for another time,
+# for the DJ waits for the next track. That one is long: its lists are written once the decoder has filled its window, and not
+# before, for until then it reads the stick without a pause. That is at 3.5 s here, and it would be at 2.5 s. Between them the
+# lights are asked for, which leaves a mark in the log. Loaded once more its lists are right, and nothing is written but the hot cue
+# that the DJ sets: that does not wait for the decoder, and comes before the second mark
+0     LOAD      1
+1000  LOAD      12
+3100  LEDS
+6000  LOAD      12
+6100  HOT       3 0
+8300  LEDS
+12000 END

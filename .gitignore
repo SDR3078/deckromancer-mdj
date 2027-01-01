@@ -1,5 +1,5 @@
-# What this repository must never take in (docs/DEVELOPING.md §5): Gemini's firmware in any form, anyone's music or
-# rekordbox data, Deep Symmetry's captures, a unit's reports and diag folders, build and sim output.
+# What this repository must never take in (docs/DEVELOPING.md §5): Gemini's firmware in any form, Pioneer's software,
+# anyone's music or rekordbox data, Deep Symmetry's captures, a unit's reports and diag folders, build and sim output.
 
 # Python caches and crash dumps
 __pycache__/
@@ -16,6 +16,9 @@ mtd*.bin
 *.ubifs
 *.cpio
 *.cpio.gz
+
+# Pioneer's update files
+*.UPD
 
 # a unit's reports and the stick's own folders (diag dumps, settings)
 MDJ_DEBUG/

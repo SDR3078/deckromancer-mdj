@@ -5,7 +5,9 @@ Gives, per track: id, tempo(BPM), duration, title, artist, file_path (audio on s
 and analyze_path (the PIONEER/USBANLZ/.../ANLZ0000.DAT for that track).
 
 This is the SOURCE-side library reader (host-tested here; ports to C for on-device use).
-Format per Deep Symmetry crate-digger (rekordbox_pdb). Usage: pdb_read.py export.pdb
+Format per Deep Symmetry crate-digger (rekordbox_pdb). Usage: pdb_read.py export.pdb [--json OUT.json]
+It writes no file but the one --json names (the track rows): until release A63 it left them in /tmp/library.json, a private library's titles, which
+nothing read. verify.sh's legs that run it fail if it opens any file to write.
 """
 import struct, sys, json
 
@@ -76,7 +78,7 @@ def walk_table(d, first_page):
         for rp,pt in page_rows(d, pi): yield rp, pt
         pi = nextp
 
-def main(path):
+def main(path, out=None):
     d = open(path, 'rb').read()
     _,lenpage,numtab = struct.unpack_from('<III', d, 0)
     # table directory @0x1c: (type,empty,first,last) x numtab
@@ -110,7 +112,11 @@ def main(path):
               f"title={t['title']!r}")
         print(f"         audio: {t['file_path']}")
         print(f"         anlz : {t['analyze_path']}")
-    json.dump(tracks, open('/tmp/library.json','w'), indent=1)
+    if out:
+        with open(out, 'w') as f: json.dump(tracks, f, indent=1)
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv)>1 else "export.pdb")
+    a = sys.argv[1:]
+    if len(a) == 3 and a[1] == "--json": main(a[0], a[2])
+    elif len(a) == 1: main(a[0])
+    else: sys.exit("usage: pdb_read.py export.pdb [--json OUT.json]")

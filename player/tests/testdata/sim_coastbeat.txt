@@ -1,4 +1,4 @@
-# no beat packet and no PLAY in phase while the platter drives the track (test player 6c's app_pl_next_beat and app_sync_align, given a test
+# no beat packet and no PLAY in phase while the platter drives the track (test player 6c's app_pl_next_beat and app_sync_start, given a test
 # by its follow-up: FINDINGS Addendum 80 §10): verify.sh runs it with --unit 0x0d, MDJ_SIM_TRACE=1 and MDJ_SIM_PERIOD=256 on the synthetic
 # track, beside tests/backspin_check.py's traces (--make); tests/coast_check.py --beats reads the log. The sim's Pro DJ Link player 2 (PEER)
 # plays 128 BPM as master; our beats go to the sim's beat thread ("sim: beat N sent").

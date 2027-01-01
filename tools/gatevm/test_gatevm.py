@@ -219,7 +219,8 @@ def cases(t, case, procs):
     # stops there (exit 1)
     gtree = os.path.join(t, "gtree"); os.makedirs(os.path.join(gtree, "tools"))
     moved(os.path.join(TREE, "verify.sh"), os.path.join(gtree, gate_tag),
-          [("VM_LOCK=/var/lib/mdj-vm/lock VM_WHO=/var/lib/mdj-vm/who", "VM_LOCK=%s VM_WHO=%s" % (lock, who))])
+          [("VM_LOCK=/var/lib/mdj-vm/lock VM_WHO=/var/lib/mdj-vm/who", "VM_LOCK=%s VM_WHO=%s" % (lock, who)),
+           ("-lt $ROOM_NEEDED ]", "-lt 0 ]")])         # (it stops at its first check: it needs no room for a whole run)
     shutil.copy2(chk, os.path.join(gtree, "tools", "vm_quiet_check.py"))
     fifo = os.path.join(t, "stock.fifo"); os.mkfifo(fifo)
     def gate_run(prefix=()):

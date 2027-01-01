@@ -3,6 +3,8 @@
 # after it, the longest gap seen, after the next count). verify.sh runs both with --unit 0x0d on copies of the stick layout: the browser
 # must end exactly where the clean turn leaves it (rot_b.ppm), which the turn moved from rot_a.ppm. Before test player 4 the bursts, read
 # as they come, moved it back up.
+# (test player 6i, DECISIONS Q274: a source opens on its categories, TRACK and PLAYLIST) TRACK opened first, as BROWSE's push on it: the list this scenario turns in
+0     TRACKS
 80    DELTAS  -1 0
 90    SHOT    rot_a.ppm
 100   DELTAS  -1 0

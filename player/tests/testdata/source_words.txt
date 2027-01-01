@@ -1,0 +1,415 @@
+# source_words.txt — what must stand in the player's source, and what may not, for the checks that can see it in no better way. Under the name of
+# each check are its facts, which tests/source_words.py looks up; why they must hold stands under the same name in docs/gate-checks.md.
+#
+#   in FUNCTION                  these statements stand in this function, one directly behind the other, and at one place alone. Its head is the
+#   = STATEMENT                  first of them. ("in no function": outside every one, as a #define does.) How a statement is written, and how far
+#   =   STATEMENT                it is set in, shows `python3 tests/csrc.py FUNCTION`: two blanks for each brace, `if` or #if that it stands under
+#   ...                          between these two may stand others
+#   once WORDS                   these words stand so often in all of src/, one behind the other within a statement. The head of a function, a
+#   3 times WORDS                declaration and a macro count as well. `name*`, `*name`, `*name*`: every name that begins so, ends so, has it within
+#   never WORDS                  (a name of the player's own in it must still be one, or nothing is forbidden)
+#   once in FUNCTION: WORDS      the same within one function
+#   no name for X behind U       a name that the pointer X was given to is not used once U was said, which lets X's lock go
+#   but 3 times in FUNCTION: WHY   but in so many statements of this function, and why they may
+#   with NAME                    the facts under this name too
+#   caught in FUNCTION: STATEMENT   a planted mistake: with this in that function the check must fail (--selftest tries it)
+#
+# A count of a name sees each use of it, however it is written: `never late>` lets `late>=` pass, `5 times late` does not. When a fact no longer holds,
+# find out first whether the new source still does what the check is for. Only then change the list.
+
+== the pair
+# MDJ_LOAD and MDJ_STORE are one plain load and one plain store: so is each statement below that has one (DECISIONS Q290)
+in no function
+= #define MDJ_LOAD(x) __atomic_load_n(&(x),__ATOMIC_RELAXED)
+in no function
+= #define MDJ_STORE(x,v) __atomic_store_n(&(x),(v),__ATOMIC_RELAXED)
+once #define MDJ_LOAD
+once #define MDJ_STORE
+never #undef MDJ_LOAD
+never #undef MDJ_STORE
+
+== source.thread_starts
+once *pthread_create*
+# (the macro that has it, where a test can put its own, and the one place that uses it)
+3 times MDJ_THREAD_CREATE
+caught in app_ld_begin: pthread_create(&t,0,app_ld_thread,a);
+caught in app_ld_begin: MDJ_THREAD_CREATE(&t,&own,app_ld_thread,a,"load");
+in no function
+= #define MDJ_THREAD_STACK (256*1024)
+in mdj_thread_start_
+=   r=pthread_attr_setstacksize(&a,MDJ_THREAD_STACK);
+=   if(!r)
+=     r=MDJ_THREAD_CREATE(t,&a,mdj_thread_boot_,b,name);
+# the threads: the decoder, the audio thread, the 1 ms reader, LINK's file service, Pro DJ Link's beats
+6 times mdj_thread_start
+once mdj_thread_start(&a->dec.dec_th,dec_thread,a)
+once mdj_thread_start(&a->au.au_th,audio_thread,a)
+once mdj_thread_start(&a->inp.rd_th,app_reader,a)
+once mdj_thread_start(&l->srv_th,
+once mdj_thread_start(&n->th,
+3 times mdj_thread_start_
+once in mdj_job_start_: j->thread=mdj_thread_start_(&j->th,fn,arg,name)==0;
+# the jobs: a track's load, the LINK library, a save
+in no function
+= #define mdj_job_start(j,fn,arg) mdj_job_start_((j),(fn),(arg),#fn)
+2 times mdj_job_start_
+4 times mdj_job_start
+once mdj_job_start(&a->load.ldj,app_ld_thread,a)
+once mdj_job_start(&a->lnk.ljob,app_link_job,a)
+once mdj_job_start(&a->sv.job,app_save_job,a)
+
+== source.shown_frame
+6 times mdj_deck_shown_pos
+# the deck itself asks for it where a jump is timed by the ear (release A65: QUANTIZE), and where BEAT JUMP goes from
+once in mdj_deck_heard_fx: mdj_deck_shown_pos
+once in mdj_beat_jump: mdj_deck_shown_pos
+once in mdj_jump_render: mdj_jump_make(d,pace,here==MDJ_NOWHERE?mdj_deck_heard_fx(d):here);
+in mdj_ui_deck_pads
+=   uint32_t pos=mdj_deck_shown_pos(d);
+never in mdj_ui_deck_pads: mdj_clock_frame
+# (its areas are given that frame, and those that have the deck too do not ask it for another)
+never in mdj_ui_beats: mdj_clock_frame
+never in mdj_ui_detail: mdj_clock_frame
+never in mdj_ui_phrases: mdj_clock_frame
+never in mdj_ui_time: mdj_clock_frame
+never in mdj_ui_lamps: mdj_clock_frame
+in app_jog
+=   if(a->dk.deck){
+=     pos=mdj_deck_shown_pos(a->dk.deck);
+=     cue=a->dk.deck->cue;
+# mdj_pos is the clock's frame, which runs ahead of the sound: of the loaded deck the simulator alone asks for it
+once mdj_pos(a->dk.deck)
+once in ev_usb: mdj_pos(a->dk.deck)
+caught in app_jog: pos=mdj_pos(a->dk.deck);
+caught in app_draw: uint32_t late=mdj_pos(a->dk.deck);
+caught in mdj_ui_deck_pads: pos=mdj_clock_frame(&d->clk);
+
+== source.one_reader
+with the pair
+# read: once by the diagnosis, before the 1 ms reader starts, and by the main loop when there is no reader
+13 times kfd
+2 times read(kfd
+once in app_diag: read(kfd
+caught in app_start: read(kfd,rec,MDJ_KEYB_REC);
+caught in app_unit_pass: pread(l->kfd,rec,MDJ_KEYB_REC,0);
+caught in app_input_pass: app_kb_read(kfd,rec);
+once mdj_thread_start(&a->inp.rd_th,app_reader,a)
+once app_start_reader(a);
+in app_start
+=   app_diag(a,kfd);
+...
+=   app_start_reader(a);
+in app_start_reader
+=   int tr=mdj_thread_start(&a->inp.rd_th,app_reader,a);
+# written: the lights, by the reader, and by the main loop when there is none
+# (mdj_out_write: the diagnostics' walk over the lights alone, before the reader starts)
+3 times mdj_out_write
+3 times mdj_out_record
+3 times mdj_out_probe_bit
+2 times in app_diag: mdj_out_probe_bit
+3 times mdj_rd_led_flush
+once in mdj_rd_loop: mdj_rd_led_flush
+once in app_leds: if(w&&mdj_rd_led_flush(
+in app_leds
+=   if(!a->inp.rd_thread&&a->ui.out.dirty){
+=     a->ui.out.dirty=0;
+=     want=a->ui.out.want;
+=     w=1;
+=   }
+# the reader is told to stop before anything else happens at the end
+in app_shutdown
+= MDJ_TAKES_DECK_LOCK static void app_shutdown(app_t*a,int code,const char*why){
+=   MDJ_STORE(a->au.run,0);
+=   pthread_mutex_lock(&a->dk.mx);
+=   MDJ_STORE(a->inp.rd.stop,1);
+=   pthread_mutex_unlock(&a->dk.mx);
+
+== source.deck_writes_locked
+# clang.deck_lock sees each use of the deck's pointer without the lock, but not of a copy that is used after the lock was let go. So the settings go
+# into the deck through a name that ends with its block, and the lock is let go behind that block, once, at the function's end
+in app_push_settings
+=   pthread_mutex_lock(&a->dk.mx);
+=   if(a->dk.deck){
+=     mdj_deck_t*dk=a->dk.deck;
+=     dk->quantize=a->cfg.set.quantize;
+...
+=     dk->sc_corr_us=(uint32_t)a->cfg.set.scratch_corr_ms*1000u;
+=   }
+=   pthread_mutex_unlock(&a->dk.mx);
+= }
+2 times in app_push_settings: a->dk.deck
+once in app_push_settings: pthread_mutex_unlock
+caught in app_push_settings: pthread_mutex_unlock(&a->dk.mx);
+caught in app_push_settings: a->dk.deck->quantize=1;
+
+== source.deck_past_lock
+# clang.deck_lock follows dk.deck itself, not a name that was given it. Whoever needs the deck behind an unlock takes it anew: d=a->dk.deck
+no name for dk.deck behind pthread_mutex_unlock(&a->dk.mx)
+but 3 times in app_unload: it took the deck out of dk.deck under that lock, so nobody else has the one that it frees
+but 2 times in app_ld_finish: with the lock taken again, it asks first whether the deck that it put there is still the one
+
+== source.reader_rules
+# tests/reach_check.py follows the 1 ms reader's calls, but for two things. What is built for the unit's processor alone: it reads what gcc makes of
+# the source on this computer. So: such a branch stands in atomics.c and atomics_mt.c alone, once in libmad and once in dr_flac
+5 times __arm__
+caught in audio_thread: #ifdef __arm__
+# And a condition: it says that app_rd_step prints, not when. So: for the simulator alone
+4 times in app_rd_step: *printf*
+in app_rd_step
+=       if(a->simu.sim&&getenv("MDJ_SIM_TRACE"))
+=         fprintf(stderr,"sim: key %s %s\n",mdj_key_names[k],nd?"down":"up");
+...
+=         if(a->simu.sim&&getenv("MDJ_SIM_RDTRACE"))
+=           fprintf(stderr,"sim: reader: %s %s at once\n",mdj_key_names[key],nd?"down":"up");
+...
+=         if(a->simu.sim&&getenv("MDJ_SIM_RDTRACE"))
+=           fprintf(stderr,"sim: reader: %s %s to the main loop\n",mdj_key_names[key],nd?"down":"up");
+...
+=       if(a->simu.sim&&getenv("MDJ_SIM_RDTRACE"))
+=         fprintf(stderr,"sim: reader: jog fed %d in %u us, touched %d, VINYL %d\n",fd,fdt,ft,a->dk.deck->vinyl);
+caught in app_rd_step: app_fprintf(stderr,"x");
+
+== source.reader_start
+in app_start
+=   app_diag(a,kfd);
+...
+=   app_start_reader(a);
+in app_start_reader
+=   int tr=mdj_thread_start(&a->inp.rd_th,app_reader,a);
+=   a->inp.rd_thread=tr==0;
+in main
+=   app_loop_t l={.kfd=app_start(a,&c)};
+...
+=   while(MDJ_LOAD(a->au.run))
+=     app_unit_pass(a,&l);
+
+== source.priorities
+with the pair
+once _Static_assert(MDJ_RD_PRIO>0&&MDJ_RD_PRIO<MDJ_AUDIO_PRIO,
+4 times sched_priority
+in thread_prio_audio
+=   struct sched_param sp={.sched_priority=MDJ_AUDIO_PRIO};
+=   int e=pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);
+=   MDJ_STORE(g_au_fifo,e?-e:1);
+= }
+in app_reader
+=   struct sched_param sp={.sched_priority=MDJ_RD_PRIO};
+=   int e=pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);
+# what the kernel answered the audio thread: the log says it, and the decoder's window knows it
+4 times g_au_fifo
+in dec_thread
+= static void*dec_thread(void*arg){
+=   app_t*a=arg;
+=   mdj_pcm_t*w=&a->dec.win;
+=   w->rt=&g_au_fifo;
+once ->rt=
+never .rt=
+in app_pass
+=   app_au_take();
+=   app_au_rt_say();
+
+== source.unlocked_closed
+once load_gen++
+in app_ld_finish
+=     pthread_mutex_lock(&a->dk.mx);
+=     a->dk.load_gen++;
+=     pthread_mutex_unlock(&a->dk.mx);
+once in app_cue_pending: cue_gen
+in app_cue_pending
+=   pthread_mutex_lock(&a->dk.mx);
+=   const uint32_t g=a->dk.deck&&a->trk.have_track?a->dk.deck->cue_gen:a->trk.saved_gen;
+=   pthread_mutex_unlock(&a->dk.mx);
+once in app_cue_copy: cue_gen
+in app_cue_copy
+=   mdj_deck_export_cues(a->dk.deck,&a->trk.cues,&S->cues);
+=   S->gen=a->dk.deck->cue_gen;
+=   pthread_mutex_unlock(&a->dk.mx);
+# the 1 ms reader is held off before a track is looked for, and as long as that lasts
+in app_ld_await
+= static void app_ld_await(app_t*a){
+=   const int on=app_ld_awaited(a);
+=   pthread_mutex_lock(&a->dk.mx);
+=   a->inp.rd.ld=(uint8_t)on;
+=   pthread_mutex_unlock(&a->dk.mx);
+= }
+once in app_walk_begin: .remote=a->trk.track_remote,
+in app_walk_begin
+=   a->load.walk=w;
+...
+=   app_ld_await(a);
+...
+=   const int asked=app_walk_step(a);
+once in app_walk_step: app_load_for(
+in app_walk_step
+=     asked=app_load_for(a,&w,t,w.remote)==0;
+...
+=   app_ld_await(a);
+in app_track_ended
+=   return app_walk_begin(a,1,1,0);
+never in app_track_ended: app_load_for(
+
+== source.decoder_margins
+in dec_thread
+=     mdj_decprio_update(&a->dec.dprio,mdj_pcm_urgent(w),w->want,w->base,w->len,w->total,w->behind_lo,w->keep_behind);
+2 times mdj_decprio_update
+
+== source.audio_lines
+# what the audio thread says has one taker, the main loop: in each pass (pass_test), and twice at the end
+4 times app_au_take
+in app_shutdown
+=   app_au_take();
+...
+=   app_au_take();
+...
+=   _exit(code);
+in app_start_control
+=   if(a->ui.have_out){
+=     app_crash_install(&a->ui.out);
+2 times mdj_out_crash_mute_install
+in app_crash_install
+= static void app_crash_install(mdj_out_t*o){
+=   mdj_crash_flush=app_au_crash;
+=   mdj_out_crash_mute_install(o);
+= }
+
+== source.refresh_retry
+2 times app_fb_retry
+2 times mdj_fb_refresh_retry
+in app_fb_retry
+= MDJ_TAKES_DECK_LOCK static void app_fb_retry(app_t*a,int64_t t){
+=   if(!a->ui.fb.vs_next_us)
+=     return;
+=   int still=1;
+=   uint32_t seq;
+=   char m[MDJ_FB_LINE_FULL];
+=   pthread_mutex_lock(&a->dk.mx);
+=   if(a->dk.deck)
+=     still=mdj_deck_still(a->dk.deck);
+=   seq=a->dk.ev_seq;
+=   pthread_mutex_unlock(&a->dk.mx);
+=   if(mdj_fb_refresh_retry(&a->ui.fb,t,still,seq,m,sizeof m))
+=     fprintf(stderr,"fb: %s\n",m);
+= }
+in app_fb_log
+=   if(a->ui.fb_two){
+=     char r[40]="",m[MDJ_FB_LINE_BRIEF];
+=     if(f->flip_fail)
+=       snprintf(r,sizeof r,"; %u flips refused",f->flip_fail);
+
+== source.jump_plan
+with the pair
+in dec_thread
+=   a->dec.dprio.near=w->near;
+...
+=   while(MDJ_LOAD(a->dec.dec_run)){
+in no function
+= #define MDJ_FR_FLAG "/tmp/mdj_framerec"
+2 times MDJ_STORE(g_fr_on,
+2 times in app_framerec_poll: MDJ_STORE(g_fr_on,
+# the audio thread counts with plain loads and stores of its own words: the one builtin in its body says, at its start, that it has named itself
+4 times in app_au_render_timed: g_fr_au.
+once in audio_thread: __atomic_*
+once in audio_thread: __atomic_store_n(&g_au_self_set,1,__ATOMIC_RELEASE)
+never in audio_thread: __sync_*
+
+== source.jump_plan_fixes
+with the pair
+# (the main loop's pass alone asks for it)
+2 times mdj_decprio_kick
+once pthread_join(a->dec.dec_th,0)
+in app_unload
+=   if(MDJ_LOAD(a->dec.dec_run)){
+=     MDJ_STORE(a->dec.dec_run,0);
+=     pthread_join(a->dec.dec_th,0);
+=     MDJ_STORE(a->dec.dprio.tid,0);
+=   }
+
+== source.thread_counts
+with the pair
+5 times app_fr_ru
+in app_fr_ru
+= static void app_fr_ru(volatile uint32_t*w){
+=   struct rusage u;
+=   if(getrusage(RUSAGE_THREAD,&u))
+=     return;
+=   MDJ_STORE(w[0],(uint32_t)u.ru_nivcsw);
+=   MDJ_STORE(w[1],(uint32_t)u.ru_nvcsw);
+=   MDJ_STORE(w[2],(uint32_t)((u.ru_utime.tv_sec+u.ru_stime.tv_sec)*1000+(u.ru_utime.tv_usec+u.ru_stime.tv_usec)/1000));
+= }
+# the audio thread: once a second, behind the lock
+once in app_au_render: pthread_mutex_unlock
+once in app_au_render_timed: app_fr_ru
+in app_au_render_timed
+=   app_au_render(a,p,buf,n,periods);
+...
+=   if(began-p->counted_us>=1000000){
+=     p->counted_us=began;
+=     app_fr_ru(g_fr_ru[1]);
+=   }
+# the 1 ms reader: in its tick, behind the lock
+once d.tick=app_rd_dev_tick;
+2 times app_rd_dev_tick
+2 times ->tick
+caught in app_reader: d->tick(d->ctx,t);
+caught in mdj_rd_loop: r->dev->tick(r->dev->ctx,t);
+in mdj_rd_loop
+=     pthread_mutex_unlock(d->mx);
+=     if(d->tick)
+=       d->tick(d->ctx,t);
+in app_rd_dev_tick
+= static void app_rd_dev_tick(void*ctx,int64_t t){
+=   app_t*a=ctx;
+=   if(MDJ_LOAD(g_fr_on)&&t-a->inp.fr_rd_ru_us>=1000000){
+=     a->inp.fr_rd_ru_us=t;
+=     app_fr_ru(g_fr_ru[0]);
+=   }
+= }
+in app_fr_second
+=   uint32_t v[6];
+=   for(int i=0;i<6;i++)
+=     v[i]=MDJ_LOAD(g_fr_ru[i/3][i%3]);
+=   memcpy((uint8_t*)&x+36,v,sizeof v);
+=   x.flags=(uint8_t)((a->inp.rd_thread?1:0)|(a->au.have_audio?2:0));
+=   mdj_fr_put(&a->rec.fr,t,&x);
+= }
+
+== source.plays_backwards
+with the pair
+once dprio.back
+once in mdj_decprio_update: MDJ_LOAD(s->back),s->urgent||k!=s->kicks_seen);
+in mdj_deck_back
+= static inline int mdj_deck_back(const mdj_deck_t*d){
+=   int dir=d->scan?d->scan:d->clk.playing;
+=   return !mdj_deck_held(d)&&(d->reverse?dir>0:dir<0);
+= }
+
+== source.audio_stop
+with the pair
+in audio_thread
+=   while(MDJ_LOAD(a->au.run)){
+once in audio_thread: au.run
+# and whoever else reads or writes the word does it with the pair
+6 times au.run
+2 times MDJ_LOAD(a->au.run)
+3 times MDJ_STORE(a->au.run,
+once MDJ_STORE(g_app->au.run,0)
+# (nor through another name for what it is in)
+never ->run=0
+never .run=0
+caught in app_unit_pass: a->au.run=0;
+caught in app_shutdown: p->run=0;
+caught in audio_thread: if(!a->au.run){
+
+== aulog.lost
+in app_pass
+=   app_au_lost_show(a);
+
+== bigfont.host
+# its table and the three places that draw with it (a new one must add its characters to the font: gen/mkfonts.py BIG_HAS)
+4 times *MDJ_F_BIG*
+caught in mdj_ui_deck_pads: const mdj_font_t*f=&MDJ_F_BIG;
+
+== plnet.priority
+in no function
+= #define MDJ_BEAT_PRIO 45
+once _Static_assert(MDJ_BEAT_PRIO>MDJ_RD_PRIO&&MDJ_BEAT_PRIO<MDJ_AUDIO_PRIO,

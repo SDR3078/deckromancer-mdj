@@ -1,0 +1,10 @@
+# a track whose old cue lists are to be put right (DECISIONS W74). Before that is done the stick is pulled, and comes back with
+# MDJ_READONLY on it (this picture, written into the stick's root, is the marker: any name that begins so counts). The lists stay as
+# they are, and nothing is said of it. Then the DJ sets hot cue D, and reads that it is not saved; and E, and is not told once more
+0     LOAD      1
+300   SHOT      MDJ_READONLY
+400   USB       0
+900   USB       1
+5000  HOT       3 0
+9000  HOT       4 0
+12000 END

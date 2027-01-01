@@ -1,0 +1,54 @@
+# The approved pictures of the player's screens: name, sha256 of NAME.png, date (UTC), in whose words.
+# Written by "tests/screens.py approve" alone, with what Sander said to it. One that says "not seen by Sander" counts as approved until he says otherwise, and
+# every run of verify.sh names it (FINDINGS Addenda 103 and 102 §12).
+analysis_too_big  e46ce5b9c51b1a6c65053185691c631c6e9744ee9eca3ac63f04b355cde98389  2026-12-23  pictures PN3-BAM fine
+bpm_sync  fc3207879ec515ec5e801222a823eb8eb87f16af48c231f949e288ef93019f88  2026-12-25  Yes, all six are right (F8F-TCV)
+cannot_load  e6becf8b784c5e5c2c7d8e77603def3d8a066d802c541d7c5a160274e2ff2699  2026-12-23  pictures PN3-BAM fine
+empty  b233a05c7861a89680f502583915455351b081e7f6476ff3f67fd5f8da2fb3b7  2026-12-31  All good
+end_warning  86524c4d7d3d7d77dfc1f62104778e4ad551c533d4aab6ae94aa3c29f0919050  2026-12-26  1 ok
+end_warning_dark  8f9d6699731a5ed2c8ed1be32494b9bf23d71936e3168034939f06be1cad5c49  2026-12-26  1 ok
+hot_cues_eh  c867550da15057cf0a5da0c83d0f77e69b4412fbd423636867708664867a63a6  2026-12-31  All good
+key_shift  ce277827f563546ece4f7963c1a86145abc91bdf188ac3c83d03c78c2ae8f7a5  2026-12-26  1 ok
+library_lost  43d8c5330f565f2ea57e8b05ce114cd8489eef23e4bd1bbf67af04f689553627  2026-12-23  pictures PN3-BAM fine
+library_parts  63178f48d35aea783abc963be53345d9ff80892d86ad61c675a704be46bfeaaa  2026-12-23  pictures PN3-BAM fine
+link_info  500eccc22d49df5276ef430ef6eee56165c5e1ac622fc73c36450b08bba1aceb  2026-12-31  All good
+link_lost  28dd9dbe91e8e3f5e5bd8ecd60c2d1c8c24c9603de2d8162729d4da4cebeed68  2026-12-31  All good
+link_playlist  f342d0c48b9e62885e3091dffb996c6945462a98d2bfb6072ba90e4256f89e52  2026-12-31  All good
+link_top  de8d7185514ccb9c1980de56ff82a16308551acf3d5c27b007b658c86bc961cc  2026-12-31  All good
+link_track  3096434726556549da46bed982d8f85626c9eab3dafa93554c68944ce862bebc  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+link_tracks  aa1c941d50a89cff030c6ae60d87880183ab7d64b2e558f447c019a9b25d1516  2026-12-31  All good
+list_accents  75afbfd1663448bd7aac0f7691b6209aed5f2d7955199bfdf7104156b8203d8f  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+list_alphabets  ffd8c484d02ac942de431a85a8c2380d2c9b920aad092ec7c6907876d49e04f5  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+list_playlists  ecb0aa75a9427e45ff3f9714658d8203dfbc14c111dd40038b15f508a7c8d9db  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+loaded  516c4f96718e8eb655af0d5d7f9b32bb96e4efb4b0787a2c5632217b3c6106a7  2026-12-25  Picture ok
+loading  c4708dddacf52ed4e33f5beb876bd63ecb8a1975f9c2b903498e368c636cf8a0  2026-12-31  All good
+long_title  a88f6597fdc31835ce567b72e8baf5c22050ee75a7e4c38d75d9f8d43e45180a  2026-12-31  All good
+loop  dfd64e18d67fd474d09deb6ff6e1164684156396e1a7e6177b981bde92aaceb9  2026-12-31  All good
+master  16c3e92f448ada65fe315d33b3161738f38a7d2fb7c0d5f30ee1ff96270733fe  2026-12-25  Yes, all six are right (F8F-TCV)
+master_tempo  dac901b5ed4da85137f8483f2a364a47e067d1590f00e26968065ae6a7406ddd  2026-12-26  1 ok
+my_settings  286ce43e65086bf892077815180c37f5f2b018b664b53f5fb8f7d3cd3a900b09  2026-12-31  All good
+my_settings_deck  43032e7625b0a994673a837f1a4eb559bb270938d4756377d01eef67b4390e9e  2026-12-31  All good
+no_sound  24f989fb3234ca94d5ce2ce838cf5184098280f2ae87af3785abb99a1bf647ae  2026-12-23  pictures PN3-BAM fine
+no_stick  94a96f335445db16445ad739898f7a5c14b6d240c0dcca0261c7c456aaf635dc  2026-12-31  All good
+not_analysed  59150001c72be0b3808241202d53ff970c5bb7f6a67fcfa7e35e27aeec252199  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+plain_end  c34a8e3516c5f13d78efb32b2b09eba76f6eede29162e390612a74d247c6a615  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+plain_half  c1822e43dcdb1d4b73060de18f872197a57275de46e8277a57fb38575a9177ce  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+plain_start  77baf367e31398e418c8ba40ab6b518438a1030e1c97afc5c45e17d2166d3d2b  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+playing  8a33416c2dc7cd50b05c3afbe7906a5005690a3144619f172466e111ec925d6b  2026-12-31  All good
+playing_3band  197dd6cad2e8a749c4e03fea46e61d1bf2c6a162ab7821d4a3d55efafc85bf0d  2026-12-26  1 ok
+slip  826755ba485588cafc4e96297f9aa86650b27d2682bae0629305f3b1804222b2  2026-12-26  All screens are good
+slip_pause  34355ba187457d6e4e2033ebfc5af8b4751d7def7ab03201ef7a8045a35c2601  2026-12-26  All screens are good
+stick_removed  28bea4848a331593435392ea1465fb4f3d897bc8c778c36dbb6718e399ffea00  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+sync  56afad7a253ea8d8a7fa74f9a5d634d4b09750f07a618c55face9dabd46123ee  2026-12-25  Yes, all six are right (F8F-TCV)
+sync_off  73abca8beea751e67715ac351bb79dee9331d674364f63b839b8364a0a66fbc6  2026-12-25  Yes, all six are right (F8F-TCV)
+sync_plain  256a189d57994524b5eacf74d6a59a1708b4d4f1893b18fa9e83ef2da05e21c7  2026-12-25  Yes, all six are right (F8F-TCV)
+sync_range  296b6ad3b941c12d1e640405e9184da286ac0ed9b6d4de5f2047a9fc3801dbfb  2026-12-25  Yes, all six are right (F8F-TCV)
+title_greek  3cca92585cdec4e55a2fa995660dac49a7d3e252734101d4d23a9a6578a812cf  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+title_russian  7703e52415e7f60542486a6a3ce26f2c041b04acdb2f5bd3e3d1c0c027bdc8e9  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+track_over  3cd76e5a71111673010e07a33edf55b3a381fcebc4c4c783c1dc35f60a2aac1a  2026-12-26  All screens are good
+usb_folder  4d9f68dbee3185628fb5a08d9e6a2ee6313efa255e4f4d24eb1bfe1d5384f19e  2026-12-23  pictures PN3-BAM fine
+usb_info  4a073ffc3eee0b91cdbb43ce141b7e98a6311e93dd6e5b72696674c9db922154  2026-12-23  pictures PN3-BAM fine
+usb_playlist  0f61e860d5c46c8ec4ab9d804966b1125bbdd6e66bb0e18b812dbf71899df3fb  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal
+usb_playlists  817d824474507931be7af8423e5d6adae8f0ce2e695f43dc5e1ecac851df18f8  2026-12-23  pictures PN3-BAM fine
+usb_top  8dd6c241ff76a98d7fdea9e8618d07c8a9814fa536a6d6132455f25c31d209c7  2026-12-31  All good
+usb_tracks  8f41a2157e7a683f488e77996bb331c2b21683eac0b59956cf29fa493de4b3d5  2026-12-22  All pictures are ok, I just did not like that the beat mark disappeared on the start of the first bar / Ah no it's fine, there was no beat at the start but there was Under the cue? Then we can follow your initial proposal

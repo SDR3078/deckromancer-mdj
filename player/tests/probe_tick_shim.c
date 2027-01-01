@@ -32,33 +32,49 @@
 #include <unistd.h>
 
 static int g_log = -1;
-static void say(const char *s) { if (g_log >= 0) { ssize_t w = write(g_log, s, strlen(s)); (void)w; } }
+
+static void say(const char *s) {
+  if (g_log >= 0) {
+    ssize_t w = write(g_log, s, strlen(s));
+    (void)w;
+  }
+}
 
 __attribute__((constructor)) static void tick_init(void) {
   const char *f = getenv("MDJ_TICK_LOG");
-  if (f) g_log = open(f, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-  cpu_set_t s; char b[96];
+  if (f)
+    g_log = open(f, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  cpu_set_t s;
+  char b[96];
   int n = sched_getaffinity(0, sizeof s, &s) == 0 ? CPU_COUNT(&s) : -1;
   snprintf(b, sizeof b, "tick model loaded: pid %d, %d CPU(s) to run on\n", (int)getpid(), n);
   say(b);
 }
 
 static long long cpu_ns(void) {
-  struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1000000000LL + t.tv_nsec;
+  struct timespec t;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+  return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
 int sched_yield(void) {
   long long t0 = cpu_ns();
-  while (cpu_ns() - t0 < 10000000LL) { }        /* one of the unit's 10 ms ticks, on the CPU */
+  while (cpu_ns() - t0 < 10000000LL) { /* one of the unit's 10 ms ticks, on the CPU */
+  }
   say("sched_yield: 10 ms of CPU\n");
   return (int)syscall(SYS_sched_yield);
 }
 
-static void stall(const char *name) {           /* MDJ_TICK_STALL=name: this call never returns */
+static void stall(const char *name) { /* MDJ_TICK_STALL=name: this call never returns */
   const char *s = getenv("MDJ_TICK_STALL");
-  if (!s || strcmp(s, name) != 0) return;
-  say("stall: "); say(name); say("\n");
-  for (;;) pause();                             /* the probe's SIGALRM handler ends the process */
+  if (!s || strcmp(s, name) != 0)
+    return;
+  say("stall: ");
+  say(name);
+  say("\n");
+  /* the probe's SIGALRM handler ends the process */
+  for (;;)
+    pause();
 }
 
 int uname(struct utsname *u) {
@@ -70,7 +86,7 @@ int uname(struct utsname *u) {
 int pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), void *arg) {
   stall("pthread_create");
   int (*real)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *) =
-    (int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *))dlsym(RTLD_NEXT, "pthread_create");
+      (int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *))dlsym(RTLD_NEXT, "pthread_create");
   return real(t, a, f, arg);
 }
 

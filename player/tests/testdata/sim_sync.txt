@@ -1,17 +1,21 @@
 # ms  event  args — BEAT SYNC / MASTER / KEY SYNC over Pro DJ Link (Addendum 55) against the sim's player 2 (a CDJ as far as the sync goes:
-#                  its status every 200 ms, a beat packet at each of its beats, the master handoff answers — src/mdj_player.c app_sim_peer_step).
+#                  its status every 200 ms, a beat packet at each of its beats, the master handoff answers — src/dj/app_sync.h app_sim_peer_step).
 #                  PEER bpm x100, grid origin ms, playing, master, key index (15 = C), key shift; PEERREQ = its MASTER button while we are master;
 #                  PEERCTL = a mixer's sync control (0x10 SYNC on, 0x20 off, 0x01 become master); PEERGONE = it falls silent; TRACE = a trace point.
-#   Track A (id 134: 122 BPM, Fm) plays; player 2 plays 128 BPM as master. SYNC while playing (the tempo catch); pause, PLAY in phase; KEY SYNC
+#   Track A (id 134: 122 BPM, Fm) plays; player 2 plays 128 BPM as master. SYNC while playing (the skip onto its beat); pause, PLAY in phase; KEY SYNC
 #   (Fm -> Am, the relative of C); pause, PLAY in phase with the key shift on; the fader parked while synced, SYNC off arms the takeover, the
-#   fader through it takes over; MASTER while player 2 has it: the request, its yield, our takeover, it lets go; KEY SYNC off, a key shift by
-#   hand; MASTER released (nobody master); SYNC with no master asks player 2 to be master (sync control 01) and follows it; player 2's track
+#   fader through it takes over; player 2 has a track in G, and KEY SYNC follows (Fm -> Em); MASTER while player 2 has it: the request, its
+#   yield, our takeover, it lets go; KEY SYNC off, a key shift by hand; MASTER released (nobody master); SYNC with no master asks player 2 to
+#   be master (sync control 01) and follows it; player 2's track
 #   ends: it hands master to us (the unsolicited handoff) at the synced tempo, the fader takes over only through it; player 2 plays a new
 #   track; MASTER released with our SYNC button still on: we ask it to be master and follow; the master jumps half a beat while playing (the
-#   hold band, no 8 % swing); SYNC off then MASTER: the parked tempo kept exactly (the takeover stays armed), the fader moved away from it
+#   slide, an even bend of 2.0 s); SYNC off then MASTER: the parked tempo kept exactly (the takeover stays armed), the fader moved away from it
 #   leaves it, moved through it takes over; player 2 asks for master (PEERREQ): we yield and stay free at our tempo; a mixer: SYNC on,
 #   become master, SYNC off (kept while master); MASTER released, SYNC again; player 2 falls silent while master: 8 s later (not 7) we take
 #   master (Addendum 55 review finding 2: a player of ours loading a long track is silent for seconds).
+#   Since test player 6l SYNC off keeps the matched tempo, +4.92 %, and not the one the sync was pulling the deck with just then, +6.5 %: so the
+#   fader goes to +6 % first (20900), while the sync still has it parked, and +5 % is away from that tempo and +2 % through it, as before.
+#   Since release A65 PLAY can wait for the beat, half a beat at most (DECISIONS Q312): the traces after it are at 5850 and 7900.
 0     LOAD  134
 100   PEER  12800 100 1 1 15
 300   PLAY
@@ -29,7 +33,7 @@
 5000  PLAY
 5300  TRACE
 5500  PLAY
-5700  TRACE
+5850  TRACE
 6000  SHOT  sync_locked.ppm
 6100  KEYSYNC 1
 6500  TRACE
@@ -38,11 +42,13 @@
 7200  PLAY
 7300  TRACE
 7600  PLAY
-7700  TRACE
+7900  TRACE
 8000  PITCH 3
 8100  SYNC
 8200  PITCH 6
 8500  TRACE
+8600  PEER  12800 100 1 1 17
+8900  TRACE
 9000  MASTER
 9300  TRACE
 9500  SHOT  sync_master.ppm
@@ -82,6 +88,7 @@
 20000 TRACE
 20400 TRACE
 20800 TRACE
+20900 PITCH 6
 21000 SYNC
 21100 MASTER
 21200 SHOT  sync_master_kept.ppm

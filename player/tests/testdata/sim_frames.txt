@@ -9,6 +9,8 @@
 10300 FRAMES
 10400 PLAY
 15400 FRAMES
+# (test player 6i, DECISIONS Q274: a source opens on its categories, TRACK and PLAYLIST) TRACK opened first, as BROWSE's push on it: the list this scenario turns in
+15500 TRACKS
 15500 SCREEN  browse
 16000 FRAMES
 16100 ROTARY  1

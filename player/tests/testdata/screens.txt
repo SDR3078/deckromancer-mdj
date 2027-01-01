@@ -1,0 +1,318 @@
+# The screens of the picture book (tests/screens.py; FINDINGS Addendum 103), drawn by the player in its simulator.
+#
+# Each session below is one run of the player. Its lines are the simulator's own (mdj_player.c lists them): a time in ms, an event, what
+# goes with it. A SHOT names a picture; the comment under it is the caption Sander reads, and the one under a session its chapter's title.
+# The picture of a load is loading.ppm.
+# After "==": the session's name, then stick= (own; letters: names in Latin, Greek and Cyrillic letters; trouble: a damaged track, and one with too big an analysis; parts, wreck:
+# an export that a copy cut short; or none), peer= (sim: the simulator's own other player, with the stick "link" in it;
+# leaves: one that is heard, gives its library and then falls silent) and settings= (rekordbox's My Settings on the stick).
+# A SHOT stands alone for 20 ms, so that what the player knows is of the same moment. Tracks 1 to 5 of each stick are in tests/screens_stick.py.
+
+== nostick stick=none
+#     On the deck
+500   SHOT  no_stick.ppm
+#     No stick is in.
+600   END
+
+== deck stick=own
+#     On the deck
+10    SHOT  empty.ppm
+#     The stick is in and no track is loaded.
+100   LOAD  1
+#     A track is loading.
+200   SHOT  loaded.ppm
+#     The track is loaded and waits at its start. It has a cover, five hot cues (A to E), memory cues and a key.
+300   SEEK  75600
+400   PLAY
+1200  SHOT  playing.ppm
+#     The track is playing. Just passed: hot cue C, a loop. Coming: the memory cue DROP and hot cue D.
+1300  LOOP  4
+3000  SHOT  loop.ppm
+#     A loop of 4 beats is on.
+3100  LOOP_EXIT
+3200  SLIP  1
+3300  LOOP  2
+4400  SHOT  slip.ppm
+#     SLIP is on and a loop of 2 beats runs. The track itself goes on behind it. In the small waveform the yellow mark is the music, the white one the track.
+4500  LOOP_EXIT
+4600  SLIP  0
+4700  MT    1
+4800  PITCH -4
+6000  SHOT  master_tempo.ppm
+#     MASTER TEMPO is on and the tempo stands 4 % lower. The BPM is orange then.
+6100  KEYSHIFT 2
+6600  SHOT  key_shift.ppm
+#     The key was just shifted up by 2, from Am to Bm. A message says so.
+6700  KEYSHIFT 0
+6800  MT    0
+6900  PITCH 0
+7000  WAVE
+9000  SEEK  96000
+9400  SHOT  playing_3band.ppm
+#     The track is playing, with the waveform in three bands, each in its own colour.
+9500  WAVE
+9600  TIME
+9700  SEEK  159000
+10300 SHOT  end_warning.ppm
+#     Less than 30 seconds to go, with the time set to REMAIN: the time flashes red.
+10600 SHOT  end_warning_dark.ppm
+#     The same warning a moment later, in the dark half of the flash.
+10700 TIME
+10800 LOAD  1
+10900 PLAY
+12000 USB   0
+12600 SHOT  stick_removed.ppm
+#     The stick was pulled out while its track plays: the music plays on from memory. NO USB blinks and a message says so.
+12700 END
+
+== slip stick=own
+#     On the deck
+0     LOAD  1
+100   SEEK  38000
+200   SLIP  1
+300   PLAY
+2000  PLAY
+20000 SHOT  slip_pause.ppm
+#     A pause with SLIP on. The music stands at the yellow mark, and the track goes on without a sound: the white one. PLAY goes on from there.
+20100 END
+
+== over stick=own
+#     On the deck
+0     PLAYMODE 1
+0     LOAD  1
+100   SEEK  178000
+200   PLAY
+300   TIME
+4000  SHOT  track_over.ppm
+#     The track is over, and no other one follows. END blinks where PLAY or PAUSE stands otherwise: PLAY does nothing here. CUE, a hot cue, SEARCH back and the platter bring the music back.
+4100  END
+
+== titles stick=own
+#     On the deck
+0     LOAD  2
+100   PLAY
+4500  SHOT  long_title.ppm
+#     A title too long for the screen scrolls by. Here it is halfway.
+4600  LOAD  5
+4700  PLAY
+6000  SHOT  not_analysed.ppm
+#     A track that rekordbox has not analysed is playing: no waveform, no BPM, no key. The white line in the small strip is where the track is.
+6100  END
+
+== plain stick=letters
+#     On the deck, tracks that rekordbox has not analysed
+0     LOAD  1
+500   SHOT  plain_start.ppm
+#     A track that rekordbox has not analysed waits at its start. Its title is Polish.
+600   LOAD  2
+700   SEEK  90000
+800   PLAY
+2000  SHOT  plain_half.ppm
+#     Another one, halfway: the dark part of the bar was played, the bright part is to come. The marks over it are the minutes. Its title is Czech.
+2100  LOAD  3
+2150  TIME
+2200  SEEK  158000
+2300  PLAY
+3800  SHOT  plain_end.ppm
+#     And one near its end, with the time set to REMAIN. Its title is Turkish.
+3900  END
+
+== browser stick=own
+#     In the browser, your own stick
+0     SCREEN browse
+50    SHOT  usb_top.ppm
+#     The browser on your own stick, where it opens: all tracks, or the playlists.
+100   TRACKS
+150   ROTARY 23
+200   ROTARY -3
+250   SHOT  usb_tracks.ppm
+#     All tracks of your own stick, further down the list. The selected one has a cover.
+300   PLAYLISTS
+350   ROTARY 1
+400   SHOT  usb_playlists.ppm
+#     The playlists of your own stick. [+] is a folder.
+420   ROTARY 2
+430   OPEN
+440   SHOT  usb_folder.ppm
+#     Inside that folder: a playlist, and one more folder. BACK leaves it.
+460   PLAYLISTS
+500   OPEN
+550   ROTARY 1
+600   SHOT  usb_playlist.ppm
+#     The tracks of a playlist: one title too long for its column, one with accents, one with Russian letters.
+650   UNLINK
+# BACK on the first level of the browser, by the MDJ-900's own button
+700   LADDER 1 1308 100
+850   SHOT  usb_info.ppm
+#     BACK on the first level: what is on your own stick.
+900   END
+
+== letters stick=letters
+#     Names in Latin, Greek and Cyrillic letters
+0     SCREEN browse
+50    TRACKS
+100   SHOT  list_accents.ppm
+#     All tracks in the order of their titles. A letter with an accent stands with its plain letter: Ä and Å with A, Ø with O, ß as ss.
+150   ROTARY 35
+200   ROTARY -12
+250   SHOT  list_alphabets.ppm
+#     The same list, its end. After the Z come the Greek titles, then the Russian, Ukrainian and Serbian ones, each in their own alphabet's order.
+300   PLAYLISTS
+350   ROTARY 1
+400   SHOT  list_playlists.ppm
+#     Playlists with Polish, Russian, Greek, Czech and Turkish names.
+450   LOAD  4
+500   SCREEN deck
+600   SEEK  15000
+700   PLAY
+1600  SHOT  title_russian.ppm
+#     A track with a Russian title and artist. The memory cue ahead has a Russian name too.
+1700  LOAD  5
+1800  SEEK  15000
+1900  PLAY
+2800  SHOT  title_greek.ppm
+#     A track with a Greek title, artist and memory cue.
+2900  END
+
+== link stick=own peer=sim
+#     The other player over LINK
+0     LINK
+50    SHOT  link_top.ppm
+#     LINK was just pressed: the other player's stick, where it opens, with a message over the top bar.
+100   LADDER 1 1308 100
+250   SHOT  link_info.ppm
+#     BACK on the first level: what is on the other player's stick, the message still there.
+300   LADDER 1 1308 100
+2700  TRACKS
+2750  SHOT  link_tracks.ppm
+#     All tracks of the other player's stick.
+2800  PLAYLISTS
+2850  OPEN
+2900  ROTARY 2
+2950  SHOT  link_playlist.ppm
+#     The tracks of a playlist on the other player's stick.
+3000  LOAD  1
+3050  SCREEN deck
+3100  PLAY
+4500  SHOT  link_track.ppm
+#     A track from the other player's stick is playing (FROM MDJ sim: on your units the other one's own name).
+4600  UNLINK
+4650  LOAD  1
+4700  SCREEN deck
+4750  SEEK  114000
+4800  PLAY
+# a short tap of SHIFT, by the panel's own record
+4900  BUTTONS 0 0 20
+5000  BUTTONS 1 0 120
+5150  BUTTONS 0 0 10
+7800  SHOT  hot_cues_eh.ppm
+#     SHIFT was tapped: the four buttons now drive hot cues E to H. The other player is heard over LINK.
+7900  END
+
+== lost stick=own peer=leaves
+#     The other player over LINK
+100   LINK
+11000 SHOT  link_lost.ppm
+#     The other player fell silent for 10 seconds and does not answer.
+11100 END
+
+== sync stick=own
+#     SYNC and MASTER
+0     LOAD  1
+100   SEEK  62000
+200   PEER  12600 0 1 1
+400   PLAY
+500   SYNC
+6000  SHOT  sync.ppm
+#     SYNC is on: this deck follows the other player's 126.00 BPM.
+6100  MASTER
+9000  SHOT  master.ppm
+#     This deck took over as MASTER; the other player follows now.
+9100  END
+
+== mysettings stick=own settings=my
+#     My Settings from rekordbox
+400   SHOT  my_settings.ppm
+#     A stick with rekordbox's My Settings on it was just put in: they are loaded, and a message says so.
+500   LOAD  1
+600   SEEK  75600
+700   PLAY
+3000  SHOT  my_settings_deck.ppm
+#     A track plays with those settings: a blue waveform, the small one at half height, the time that is left.
+3100  END
+
+== syncoff stick=own
+#     SYNC and MASTER
+0     LOAD  1
+100   SEEK  62000
+200   PEER  12600 0 1 1
+400   PLAY
+500   SYNC
+5000  SYNC
+5300  SHOT  sync_off.ppm
+#     SYNC was just switched off. The message says at which tempo the fader takes over.
+5400  END
+
+== bpmsync stick=own
+#     SYNC and MASTER
+0     LOAD  1
+100   SEEK  62000
+200   PEER  12600 0 1 1
+400   PLAY
+500   SYNC
+5000  PUSH  300 300
+8500  SHOT  bpm_sync.ppm
+#     The deck was nudged while in SYNC: it keeps the other player's 126.00 BPM, and its beat stays where you put it (BPM SYNC), until you press SYNC: once is off, and once more puts it on the beat.
+8600  END
+
+== syncrange stick=own
+#     SYNC and MASTER
+0     LOAD  1
+100   SEEK  62000
+200   PEER  25500 0 1 1
+400   PLAY
+500   SYNC
+6000  SHOT  sync_range.ppm
+#     SYNC to a player more than twice as fast as this track: the deck stands at +100 %, and SYNC blinks red.
+6100  END
+
+== syncplain stick=own
+#     SYNC and MASTER
+0     LOAD  5
+200   PEER  12600 0 1 1
+400   PLAY
+500   SYNC
+1500  SHOT  sync_plain.ppm
+#     SYNC on a track that rekordbox has not analysed: it plays at its own fader's tempo, the word SYNC is grey, and a message says what is missing.
+1600  END
+
+== trouble stick=trouble
+#     When something is wrong
+100   LOAD  1
+200   SEEK  75600
+300   PLAY
+1200  LOAD  2
+1700  SHOT  cannot_load.ppm
+#     A track was picked whose file is damaged. The track on the deck plays on, and a message says that the other was not loaded.
+4300  NOSOUND 1
+4800  SHOT  no_sound.ppm
+#     The sound output failed. The player opens it again about once a second, and the message stays until there is sound.
+4900  NOSOUND 0
+5000  LOAD  3
+5500  SHOT  analysis_too_big.ppm
+#     The analysis files of this track are damaged: far bigger than any real ones. It plays, without a waveform and a beat grid.
+5600  END
+
+== parts stick=parts
+#     When something is wrong
+10    SCREEN browse
+500   SHOT  library_parts.ppm
+#     The stick's library is damaged: its copying was cut short. The part that is there can be used, and a message says that some is missing.
+600   END
+
+== wreck stick=wreck
+#     When something is wrong
+10    SCREEN browse
+500   SHOT  library_lost.ppm
+#     The stick's library is so damaged that no track is left in it.
+600   END

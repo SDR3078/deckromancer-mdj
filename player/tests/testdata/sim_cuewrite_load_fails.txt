@@ -1,0 +1,5 @@
+# a track whose old cue lists the player puts right as it is loaded, where the stick cannot be written (DECISIONS W74): three tries,
+# and not a word on the screen, for the DJ has set nothing. At 25 s he stores a memory cue. That has three tries of its own, and
+# then he reads that it is not saved
+25000 MEM
+50000 END

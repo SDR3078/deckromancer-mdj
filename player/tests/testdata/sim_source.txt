@@ -1,0 +1,107 @@
+# the source buttons and the browser's levels on the MDJ-900 (test player 6i, FINDINGS Addendum 96 §1-§2; DECISIONS Q274, the CDJ's model:
+# work/cdj_pause/SOURCE.md). verify.sh runs it with --unit 0x0d and MDJ_SIM_TRACE=1 on a synthetic stick (tests/synth_stick.py) whose
+# MDJ_KEYMAP.txt holds the second unit's six lines (the first unit's five and MENU=B1:2336, the LINK button), the same synthetic stick
+# served on loopback as the other player's (--link-serve, --link-peer); tests/source_check.py reads the log. Raw ladder records through the
+# real decode and input handler: BROWSE's push B1 531, BACK B1 1308, SOURCE SELECT USB B1 1832, LINK B1 2336; DELTAS -1 one row down (the
+# MDJ-900's knob, BROWSE_DIR -1). BROWSER logs the source and the browser's level, LEDS the LEDs (lit, and those that blink). At the end play
+# mode CONTINUE with the browser at the source's top, then twice from a playlist with the browser on the playlists.
+0     BROWSER
+100   LADDER  1 531 100
+200   BROWSER
+300   DELTAS  -1 0
+400   LADDER  1 531 100
+500   DELTAS  -1 0
+600   LADDER  1 531 100
+700   BROWSER
+800   LADDER  1 1308 100
+900   BROWSER
+1000  LADDER  1 1308 100
+1100  BROWSER
+1150  SHOT    top_usb.ppm
+1200  LADDER  1 1308 100
+1300  BROWSER
+1350  SHOT    info_usb.ppm
+1400  LADDER  1 1308 100
+1500  BROWSER
+1600  DELTAS  1 0
+1700  LADDER  1 531 100
+1800  DELTAS  -4 0
+1900  LADDER  1 531 100
+2000  BROWSER
+2100  LEDS
+2200  LADDER  1 531 100
+2300  BROWSER
+2400  LADDER  1 2336 100
+2500  BROWSER
+2550  SHOT    top_link.ppm
+2600  LEDS
+2700  LADDER  1 1308 100
+2800  BROWSER
+2850  SHOT    info_link.ppm
+2900  LADDER  1 1308 100
+3000  DELTAS  -1 0
+3100  LADDER  1 531 100
+3200  LADDER  1 531 100
+3300  DELTAS  -2 0
+3400  LADDER  1 531 100
+3500  BROWSER
+3600  LEDS
+3700  LADDER  1 1308 100
+3800  BROWSER
+3900  LADDER  1 1308 1300
+5300  BROWSER
+5310  LADDER  1 1308 50
+5370  BROWSER
+5400  LADDER  1 2336 100
+5500  BROWSER
+5600  LADDER  1 1832 100
+5700  BROWSER
+5800  LEDS
+5900  LADDER  1 1832 100 1
+6000  BROWSER
+# play mode CONTINUE: a track loaded from TRACK (the 11th row), BACK on the deck screen and BACK again to the source's top; at the track's end
+# the next track of the list it came from loads (since 6i that list, not the one the browser shows: the top has none)
+6100  PLAYMODE 0
+6200  LADDER  1 531 100
+6300  DELTAS  -10 0
+6400  LADDER  1 531 100
+6500  LADDER  1 1308 100
+6600  LADDER  1 1308 100
+6700  BROWSER
+6800  SEEK    11500
+6900  PLAY
+8500  BROWSER
+# play mode CONTINUE twice from a playlist: SYNTH LIST B's first track (2) loaded (PLAYLIST, LIST B, its first row: the deck screen; the
+# track playing before stops there, as any load leaves the deck at AUTO CUE's point), BACK on the deck screen and BACK again to the
+# playlists; at its end LIST B's next (4) loads and plays, and at that one's end the next again (6): the list kept across CONTINUE's own
+# load (before the fix the browser's level gave the second one's list, all tracks: 5)
+8600  DELTAS  -1 0
+8700  LADDER  1 531 100
+8800  DELTAS  -1 0
+8900  LADDER  1 531 100
+9000  LADDER  1 531 100
+9100  LADDER  1 1308 100
+9200  LADDER  1 1308 100
+9300  BROWSER
+9400  SEEK    11500
+9500  PLAY
+10500 SEEK    11500
+11500 BROWSER
+# (test player 6k, FINDINGS Addendum 98 §2, §6) BACK held 0.5 s is a short press (one level up; held 1 s: the deck screen, above), USB on a level
+# of the own stick its top (the active source's button), and CONTINUE from the playing track's own library with the browser on the other source:
+# LIST B opened, BACK 0.5 s to the playlists, USB to the top; LINK, TRACK, its first row loaded, USB (the browser on the own stick), the LINK
+# track to its end: its library's next track loads (the other player's track 2, not the own stick's)
+11600 LADDER  1 531 100
+11700 BROWSER
+11800 LADDER  1 1308 500
+12400 BROWSER
+12500 LADDER  1 1832 100
+12600 BROWSER
+12700 LADDER  1 2336 100
+12800 LADDER  1 531 100
+12900 LADDER  1 531 100
+13000 LADDER  1 1832 100
+13100 SEEK    11500
+13200 PLAY
+14500 BROWSER
+14600 END

@@ -4,12 +4,17 @@
 way Sander will: as a subprocess, each subcommand, checking what it prints and does. find / ls / get / put /
 deploy+restart / shot (PNG or PPM; --rot 180 turns an MDJ-900's picture upright, the test player's part B) / dmesg / diag.
 Pass the mdj_netd binary as argv[1]. Exit code = failures."""
-import os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+import ctypes, errno, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 
 NETD = sys.argv[1] if len(sys.argv) > 1 else "mdj_netd"
 HERE = os.path.dirname(os.path.abspath(__file__)); CLIENT = os.path.normpath(os.path.join(HERE, "..", "..", "tools", "mdj_net.py"))
 BASE = 17700
 fails = 0
+
+def may_read_kernel_log():
+    """whether the kernel gives its log to this user, asked as the daemon asks (klogctl): root always, others not under dmesg_restrict"""
+    return ctypes.CDLL(None).klogctl(3, ctypes.create_string_buffer(256), 256) >= 0
+
 def ok(c, m):
     global fails
     print(("  ok   " if c else "  FAIL ") + m); fails += 0 if c else 1
@@ -87,7 +92,8 @@ try:
     ok(r2.returncode != 0 and not os.path.exists(f"{T}/x.ppm"), "shot --rot 90: refused, nothing written (0 and 180 only)")
 
     r = client("dmesg", "127.0.0.1")
-    ok(r.returncode == 0, "dmesg: answers (OK or a clean refusal under dmesg_restrict)")
+    if may_read_kernel_log(): ok(r.returncode == 0, "dmesg: the kernel's log")
+    else: ok(r.returncode == 1 and r.stdout.strip() == "ERR " + os.strerror(errno.EPERM), "dmesg: a clean refusal (dmesg_restrict: this user may not read the kernel's log)")
 
     dd = f"{T}/diag"; r = client("diag", "127.0.0.1", dd, timeout=60)
     pulled = sorted(os.listdir(dd)) if os.path.isdir(dd) else []

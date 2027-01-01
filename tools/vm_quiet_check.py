@@ -927,34 +927,43 @@ def _cases(d, case, plants):
     case(line == "past: gate" and holding and code == 0, "verify.sh handed another file as 9: the lock not taken: %s" % line)
     os.close(c)
 
-    # 8. two legs of verify.sh, each run as verify.sh runs it (its own pass, fail and chk) in the fake tree: the last
-    # leg of §10 and the leg for the installed copies (their paths moved under d)
-    def leg(prefix, moves=(), rc=0):
-        """(the first line it prints, the run's failure count) of the one line of verify.sh starting with prefix"""
-        found = [l for l in lines if l.startswith(prefix)]
-        helpers = [l for l in lines if l.startswith(("pass(){", "chk(){"))]
-        line = found[0] if len(found) == 1 and len(helpers) == 2 and all(o in found[0] for o, n in moves) else "exit 3"
+    # 8. two checks of verify.sh, each run as verify.sh runs it (with its own functions of a check) in the fake tree:
+    # vm_check.at_end, the last one, and gate_vm.installed, for the installed copies (their paths moved under d)
+    text = "\n".join(lines)
+    begin, end = text.find("# --- the functions of a check"), text.find("# --- what several checks use")
+    functions = text[begin:end] if 0 <= begin < end else "exit 3"
+    def as_it_stands(name):
+        """the one check of this name as it stands in verify.sh: its first line and the indented ones below it"""
+        at = [i for i, l in enumerate(lines) if l.startswith("chk %s " % name)]
+        if len(at) != 1: return "exit 3"
+        below = at[0] + 1
+        while below < len(lines) and lines[below].startswith("  "): below += 1
+        return "\n".join(lines[at[0]:below])
+    def leg(name, moves=(), rc=0):
+        """(the first line it prints, the run's failure count) of that check"""
+        line = as_it_stands(name)
+        if not all(o in line for o, n in moves): line = "exit 3"
         for old, new in moves: line = line.replace(old, new)
-        r = subprocess.run(["bash", "-c", "\n".join(helpers + ["W=%s; fails=0" % mk("w"), line, 'echo "fails=$fails"'])],
+        r = subprocess.run(["bash", "-c", "\n".join([functions, "W=%s; ROOT=%s; PDB=" % (mk("w"), d), line, 'echo "fails=$fails"'])],
                            cwd=os.path.join(d, "fake"), env=dict(env, VMQ_FAKE_RC=str(rc)), stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=60)
         out = r.stdout.split("\n")
         return out[0], [l[6:] for l in out if l.startswith("fails=")]
-    end_leg = 'chk "at the end as at the start (DECISIONS Q165)'
-    at = [i for i, l in enumerate(lines) if l.startswith((end_leg, 'echo "== 10.', 'echo; echo "== done:'))]
-    case(len(at) == 3 and lines[at[0]].startswith('echo "== 10.') and lines[at[1]].startswith(end_leg) and
-         lines[at[1]].endswith('" "python3 -I tools/vm_quiet_check.py"'), "verify.sh's last check: not once in §10 before "
+    end_leg = "vm_check.at_end"
+    at = [i for i, l in enumerate(lines) if l.startswith(("chk %s " % end_leg, 'section "10.', "# --- the end ---"))]
+    case(len(at) == 3 and lines[at[0]].startswith('section "10.') and lines[at[1]].startswith("chk ") and
+         as_it_stands(end_leg).endswith('  "python3 -I tools/vm_quiet_check.py"'), "verify.sh's last check: not once in section 10 before "
          "its verdict, or not this check")
-    for rc, want in ((75, ("  FAIL  at the end as at the start", ["1"])), (0, ("  PASS  at the end as at the start", ["0"]))):
+    for rc, want in ((75, ("  FAIL  %s: " % end_leg, ["1"])), (0, ("  PASS  %s: " % end_leg, ["0"]))):
         first, fails = leg(end_leg, rc=rc)
         case(first.startswith(want[0]) and fails == want[1], "verify.sh's last check, the check exiting %d: %s" % (rc, first))
     inst, tree_x = os.path.join(d, "inst"), os.path.join(mk("fake", "tools", "gatevm"), "vm-exclusive.sh")
     with open(tree_x, "w") as f: f.write("vm-exclusive\n")
-    copy_leg = "chk \"where the gate VM's lock is installed"
+    copy_leg = "gate_vm.installed"
     moves = (("/usr/local/lib/mdj-vm", os.path.join(inst, "lib")), ("/usr/local/bin/vm-exclusive", os.path.join(inst, "vmx")))
     def installed(want, what):
         first, fails = leg(copy_leg, moves)
-        case(first.startswith("  %s  where the gate VM's lock is installed" % want) and fails == [str(int(want == "FAIL"))],
+        case(first.startswith("  %s  %s: " % (want, copy_leg)) and fails == [str(int(want == "FAIL"))],
              "verify.sh's leg for the installed copies, %s: %s" % (what, first))
     installed("PASS", "not installed")
     shutil.copy2(os.path.join(d, "fake", "tools", "vm_quiet_check.py"), mk("inst", "lib"))

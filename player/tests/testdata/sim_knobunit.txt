@@ -1,4 +1,4 @@
-# the START and STOP TIME knobs on a unit with them and on one without (test player 6c and its follow-up; DECISIONS Q181; src/mdj_knob.h): verify.sh
+# the START and STOP TIME knobs on a unit with them and on one without (test player 6c and its follow-up; DECISIONS Q181; src/dj/mdj_knob.h): verify.sh
 # runs it with --unit 0x0d (the MDJ-900: the STOP knob's 330 ms brake and the START knob's 1,411 ms start, VINYL SPEED ADJUST routing nothing)
 # and with --unit 0x15 (the MDJ-500: the settings' brake_ms 500 and start_ms 250, and their VINYL SPEED ADJUST, as before), beside
 # tests/backspin_check.py's traces (--make); tests/knob_check.py --unit reads the two logs.

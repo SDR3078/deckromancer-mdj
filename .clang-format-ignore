@@ -1,0 +1,16 @@
+# What tools/format.sh, and an editor that lays a file out when it is saved, leave as it is.
+
+# made by player/gen/mkfonts.py (tests/screens_read.py reads it by its lines) and player/gen/mksinc.py
+player/src/common/mdj_fonts.h
+player/src/dj/mdj_sinc_half.h
+player/src/dj/mdj_sinc_table.h
+
+# borrowed: libmad, dr_flac, and what firmware/imgverify/ holds of others
+player/src/mp3/*
+player/src/dr_flac.h
+firmware/**
+
+# in the cleared images as they stand (AGENTS.md)
+player/onbox/*
+player/src/atomics.c
+player/src/atomics_mt.c

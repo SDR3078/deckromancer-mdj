@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """calldip_check.py LOG RAW SCRIPT — CUE/LOOP CALL and the loop-repeat dip through the player (test player 6h; DECISIONS Q251, Q252, W59;
-FINDINGS Addendum 91 §1, §2; src/mdj_deck.h's mdj_mem_call and mdj_dip_*), against the CDJ-2000NXS2's own program as measured in its
+FINDINGS Addendum 91 §1, §2; src/dj/mdj_deck.h's mdj_mem_call and mdj_dip_*), against the CDJ-2000NXS2's own program as measured in its
 emulator (work/cdj_pause/CALL.md and LOOP.md, outside the tree: their rule tables; numbers only here).
 
 The session tests/testdata/sim_calldip.txt on pause_check.py's 44.1 kHz ramp (--make DIR: DIR/p44.wav, whose frames name themselves: left
@@ -18,15 +18,12 @@ from the first 512-frame block whose start is at or past its time). S(x) = 3x^2 
   CALL back during loop playback, the playhead in the loop's second half: LOOP 1/2X with the CDJ's jump (the track on for 18 frames by
     S(j/44) from j = 43 down, the last of them held and faded over 87 frames by 1 - S((k+1)/88), 10 zero frames, the loop from in + 69 faded
     in), the loop half as long; CALL forward: 2X, no jump
-calldip_check.py --inphase LOG RAW SCRIPT (release A61; 6h's fresh look, work/tp6h/patches/CHECK2_6H.md, its L-D: the in-phase landing of DECISIONS
-Q257 through the player): the session tests/testdata/sim_halveq.txt, QUANTIZE on, the synthetic ANLZ's 128 BPM grid. Checks:
+calldip_check.py --halved LOG RAW SCRIPT (release A65; DECISIONS Q309, FINDINGS Addendum 107 §6): the session tests/testdata/sim_halveq.txt, QUANTIZE on, the
+synthetic ANLZ's 128 BPM grid. Checks:
   LOOP IN and OUT through the panel: the loop on the grid, one beat (20,639 frames as the grid has it, within 1 % of 128 BPM's), its end
     ahead of the playhead (no first-repeat jump): the track bit for bit to the end's dip, then whole passes with the dip up to the halving
-  CALL back during loop playback, past the half: LOOP 1/2X, the CDJ's jump (18 frames on by S(j/44) from j = 43 down, the last held and faded
-    over 87, 10 zeros), the loop from in + (the playhead + 115 - in) mod the new length faded in, bit for bit to the new end's dip, then the
-    regular repeat
-  the landing in phase: the first frame after the fade-in, as the ramp names it, where a seamless timeline has the track in the loop (the
-    place kept as the wrap before 6h kept it), and not in + 69 (the CDJ's without a grid)
+  CALL back during loop playback, past the half: LOOP 1/2X; the pass that runs plays on to the end of its beat, with the dip, as if nothing had been pressed
+  from there the shorter loop, from its first frame, whole turns with the regular repeat
 Exit 0 and PASSED, else FAILED with what differs."""
 import re
 import struct
@@ -52,8 +49,8 @@ def S(x):
 
 
 def main(argv):
-    inphase = bool(argv) and argv[0] == '--inphase'
-    if inphase:
+    halved = bool(argv) and argv[0] == '--halved'
+    if halved:
         argv = argv[1:]
     if len(argv) < 3:
         print(__doc__); return 2
@@ -124,8 +121,8 @@ def main(argv):
         if not ok:
             fails.append(what)
 
-    if inphase:
-        return inphase_checks(tr, check, results, fails, fr, n, val, same, zero, scaled, held, pass_ok)
+    if halved:
+        return halved_checks(tr, check, results, fails, n, same, scaled, pass_ok)
 
     # LOOP OUT at 1200: the first repeat's jump, then regular passes up to EXIT at 2200
     t0 = tr(1200, 'LADDER')
@@ -221,8 +218,8 @@ def main(argv):
     return 0
 
 
-def inphase_checks(tr, check, results, fails, fr, n, val, same, zero, scaled, held, pass_ok):
-    """(release A61, L-D) sim_halveq.txt: a halving's jump with QUANTIZE on and a beat grid, through the player"""
+def halved_checks(tr, check, results, fails, n, same, scaled, pass_ok):
+    """(release A65, Q309) sim_halveq.txt: a loop of one beat halved in its second half with QUANTIZE on and a beat grid, through the player"""
     t1, t2, t3 = tr(1000, 'LADDER'), tr(1200, 'LADDER'), tr(2650, 'CALL')
     lin = lout = L = None
     if t1 and t2 and t2['loop'] and t2['lin'] == t1['lin']:
@@ -231,7 +228,7 @@ def inphase_checks(tr, check, results, fails, fr, n, val, same, zero, scaled, he
     a = at_frame(1200)
     e = at_frame(2650)
     ok = L is not None and abs(L - 44100 * 60 / 128) <= 0.01 * 44100 * 60 / 128 and t1['pos'] > lin and lout > t2['pos']
-    np = 0
+    np = b = 0
     if ok:
         p2 = t2['pos']
         k = lout - 44 - p2                                              # the first pass: the track bit for bit up to its dip, then the dip
@@ -242,25 +239,17 @@ def inphase_checks(tr, check, results, fails, fr, n, val, same, zero, scaled, he
             np += 1
     check(ok and np >= 2, 'LOOP IN and OUT through the panel with QUANTIZE on: the loop [%s, %s) (%s frames: one beat of the grid, within 1 %% of 128 BPM\'s), '
           'its end ahead of the playhead: the track bit for bit to its dip, then %d whole passes, each with the dip' % (lin, lout, L, np))
-    ok = t3 is not None and lin is not None and t3['loop'] == 1 and t3['lin'] == lin and t3['lout'] == lin + L // 2 and t3['playing'] == 1
     half = L // 2 if L else 1
     p = t3['pos'] if t3 else 0
-    a = at_frame(2650)
-    land = lin + (p + 115 - lin) % half if ok else 0
-    ok = ok and p - lin > half and same(a - 1, p - 1, 1) and all(scaled(a + k, p + k, S((43 - k) / 44)) for k in range(18))
-    h = (fr[2 * (a + 17)], fr[2 * (a + 17) + 1])
-    ok = ok and held(a + 18, h, 87, 88) and all(zero(i) for i in range(a + 105, a + 115))
-    ok = ok and all(scaled(a + 115 + i, land + i, S((i + 1) / 44)) for i in range(43)) and same(a + 158, land + 43, lin + half - 44 - land - 43)
-    r = a + 115 + (lin + half - land)
-    ok = ok and pass_ok(r, lin, half, True)
-    check(ok, 'CALL back during loop playback (the playhead at in + %d, past the half): LOOP 1/2X, out %s, the track on for 18 frames by S(j/44) from j = 43, '
-              'the last of them %s held and faded over 87 frames, 10 zero frames, the loop from in + %d faded in (in phase: in + (the playhead + 115 - in) '
-              'mod %d), bit for bit to its end\'s dip, then the regular repeat' % (p - lin, t3 and t3['lout'], h, land - lin, half))
-    s1 = ((fr[2 * (a + 158)] + 32768) & 0xffff) | ((fr[2 * (a + 158) + 1] & 0xffff) << 16) if a + 158 < n else 0
-    m1 = p + 158
-    check(t3 is not None and s1 >= lin and (s1 - lin) % half == (m1 - lin) % half and land != lin + 69,
-          'the landing in phase: the first frame after the fade-in is the track\'s %d (as the ramp names it), in + %d, where a seamless timeline has '
-          'the track in the loop (in + %d mod %d), not in + 69 (the CDJ\'s without a grid)' % (s1, s1 - lin if s1 else 0, (m1 - lin) % half, half))
+    ok = np >= 2 and t3 is not None and t3['loop'] == 1 and t3['lin'] == lin and t3['lout'] == lin + half and t3['playing'] == 1 and p - lin > half
+    check(ok and pass_ok(b, lin, L, True), 'CALL back during loop playback (the playhead at in + %d, past the half): LOOP 1/2X, out %s; the pass that runs plays on to the end of '
+          'its beat, with the dip, as if nothing had been pressed' % (p - lin if lin else p, t3 and t3['lout']))
+    r = b + (L or 0)
+    turns = 0
+    while ok and r + half <= n and pass_ok(r, lin, half, True):
+        r += half
+        turns += 1
+    check(ok and turns >= 2 and r + half > n, 'from there the loop of %d frames, from its first one: %d whole turns to the end of the session, each with the regular repeat' % (half, turns))
     for x in results:
         print('  ' + x)
     if fails:

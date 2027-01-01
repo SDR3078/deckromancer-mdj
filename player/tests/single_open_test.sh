@@ -83,7 +83,7 @@ grep -q "no control/input device ($T/keyb: Device or resource busy)" "$T/run2.ou
 echo "[4] the console escapes reach --tty0 ONLY when fb0 opens: a pty the test owns stays empty when it does not (input-2)"
 # A pty, unlike a regular file, answers isatty(), so mdj_console_disarm would write ESC[?25l ESC[9] to it. fb0 does not
 # open here (--fb a missing path), so the player must not enter the disarm path and the pty master must read zero bytes.
-# With the fb0 guard dropped (if(fb_open&&!a->sim) -> if(!a->sim)) the player writes the escapes here and this fails.
+# With the fb0 guard dropped (if(fb_open&&!a->simu.sim) -> if(!a->simu.sim)) the player writes the escapes here and this fails.
 python3 -I -c "
 import os, subprocess, sys
 mfd, sfd = os.openpty(); slave = os.ttyname(sfd)
@@ -104,5 +104,5 @@ sys.exit(1 if data else 0)
 " && ok "no byte reaches the pty --tty0 when fb0 does not open (the 'escapes only when fb0 opened' rule is pinned)" || bad "bytes were written toward --tty0 though fb0 did not open: $(sed -n 's/\x1b/ESC/g;p' "$T/run4.out" 2>/dev/null | grep -i console | head -1)"
 ! grep -q "^console:" "$T/run4.out" && ok "and no 'console:' line (the disarm path was not entered)" || bad "$(grep '^console:' "$T/run4.out")"
 
-rm -rf "$T"
+if [ $fails = 0 ]; then rm -rf "$T"; else echo "  its files stay in $T"; fi
 echo "$([ $fails = 0 ] && echo 'SINGLE-OPEN TEST PASSED' || echo 'SINGLE-OPEN TEST FAILED'): $fails failure(s)"; exit $fails

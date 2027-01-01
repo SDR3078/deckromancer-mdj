@@ -31,7 +31,7 @@ counter at `.bss+0x14`; nonzero → `mvn r0,#15` = **-EBUSY**; else it stores 1 
 `device1_release` (`+0x258`) decrements it. `device2_open`..`device5_open` are the same code on `.bss+0x10`, `+0xc`,
 `+0x4`, `+0x0`. So: one process, one descriptor per node, for the life of that descriptor. The stock app opens
 `/dev/keyb` once, `O_RDWR` (cdmp_next 0x5e4a8), and does its reads, LED writes and ioctls on it; the player does the
-same (`mdj_output.h`), and shares the `/dev/vfd` descriptor with the jog display code. Consequences: the bring-up
+same (`mdj_lights.h`), and shares the `/dev/vfd` descriptor with the jog display code. Consequences: the bring-up
 tools (`mdj_input_test`, `mdj_output_test`) cannot run while the player or the stock app holds the node
 (`: > /tmp/mdj_hold; killall mdj_player` first, the unit having no `touch`, nor `head`, `sed`, `cut` or `basename`; a
 test player pushed over the LAN runs as
@@ -78,7 +78,8 @@ word is `adc | bank<<16` with |adc − centre| < window (40 by default: the stoc
 name), never on `0xFFFFFFFF` or on a word tagged with another bank. The defaults name only the buttons the stock app's
 handlers name: HOT1–4 at bank 0 1835, 1585, 1315, 1065; VINYL 0:2095; MASTER TEMPO 0:2345; SLIP 2:2595; and on
 0x01/0x05/0x09/0x0d LOOP IN, LOOP OUT, RELOOP at bank 2 805, 1065, 1315. PLAY and CUE are bank 0 and bank 2 at ADC 0 in the
-stock app's play control, which is which unknown, so they have no default; 20 positions stay unnamed on every unit type.
+stock app's play control, which is which unknown, so they have no default; 20 positions stay unnamed on every unit type but the
+MDJ-900, whose whole panel has been measured (below).
 All of it is **UNVERIFIED** until BRINGUP §6a: `mdj_input_test` prints each press as `ladder: bank B adc A down (…)` and
 its release as `ladder: bank B released (adc LO..HI while down)`, and `MDJ_KEYMAP.txt` in the stick root names it
 (`NAME=Bbank:centre[:window]`, `NAME=-` unmaps, and holds when the unit type's defaults come after the file; a line in the
@@ -86,7 +87,8 @@ old `NAME=word:bit` form is ignored and counted in the player's log). Every line
 line number.
 On the MDJ-900 (0x0d measured, 0x05 assumed the same panel) the defaults are the whole panel of the table below, plain and with
 SHIFT (the test player's part B: CUE 0:8, PLAY 2:2, BROWSE's push 1:531, BACK 1:1308, REV 0:820, the SEARCH, TRACK SEARCH,
-PITCH BEND and AUTO LOOP buttons, and the SHIFT labels' functions), and since the test player's part C the BROWSE knob turned the
+PITCH BEND and AUTO LOOP buttons, and the SHIFT labels' functions; since test player 6i the SOURCE SELECT buttons too, USB 1:1832 and
+LINK 1:2336), and since the test player's part C the BROWSE knob turned the
 other way (`BROWSE_DIR` -1 by default there: it counts negative turned right, and right is down the list, as on CDJs) and the jog
 3840 counts a platter turn (below); `BROWSE_DIR=` and `JOG=` in `MDJ_KEYMAP.txt` still hold over them, in either order. The other
 unit types keep the defaults above.
@@ -99,38 +101,42 @@ at ADC 0. SHIFT
 and EJECT are their own bits, not ladder positions. The SHIFT labels are printed on the panel; what the stock app does
 with them is not taken from it. One unit, one press each: a second unit's centres may differ by a few counts.
 
-| button (the panel's label) | bank:ADC while down | the panel's SHIFT label | the player (Addendum 58) |
+The last column is the player's own table for this model (`mdj_keymap.h`, `mdj_900`; since test player C, USB and LINK since 6i): the
+key's name and its centre, and the key with SHIFT. Where it names no key for SHIFT: a button that has a SHIFT label does nothing with it; one
+without a label does what it does without SHIFT, but a HOT CUE deletes its cue, and CUE does nothing (release A64, DECISIONS Q304).
+
+| button (the panel's label) | bank:ADC while down | the panel's SHIFT label | the player's key; with SHIFT |
 |---|---|---|---|
-| CUE | 0:6–11 | — | CUE (`MDJ_KEYMAP.txt`) |
-| SEARCH (back) | 0:275–281 | SYNC | not named |
-| TRACK SEARCH (back) | 0:535–555 | TIME | not named |
-| REV (DIRECTION) | 0:797–843 | WAVE | DIR_REVERSE (`MDJ_KEYMAP.txt`) |
-| HOT CUE 4 | 0:1061–1065 | — | HOT4 (default 1065) |
-| HOT CUE 3 | 0:1311–1319 | — | HOT3 (default 1315) |
-| HOT CUE 2 | 0:1583–1590 | — | HOT2 (default 1585) |
-| HOT CUE 1 | 0:1835–1864 | — | HOT1 (default 1835) |
-| VINYL (JOG MODE) | 0:2085–2093 | QUANTIZE | VINYL (default 2095) |
-| KEYLOCK | 0:2334–2344 | AUTO CUE | MASTER_TEMPO (default 2345) |
-| PITCH BEND − | 0:2583–2591 | RANGE | — (the stock app's wider window, at 2595) |
-| BROWSE/SELECT, pushed | 1:530–531 | — | BROWSE_PUSH (`MDJ_KEYMAP.txt`) |
-| BACK | 1:1305–1311 | SEARCH WINDOW | BACK (`MDJ_KEYMAP.txt`) |
-| SETTINGS | 1:1577–1583 | — | not named |
-| SOURCE SELECT USB | 1:1829–1835 | — | not named |
-| MIDI | 1:2085–2089 | — | not named |
-| LINK | 1:2333–2339 | — | not named |
-| BPM TAP | 1:2585–2589 | LOCK | not named |
-| PITCH BEND + | 1:2829–2839 | BPM MODE | — (the stock app's wider window, at 2845) |
-| PLAY/PAUSE | 2:1–4 | — | PLAY (`MDJ_KEYMAP.txt`) |
-| SEARCH (forward) | 2:277–281 | MASTER | not named |
-| TRACK SEARCH (forward) | 2:535–539 | TEXT | not named |
-| LOOP IN | 2:796–803 | /2 | LOOP_IN (default 805) |
-| LOOP OUT/ADJUST | 2:1059–1064 | X2 | LOOP_OUT (default 1065) |
-| RELOOP/EXIT | 2:1311–1318 | LOOP ROLL | RELOOP (default 1315) |
-| AUTO LOOP 2 | 2:1581–1587 | 1/8 | not named |
-| AUTO LOOP 4 | 2:1835–1839 | 1/4 | not named |
-| AUTO LOOP 8 | 2:2089–2093 | 1/2 | not named |
-| AUTO LOOP 16 | 2:2335–2343 | 1 | not named |
-| SLIP | 2:2585–2589 | — | SLIP (default 2595) |
+| CUE | 0:6–11 | — | CUE 8 |
+| SEARCH (back) | 0:275–281 | SYNC | SEARCH_BACK 278; SYNC |
+| TRACK SEARCH (back) | 0:535–555 | TIME | TRACK_SEARCH_BACK 545; TIME_MODE |
+| REV (DIRECTION) | 0:797–843 | WAVE | DIR_REVERSE 820; WAVE |
+| HOT CUE 4 | 0:1061–1065 | — | HOT4 1065 |
+| HOT CUE 3 | 0:1311–1319 | — | HOT3 1315 |
+| HOT CUE 2 | 0:1583–1590 | — | HOT2 1585 |
+| HOT CUE 1 | 0:1835–1864 | — | HOT1 1835 |
+| VINYL (JOG MODE) | 0:2085–2093 | QUANTIZE | VINYL 2095; QUANTIZE |
+| KEYLOCK | 0:2334–2344 | AUTO CUE | MASTER_TEMPO 2345; AUTO_CUE |
+| PITCH BEND − | 0:2583–2591 | RANGE | PITCH_BEND_DOWN 2587; TEMPO_RANGE |
+| BROWSE/SELECT, pushed | 1:530–531 | — | BROWSE_PUSH 531 |
+| BACK | 1:1305–1311 | SEARCH WINDOW | BACK 1308 |
+| SETTINGS | 1:1577–1583 | — | none |
+| SOURCE SELECT USB | 1:1829–1835 | — | USB 1832 |
+| MIDI | 1:2085–2089 | — | none |
+| LINK | 1:2333–2339 | — | LINK 2336 |
+| BPM TAP | 1:2585–2589 | LOCK | none |
+| PITCH BEND + | 1:2829–2839 | BPM MODE | PITCH_BEND_UP 2834 |
+| PLAY/PAUSE | 2:1–4 | — | PLAY 2 |
+| SEARCH (forward) | 2:277–281 | MASTER | SEARCH_FWD 279; MASTER |
+| TRACK SEARCH (forward) | 2:535–539 | TEXT | TRACK_SEARCH_FWD 537 |
+| LOOP IN | 2:796–803 | /2 | LOOP_IN 805; LOOP_HALF |
+| LOOP OUT/ADJUST | 2:1059–1064 | X2 | LOOP_OUT 1065; LOOP_DOUBLE |
+| RELOOP/EXIT | 2:1311–1318 | LOOP ROLL | RELOOP 1315; LOOP_ROLL |
+| AUTO LOOP 2 | 2:1581–1587 | 1/8 | AUTO_LOOP_2 1584; AUTO_LOOP_1_8 |
+| AUTO LOOP 4 | 2:1835–1839 | 1/4 | AUTO_LOOP_4 1837; AUTO_LOOP_1_4 |
+| AUTO LOOP 8 | 2:2089–2093 | 1/2 | AUTO_LOOP_8 2091; AUTO_LOOP_1_2 |
+| AUTO LOOP 16 | 2:2335–2343 | 1 | AUTO_LOOP_16 2339; AUTO_LOOP_1 |
+| SLIP | 2:2585–2589 | — | SLIP 2595 |
 
 Not measured yet: the jog (turn and touch), the BROWSE knob's turn, JOG ADJUST, the FILTER knob, the pitch fader and
 the LEDs; the START and STOP TIME knobs were measured in test player 6c's session, below (release A59: FINDINGS Addendum 82 §2). (Gemini's own app, decompiled, reads record byte 36 — the driver's copy of 39,
@@ -139,7 +145,7 @@ byte x 20 ms, in its VINYL mode only and not on unit types 0x11 and 0x15: FINDIN
 three bytes as they change; since its follow-up, DECISIONS Q181, it reads `knob[0]` as the START knob and `knob[1]` as the STOP knob,
 as the stock app does: Addendum 80 §10.1. Measured in 6c's session on the first unit (2026-11-29, its raw lines): the START knob moves
 byte 37 (`knob[0]`) and the STOP knob byte 38 (`knob[1]`), each from 0 fully left to 254 fully right; byte 39 stayed at 129 in those
-lines. Since test player 6d each knob's default range is 0-254: Addendum 81 §5.)
+lines. Since test player 6d each knob's range is 0-254: Addendum 81 §5.)
 
 **Measured on the same unit, 2026-11-16** (FINDINGS Addendum 61; `mdj_input_test`, then `mdj_output_test`):
 - the pitch fader reads −400 at the top, 0 at its centre click and +400 at the bottom (the player's default
@@ -226,20 +232,22 @@ averages (`avg_filter_length_first/second`, `*_acc/*_cnt`). ADC mux (`ADC_mux_in
 
 So the LEDs are a **set/clear protocol over a 32-bit state**, not a state bitmap, and a record
 with 0 in the mux field switches the USB port away from the stick — the player writes 1 there in
-every record (`mdj_output.h`). Only bits 0–23 reach the LED shift register (`spi_send_leds24`); bits 24–31 never light
+every record (`mdj_lights.h`). Only bits 0–23 reach the LED shift register (`spi_send_leds24`); bits 24–31 never light
 anything (Addendum 57). Slip-mode blinking is done in-driver (`led_start_slip_blink/stop/adjust`,
 `slip_blink_half_period_ms`) by toggling bit 21, which is therefore the SLIP LED on the stock wiring. bit 21 = SLIP.
 `slip_blink_handler` toggles it while `slip_blink_is_active`, and `device1_release` does not stop the blink (only F600 or
 the handler itself do): one the stock app left running can outlast the takeover until a power cycle (Addendum 58 review
 F37).
-The player's LED map (`mdj_output.h`) has SLIP on bit 21 since Addendum 58 (the stock app's SLIP handler sets 0x200000
+The player's LED map (`mdj_lights.h`) has SLIP on bit 21 since Addendum 58 (the stock app's SLIP handler sets 0x200000
 too) and no LED on bits 24–31; HOT5–HOT8 have none (four pads on every MDJ). Since the test player's part C the table measured
 on the MDJ-900 above is its map on unit types 0x0d and 0x05 (`mdj_led_900`, applied once the unit type is known): PLAY 0, CUE 2,
 LOOP IN 4, LOOP OUT 5, LINK 6, VINYL 7, HOT CUE 4 8, HOT CUE 1 9, HOT CUE 2 10, HOT CUE 3 11, KEYLOCK 12 (the master tempo),
 USB 13, AUTO LOOP 2/4/8/16 16–19, REV 20, SLIP 21; no LED for RELOOP, SYNC, SHIFT or MASTER there; bits 1 and 3, which light
 PLAY and CUE too, are left unused, and SETTINGS (14) and MIDI (15) stay dark. The player lights the new ones from its state:
-VINYL with the jog mode, REV while it plays backwards, the AUTO LOOP button whose loop runs (its own 2–16 beats or, with SHIFT,
-1/8–1 beat), USB while the browser shows the stick's library and LINK while it shows the other player's. On the other unit types
+VINYL with the jog mode, REV as its button says (with QUANTIZE the deck turns up to a beat later), the AUTO LOOP button whose loop runs (its own 2–16 beats or, with SHIFT,
+1/8–1 beat), and the source's: USB while USB is the source picked or the loaded track is from the own stick, LINK while LINK is picked or
+the loaded track is from the other player's, so both when the DJ plays from one and browses the other (solid since test player 6k, DECISIONS
+Q283; USB with no library to show too since release A63, Q294: a CDJ's rule). On the other unit types
 the bits are still placeholders until a LED walk names them (`LED_NAME=bit` in `MDJ_KEYMAP.txt` sets one, over the unit type's
 map in either order).
 
@@ -249,7 +257,8 @@ bit 0x04 = no CD drive, bit 0x08 = LED ring instead of the glass, bit 0x10 = sma
 0x01 MDJ_1000_VFD = MDJ-1000, 0x05 MDJ_750_VFD = MDJ-900, 0x09 MDJ_1000_LED = MDJ-1000,
 0x0d MDJ_750_LED = MDJ-900, 0x11 MDJ_500 = MDJ-600 (CD), **0x15 MDJ_250 = MDJ-500** (no hub
 display: `/dev/vfd` writes are ignored on 0x11/0x15). Every model has FOUR hot cue buttons (Addendum 51 — the
-player's bank reaches E-H); the 900/1000 add two knobs (FILTER, START/STOP TIME) that arrive as `knob[]`.
+player's bank reaches E-H); the 900/1000 add three knobs (FILTER, START TIME, STOP TIME) that arrive as `knob[]`; the player uses the last two
+since release A59.
 - **VFD variants (0x01/0x05)**: an **HT1621** 32x4-segment LCD glass. **8 bytes** =
   `{u16 is_cmd, u16 cmd, u16 addr, u16 nibble}`: `is_cmd` → HT1621 command byte `cmd>>1`, else
   RAM[addr] = nibble. The driver inits the controller on open (clear RAM, BIAS 1/3 4COM, SYS EN,
@@ -264,7 +273,7 @@ player's bank reaches E-H); the 900/1000 add two knobs (FILTER, START/STOP TIME)
   a big backspin is not safe yet (the window holds less than 12 s decoded behind the playhead, or its whole behind margin at 96
   and 192 kHz, and reaches neither the track's start nor the active loop's in-point): the same frame, written at most every
   40 ms (the jog display's pace), no new request. The HT1621 glass's VINYL icon (0x01/0x05) follows the mode as before.
-- Driver: `mdj_jog.h` (both variants, CDJ semantics); `mdj_output_test` walks every segment.
+- Driver: `mdj_jogring.h` (both variants, CDJ semantics); `mdj_output_test` walks every segment.
 
 ## `/dev/fbuf` (`device3`) — LCD
 Read again on 2026-11-16 (Gemini's `modexample.ko`, the stock kernel and the stock app; the earlier text here said the
@@ -297,6 +306,9 @@ mmap also maps the LCDIF registers, which it never does):
   still not been read on a unit, and the clock that timed the waits, the kernel's CLOCK_MONOTONIC, was never compared with
   an outside one (the player waits with the same clock, so what it measured is what it waits). The player uses the measured
   figure (FINDINGS Addendum 77; DECISIONS Q136); the computed one is only a sanity check in its log.
+  **Explained since, 2026-12-22 (FINDINGS Addendum 100 §2):** the kernel's clock runs 2.34 % slow. Its system timer counts `clk_32k`, 24 MHz / 750 =
+  32,000 Hz, and `mxs_nomatch_timer_init` works out time as if that were 32,768 Hz, so a true second shows as 0.9766 s: 19.116 ms x 0.9766 = 18.67. An
+  old log agrees: a unit's uptime went on 747 s in 765 s of the PC's. The panel's refresh is the computed one; every time a unit logs is 2.34 % short.
 - **The panel's refresh, computed** (test player 5's reading, FINDINGS Addendum 76 §15):
   - Gemini's LCD bootlet in the boot stream (stage 2, loaded at boot-stream offset 0x3320) sets the pixel clock to the
     24 MHz crystal divided by 3 (HW_CLKCTRL_PIX: DIV = 3, the gate opened; CLKSEQ's BYPASS_PIX set, as the first unit's v2
@@ -341,7 +353,7 @@ mmap also maps the LCDIF registers, which it never does):
   checked to be char device 252:0; one mmap of the literal length 0x3FC00 at offset 0, pinned by the brick audit along
   with the flip's number, so that no other length, no computed length and no second mapping can pass the gate; no pan of
   `/dev/fb0` while flipping; no pixel read back without the cache clean; the panel left on fb0 at exit.
-- **How the player uses it** (the third test player, FINDINGS Addendum 74; SAFETY D8; `player/src/mdj_fb.h`):
+- **How the player uses it** (the third test player, FINDINGS Addendum 74; SAFETY D8; `player/src/common/mdj_fb.h`):
   - after its start hand-over check, in place of the pan, and only while it holds `/dev/keyb`, `mdj_fbuf_open` opens the
     fixed path `O_RDWR|O_CLOEXEC`, refuses it unless the device guard passes it and it is char 252:0 and fb0 is the
     kernel's (char 29:0, one page of 480x272 RGB565), flips once, waits at least 100 ms (three refreshes), and maps it once:
@@ -520,7 +532,7 @@ playing from the other player's stick. It takes the lowest-named `eth*`/`usb*` i
 nothing gave it an address within 3 s — `169.254.<mac[4]>.<mac[5]>/16` (0 and 255 avoided), all by `SIOC*` ioctls
 (running-kernel state). Ports: **UDP 7010** MDJ beacons (72 bytes, little-endian; version 2 since Addendum 55, once a
 second and on every change, broadcast and to each known peer: that this is an MDJ, its Pro DJ Link player number, whether
-it serves its stick, its track's key and key shift) plus a ping/pong once a second for the one-way delay; **UDP
+it serves its stick, its track's key and key shift) and the answer to a ping, which A64 and older send once a second; **UDP
 50000–50002** Pro DJ Link (below); **TCP 7011** the read-only file service over the stick's
 `Contents/` and `PIONEER/` trees (`OPEN`/`READ off len`/`STAT`, text request lines; never the stick root, where `MDJ_NET`
 holds the LAN shell's token). `mdj_netd` keeps 7000–7003. Two units on a direct cable need no DHCP:
@@ -530,11 +542,13 @@ throughput of USB stick → LAN9500 → cable → LAN9500 for streaming (an MP3 
 **Pro DJ Link on the LINK port (FINDINGS Addendum 55):** tempo, phase and the master role travel over the protocol of
 Pioneer DJ / AlphaTheta players and mixers, so CDJs and DJMs on the same network share them (`settings.txt` `prolink=0`
 takes the player off it). **UDP 50000** presence: the three-stage claim of a player number 1–4 (`player_number=`, or the
-lowest free one), keep-alives every 2 s, our number defended by a conflict packet; **UDP 50001** beats (broadcast on each beat while playing),
+lowest free one), keep-alives every 2 s, our number defended by a conflict packet (of two others with one number the one heard first counts, for as
+long as it is heard, but a MASTER before one that is none: FINDINGS Addendum 108 §15); **UDP 50001** beats (broadcast on each beat while playing),
 the tempo-master request/response and a mixer's sync control and channels on air; **UDP 50002** status, a
 CDJ-2000nexus-format record (0x11c bytes) unicast to every device five times a second and at once on a change.
 Big-endian; the layouts are Deep Symmetry's public analysis (dysentery), checked against its hardware captures of
-CDJ-2000nexus players and a DJM-2000nexus (`player/tests/prolink_test.c`; newer models rest on the analysis alone). The sockets are bound without `SO_REUSEADDR` (a second program on the ports is refused
+CDJ-2000nexus players and a DJM-2000nexus (`player/tests/prolink_test.c`). Newer models rest on the analysis alone, but for a CDJ-2000NXS2's
+own software in an emulator, which release A64's player has led and followed (FINDINGS Addendum 107 §4). The sockets are bound without `SO_REUSEADDR` (a second program on the ports is refused
 instead of sharing our unicast) and ask for kernel receive times (`SO_TIMESTAMPNS`; refused, the read time is used and
 counted). Nothing a packet says reaches anything persistent; nothing is offered to browse (no dbserver or NFS service).
 
@@ -545,6 +559,14 @@ does. The five `register_chrdev(0, "cdmp_drv", …)` calls get the dynamic major
 registration order (device1 keyb … device5 wheel), which is what those numbers are. The replacement
 checker performs the same `insmod` + `mknod`s before starting the player. `/proc/devices` on the
 unit (in the diagnostics dump) confirms the mapping.
+
+**The disk scheduler is CFQ** (the `dmesg` of the first unit, 2026-12-26: `io scheduler cfq registered (default)`). For a thread that
+has set no priority of its own for the disk it goes by the nice that this has at its first request, and keeps to that (read in the
+unit's kernel, `cfq_init_prio_data` at c08c0530; not measured). So the save's job sets its nice before it asks for anything (FINDINGS
+Addendum 111). The decoder asks first right after a load, when it hurries: at -5.
+
+**A second mount of a partition must be as read-only as the one that is still in use** (`get_sb_bdev` at c07bbda0: EBUSY else). The old
+one is in use as long as a file of it is open, also when its mount has been taken away (`umount -l`, below).
 
 ## Confirm on the unit (minutes, via the instrumentation image)
 1. `ls -l /dev/keyb /dev/vfd /dev/wheel /dev/hid /dev/fbuf; cat /proc/devices` → node↔device map.
@@ -561,7 +583,7 @@ and goes back to reading. On an MDJ there is no `/dev/sr0`: the eject never succ
 supervisor loops in that retry forever (printing to the console) — a long EJECT works once per boot, and only as
 "kill the app" (the checker loop restarts it). Under our player: `killall cdmp_next` matches nothing, and the `umount -l
 /tmp/0` detaches the stick from under it — the player sees its mount point is no longer a mount point with the device
-still present and mounts it again (mdj_player.c `app_stick_remount`). And it is why the player's SHIFT+EJECT hatch
+still present and mounts it again (app_stick.h `app_stick_remount`). And it is why the player's SHIFT+EJECT hatch
 hands over only when the buttons come UP (mdj_hatch.h): handing over at 3 s with EJECT still held would let the
 long-EJECT fire ~1 s later, and the supervisor's `killall cdmp_next` would hit the stock app as it starts (the second
 review's finding B2).

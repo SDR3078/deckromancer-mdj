@@ -48,7 +48,7 @@ def field(log, pat, default=None):
 print(f"== soak breadth: {a.minutes:g}-min sessions, track seeds {a.seeds}, FLAC seeds {a.flac_seeds}, library seeds {a.seeds}, ASan seeds {a.asan_seeds}; out {OUT}")
 rc, log, _ = sh(f"gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -I../src/mp3 -o {OUT}/mdj_player ../src/mdj_player.c {' '.join(MAD)} ../src/atomics.c -lpthread -lm")
 if rc: print(log); sys.exit("host player build failed")
-open(f"{OUT}/mp3dump.c", "w").write('#include "mdj_mp3.h"\nint main(int c,char**v){(void)c; mdj_mp3_t m; if(mdj_mp3_open(&m,v[1],0))return 1; FILE*o=fopen(v[2],"wb"); int16_t b[4096*2]; for(;;){uint32_t n=mdj_mp3_decode(&m,b,4096); if(!n)break; fwrite(b,4,n,o);} fclose(o); return 0;}\n')
+open(f"{OUT}/mp3dump.c", "w").write('#include "dj/mdj_mp3.h"\nint main(int c,char**v){(void)c; mdj_mp3_t m; if(mdj_mp3_open(&m,v[1],0))return 1; FILE*o=fopen(v[2],"wb"); int16_t b[4096*2]; for(;;){uint32_t n=mdj_mp3_decode(&m,b,4096); if(!n)break; fwrite(b,4,n,o);} fclose(o); return 0;}\n')
 rc, log, _ = sh(f"gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -I../src -I../src/mp3 -o {OUT}/mp3dump {OUT}/mp3dump.c {' '.join(MAD)}")
 rc, log, _ = sh(f"{OUT}/mp3dump {MP3} {OUT}/ta.ref.raw"); assert rc == 0, "reference decode"
 flac = f"{OUT}/ta.flac"; have_flac = False

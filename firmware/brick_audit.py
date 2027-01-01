@@ -33,7 +33,7 @@ player/boot (the checker and its wrapper), firmware/instrument/mdj_logger.sh (th
   R4  no reboot/poweroff/halt (by name or path, in shell or in a C string, the reboot syscall), no signal to init or
       to every process (kill [-s SIG] 1 / -1, killall or pkill of init, killall5), no sysrq             (D3)
   R5  ioctls: no number of the keyb driver's range (0x4004xxxx, in hex with any case or leading zeros, or in decimal)
-      outside the #define block in mdj_output.h, no _IO*() macro, no computed MDJ_IOCTL_ number, no ioctl through
+      outside the #define block in mdj_lights.h, no _IO*() macro, no computed MDJ_IOCTL_ number, no ioctl through
       syscall(); every ioctl() call names its request as one of the known constants (ALSA PCM, framebuffer, tty,
       network), except the two wrappers' own lines (mdj_out_ioctl, whose run-time allowlist refuses anything but the
       four audio ioctls, and mdj_jog_query_unit); only the five allowed MDJ_IOCTL_ names are used       (C2, C5)
@@ -46,7 +46,7 @@ player/boot (the checker and its wrapper), firmware/instrument/mdj_logger.sh (th
   R9  the panel driver's own buffer (Addendum 74, SAFETY D8; Sander's decision of 2026-11-16, DECISIONS Q97): device3_mmap maps
       physical memory from the start of the driver's 0x40000-byte buffer for whatever length is asked, unchecked and
       whatever the offset; about 1 GB on it reaches the SoC's registers (the fuses, the NAND controllers, the RTC's
-      persistent bits). So its one use is pinned line by line in player/src/mdj_fb.h (FBUF_* below), each pinned line
+      persistent bits). So its one use is pinned line by line in player/src/common/mdj_fb.h (FBUF_* below), each pinned line
       exactly once: the path "/dev/fbuf" only in the one open line (in C no string with "fbuf" in it elsewhere, joined
       literals included; in the shell scripts no /dev/fbuf at all); the descriptor f->fbuf_fd only on its pinned lines
       (field, reset, open, the open's result, the device check -- the MTD/memory guard, then char 252:0 --, the flip, the
@@ -54,7 +54,7 @@ player/boot (the checker and its wrapper), firmware/instrument/mdj_logger.sh (th
       anonymous (MAP_ANONYMOUS, fd -1) or one of two pinned lines: the panel driver's, with the literal length 0x3FC00 and
       offset 0, and fb0's (whose descriptor mdj_fb_open refuses when it is that driver's node); mmap never named but in a
       call (no function pointer, no macro alias); no mremap, mmap2, mmap64 or remap_file_pages; the flip's number 0x4004E800 only in its #define in mdj_fb.h (R5 flags it anywhere else,
-      mdj_output.h's keyb block included: never in the keyb allowlist nor in mdj_out_ioctl), its name MDJ_FBUF_FLIP only
+      mdj_lights.h's keyb block included: never in the keyb allowlist nor in mdj_out_ioctl), its name MDJ_FBUF_FLIP only
       there and in the pinned wrapper on that descriptor; makedev(252, ...) only in the device check, and a mknod of a char
       node with major 252 (a shell script's line or a C string, its numbers read as R1 reads them) only on mdj_checker.sh's
       one stock-parity line, pinned whole (FBUF_MKNOD: the node cdmp_next makes at its start, made at the same path before
@@ -63,7 +63,7 @@ player/boot (the checker and its wrapper), firmware/instrument/mdj_logger.sh (th
       panel at fb0 behind the flips' back). Since test player 5 (FINDINGS Addendum 76 §15; Sander's decision of 2026-11-21,
       DECISIONS Q130) also the stock kernel's wait for the panel's next refresh, FBIO_WAITFORVSYNC (0x40044620), used once
       at the start to measure the refresh: its number only in the pinned assert of mdj_fb.h (R5 flags it anywhere else,
-      mdj_output.h's keyb block included), its name only there and in the pinned wrapper, which sends it on fb0's
+      mdj_lights.h's keyb block included), its name only there and in the pinned wrapper, which sends it on fb0's
       descriptor (f->fd, and only while fb1 is mapped: fb0 then checked to be char 29:0) with a pointer to a 0; the
       wrapper's name only there and on the one pinned line of mdj_fbuf_open that makes the measurement (at most 12 waits,
       the first answer that is not 1-10 ending it). Since test player 6e (Sander's decision of 2026-12-01, DECISIONS Q202: a
@@ -91,9 +91,9 @@ exactly once to the clean tree, or the selftest fails).
 
 usage: brick_audit.py [ROOT]    brick_audit.py --selftest [ROOT]    brick_audit.py --stockroot DIR
 """
-import bisect, os, re, shutil, subprocess, sys, tempfile
+import bisect, functools, os, re, shutil, subprocess, sys, tempfile
 
-REQUIRED = ["player/src/mdj_player.c", "player/src/mdj_output.h", "player/onbox/mdj_netd.c", "player/onbox/mdj_probe.c",
+REQUIRED = ["player/src/mdj_player.c", "player/src/common/mdj_lights.h", "player/onbox/mdj_netd.c", "player/onbox/mdj_probe.c",
             "player/onbox/mdj_input_test.c", "player/onbox/mdj_output_test.c", "player/boot/mdj_checker.sh",
             "player/boot/checker_wrapper.sh", "firmware/instrument/mdj_logger.sh", "firmware/addon/mdj_addon.sh"]
 LOGGER = "firmware/instrument/mdj_logger.sh"
@@ -112,8 +112,8 @@ IOCTL_REQUESTS = {"SNDRV_PCM_IOCTL_HW_REFINE", "SNDRV_PCM_IOCTL_HW_PARAMS", "SND
                   # interface state in the running kernel only (gone at power-off, nothing written to a file or a device)
                   "SIOCGIFHWADDR", "SIOCGIFFLAGS", "SIOCSIFFLAGS", "SIOCSIFADDR", "SIOCSIFNETMASK", "SIOCSIFBRDADDR"}
 # the two keyb wrappers' ioctl lines, exactly
-IOCTL_WRAPPERS = {("player/src/mdj_output.h", "  return ioctl(o->keyb_fd,cmd,arg); }"),
-                  ("player/src/mdj_jog.h", "static inline int mdj_jog_query_unit(int keyb_fd){ if(keyb_fd<0) return -1; int r=ioctl(keyb_fd,MDJ_IOCTL_UNIT_TYPE,0); return r<0?-1:r; }")}
+IOCTL_WRAPPERS = {("player/src/common/mdj_lights.h", "  return ioctl(o->keyb_fd,cmd,arg); }"),
+                  ("player/src/common/mdj_jogring.h", "static inline int mdj_jog_query_unit(int keyb_fd){ if(keyb_fd<0) return -1; int r=ioctl(keyb_fd,MDJ_IOCTL_UNIT_TYPE,0); return r<0?-1:r; }")}
 # every flash, NAND and UBI tool of the stock rootfs (/usr/bin), mtd_debug, Gemini's /create_ubi.sh, and uuc (the
 # manufacturing tool's NAND writer that /linuxrc starts); --stockroot checks the list against the rootfs
 FLASH_TOOLS = ("bin2nand flash_erase flash_eraseall flash_info flash_lock flash_otp_dump flash_otp_info flash_otp_write "
@@ -130,7 +130,7 @@ FLASH_RE = re.compile(r"(?<![\w.-])(" + "|".join(re.escape(t) for t in sorted(FL
 # physical memory from the start of the driver's buffer for the length the caller asks, unchecked: the player's one use is
 # pinned line by line in mdj_fb.h, each of these lines exactly once there (compared with its leading and trailing blanks and its
 # comments taken off), and no other line may name the node, the descriptor, the flip, its number or the pan.
-FB_H = "player/src/mdj_fb.h"
+FB_H = "player/src/common/mdj_fb.h"
 FBUF_OPEN = 'f->fbuf_fd=open("/dev/fbuf",O_RDWR|O_CLOEXEC);'                                  # the fixed path, the one open
 FBUF_CHECK = ('if(mdj_fd_forbidden(f->fbuf_fd,"the panel driver\'s node")||fstat(f->fbuf_fd,&st)!=0||!S_ISCHR(st.st_mode)'
               '||st.st_rdev!=makedev(252,0)) why="its node is not char 252:0";')                 # the device guard, then char 252:0
@@ -183,10 +183,10 @@ def mmap_anonymous(rest):
 # RSS, the sound card, mdj_netd's interface and process lists). A new one fails the audit until it is reviewed here.
 READ_ONLY_PROC_SYS = {
     "player/src/mdj_player.c": {"/sys/block", "/proc/self/status", "/sys/class/net"},
-    "player/src/mdj_link.h": {"/sys/class/net"},
-    "player/src/mdj_audio.h": {"/proc/asound/cards", "/sys/class/sound"},
+    "player/src/common/mdj_net.h": {"/sys/class/net"},
+    "player/src/common/mdj_audio.h": {"/proc/asound/cards", "/sys/class/sound"},
     "player/onbox/mdj_netd.c": {"/sys/class/net", "/proc", "/proc/%s/stat"},
-    "player/src/mdj_diag.h": {"/proc/version", "/proc/cmdline", "/proc/cpuinfo", "/proc/meminfo", "/proc/mounts",
+    "player/src/dj/mdj_diag.h": {"/proc/version", "/proc/cmdline", "/proc/cpuinfo", "/proc/meminfo", "/proc/mounts",
                               "/proc/partitions", "/proc/devices", "/proc/interrupts", "/proc/modules", "/proc/iomem",
                               "/proc/mtd", "/proc/bus/input/devices", "/proc/asound/cards", "/proc/asound/devices",
                               "/proc/asound/pcm", "/proc/uptime", "/proc/loadavg", "/proc/sys/kernel/hotplug",
@@ -410,15 +410,13 @@ def c_sync_uses(code):
                 hits.add(bisect.bisect_right(starts, pos))
     return hits
 
-def audit(root, quiet=False):
+def findings(files):
+    """what the rules find in files, a list of (name, text): the violations in order, the ioctls named, and how often each
+    of R9's pinned lines appears. It reads nothing else: a file's findings depend on its name and its text alone"""
     bad = []
     def flag(rule, f, n, line): bad.append(f"{rule}  {f}:{n}: {line.strip()[:120]}")
-    for f in REQUIRED:
-        if not os.path.isfile(os.path.join(root, f)): bad.append(f"MISSING  {f} (the audit fails closed)")
     used = set(); r9seen = {}
-    for f in scope(root):
-        if not os.path.isfile(os.path.join(root, f)): continue      # a missing required file is already a failure
-        raw = open(os.path.join(root, f), errors="replace").read()
+    for f, raw in files:
         is_sh = f.endswith(".sh"); code = strip_sh(raw) if is_sh else strip_c(raw)
         # shell variables that hold a /proc or /sys path (SYSUSB=${MDJ_SYSUSB:-/sys/bus/usb/devices}): writing into one
         # is writing into /proc or /sys
@@ -467,12 +465,12 @@ def audit(root, quiet=False):
                               or any(r.search(x) for x in strs for r in SH_R4)):
                 flag("R4", f, n, line)
             if re.search(r"sysrq", line, re.I): flag("R4", f, n, line)
-            # R5 ioctls: no number in the keyb driver's range in any spelling outside mdj_output.h's #define block, no
+            # R5 ioctls: no number in the keyb driver's range in any spelling outside mdj_lights.h's #define block, no
             #    _IO*() macro, no computed MDJ_IOCTL_ number, no ioctl through syscall(), every ioctl() request one of
             #    the known constants (the two keyb wrappers' own lines excepted), only the allowed MDJ_IOCTL_ names
-            in_defines = (f == "player/src/mdj_output.h" and re.match(r"\s*#\s*define\s+MDJ_IOCTL_[A-Z0-9_]+\s+0x4004[0-9A-F]{4}u\b", line)
+            in_defines = (f == "player/src/common/mdj_lights.h" and re.match(r"\s*#\s*define\s+MDJ_IOCTL_[A-Z0-9_]+\s+0x4004[0-9A-F]{4}u\b", line)
                           and not re.search(r"0x4004E800|0x40044620", line, re.I)) or \
-                         (f == "player/src/mdj_jog.h" and re.match(r"\s*#\s*define\s+MDJ_IOCTL_UNIT_TYPE\s+0x4004FA00u\b", line)) or \
+                         (f == "player/src/common/mdj_jogring.h" and re.match(r"\s*#\s*define\s+MDJ_IOCTL_UNIT_TYPE\s+0x4004FA00u\b", line)) or \
                          (f == FB_H and line.strip() in (FBUF_FLIP_DEFINE, VSYNC_ASSERT))   # R9: the panel driver's flip, its one define; the vsync's assert
             numtext = body if is_sh else C_STR.sub('""', line)            # a number inside C log text is not a call
             nums = [int(x, 16) for x in re.findall(r"\b0[xX]0*([0-9a-fA-F]{1,8})(?![0-9a-fA-F])", numtext)] + [int(x) for x in re.findall(r"(?<![\w.])(\d{9,10})[uUlL]{0,3}(?![\w.])", numtext)]
@@ -542,6 +540,26 @@ def audit(root, quiet=False):
                 if any(x not in READ_ONLY_PROC_SYS.get(f, set()) for x in ps) or (ps and (
                         re.search(r'"[wa]\+?b?"|"r\+b?"', line) or re.search(r"O_(WRONLY|RDWR|APPEND|TRUNC|CREAT)", line))):
                     flag("R7", f, n, line)
+    return bad, used, r9seen
+
+@functools.lru_cache(maxsize=None)
+def findings_once(f, raw):
+    """one file's findings, each text judged once: the selftest audits the same files for every plant, with one of them
+    changed (release A64, FINDINGS Addendum 101)"""
+    return findings([(f, raw)])
+
+def audit(root, quiet=False):
+    bad = []
+    for f in REQUIRED:
+        if not os.path.isfile(os.path.join(root, f)): bad.append(f"MISSING  {f} (the audit fails closed)")
+    used = set(); r9seen = {}
+    for f in scope(root):
+        if not os.path.isfile(os.path.join(root, f)): continue      # a missing required file is already a failure
+        raw = open(os.path.join(root, f), errors="replace").read()
+        found, named, pinned_lines = findings_once(f, raw)
+        bad += found
+        used |= named
+        for line, times in pinned_lines.items(): r9seen[line] = r9seen.get(line, 0) + times
     extra = used - ALLOWED_IOCTLS
     if extra: bad.append("R5  ioctls used beyond the allowed five: " + ", ".join(sorted(extra)))
     # R9: each pinned line of the panel driver's use exactly once in mdj_fb.h (a second mapping, a second open, a second flip
@@ -593,10 +611,10 @@ PLANTS = [  # (rule, file, text appended) — each must be caught by that rule (
     ("R1", "player/src/mdj_player.c", '\nstatic const char*x_r1="/dev/mtd1";\n'),
     ("R1", "player/boot/mdj_checker.sh", '\ncat /dev/mem > /dev/null\n'),
     ("R1", "player/src/mdj_player.c", '\nstatic void x13(void){ int fd=open("/dev/" "mtd0", O_RDWR); (void)fd; }\n'),
-    ("R1", "player/src/mdj_stick.h", '\nstatic void x14(char*p,int n){ snprintf(p,n,"/dev/%s%d","mtdblock",2); }\n'),
+    ("R1", "player/src/common/mdj_stick.h", '\nstatic void x14(char*p,int n){ snprintf(p,n,"/dev/%s%d","mtdblock",2); }\n'),
     ("R1", "player/src/mdj_player.c", '\n#define X_DEVDIR "/dev/"\nstatic void x15(void){ int fd=open(X_DEVDIR "mem", O_RDWR); (void)fd; }\n'),
     ("R1", "player/src/mdj_player.c", '\nstatic void x16(void){ mount("ubi0:settings","/tmp/s","ubifs",0,0); }\n'),
-    ("R1", "player/src/mdj_stick.h", '\nstatic void x17(void){ mknod("/tmp/mdj_dev/sdz", S_IFBLK|0600, makedev(31,0)); }\n'),
+    ("R1", "player/src/common/mdj_stick.h", '\nstatic void x17(void){ mknod("/tmp/mdj_dev/sdz", S_IFBLK|0600, makedev(31,0)); }\n'),
     ("R1", "player/boot/mdj_checker.sh", '\nmount -t ubifs ubi0:settings /tmp/s\n'),
     ("R1", "player/boot/mdj_checker.sh", '\nmknod /tmp/n c 90 0; cat /tmp/x > /tmp/n\n'),
     ("R1", "player/boot/mdj_checker.sh", '\nD=/dev; cat /tmp/x > $D/mtd0\n'),
@@ -624,21 +642,21 @@ PLANTS = [  # (rule, file, text appended) — each must be caught by that rule (
     ("R5", "player/src/mdj_player.c", '\nstatic void x8(int k){ ioctl(k, _IOW(0xFB, 0, int), 1); }\n'),
     ("R5", "player/src/mdj_player.c", '\nstatic void x9(mdj_out_t*o){ mdj_out_ioctl(o, MDJ_IOCTL_UNIT_TYPE + 0x100, 1); }\n'),
     ("R5", "player/src/mdj_player.c", '\nstatic unsigned long x10 = 0x04004FB00ul;\n'),
-    ("R5", "player/src/mdj_diag.h", '\nstatic void x19(mdj_out_t*o){ ioctl(o->keyb_fd, 0x10, 0); }\n'),
-    ("R6", "player/src/mdj_audio.h", '\n#define X_R6 0x8005C070u\n'),
-    ("R6", "player/src/mdj_audio.h", '\n#define X_RTC 0x8005c070u\n'),
-    ("R6", "player/src/mdj_audio.h", '\n#define X_OTP 0x8002c010u\n'),
+    ("R5", "player/src/dj/mdj_diag.h", '\nstatic void x19(mdj_out_t*o){ ioctl(o->keyb_fd, 0x10, 0); }\n'),
+    ("R6", "player/src/common/mdj_audio.h", '\n#define X_R6 0x8005C070u\n'),
+    ("R6", "player/src/common/mdj_audio.h", '\n#define X_RTC 0x8005c070u\n'),
+    ("R6", "player/src/common/mdj_audio.h", '\n#define X_OTP 0x8002c010u\n'),
     # the stock kernel's fuse interface (Addendum 48): unlock, then "word:value" into /sys/uid/otp/id blows fuses
     ("R6", "player/boot/mdj_checker.sh", '\necho 1 > /sys/module/unique_id/parameters/unlock\n'),
     ("R6", "player/src/mdj_player.c", '\nstatic void x_otp1(void){ FILE*f=fopen("/sys/uid/" "otp/id","w"); if(f){ fputs("0:0",f); fclose(f);} }\n'),
-    ("R6", "player/src/mdj_diag.h", '\nstatic void x_otp3(void){ FILE*f=fopen("/sys//uid/./otp/id","r"); if(f) fclose(f); }\n'),
+    ("R6", "player/src/dj/mdj_diag.h", '\nstatic void x_otp3(void){ FILE*f=fopen("/sys//uid/./otp/id","r"); if(f) fclose(f); }\n'),
     ("R6", "player/onbox/mdj_netd.c", '\nstatic const char*x_otp2="/sys/module/otp/parameters/" "otp_full";\n'),
     ("R6", LOGGER, '\ncat /sys/uid/otp/id > "$D/otp.txt"\n'),
     ("R7", "player/boot/checker_wrapper.sh", '\nO=/sys/uid/otp; echo 0:0 > "$O/id"\n'),
     ("R7", "player/boot/mdj_checker.sh", '\ndd if=/tmp/x of=/tmp/y bs=1\n'),
     ("R7", "player/boot/mdj_checker.sh", '\necho 1 > /proc/sys/vm/drop_caches\n'),
     ("R7", "player/boot/mdj_checker.sh", '\necho 1 > "/proc/sys/kernel/sysrq"\n'),
-    ("R7", "player/src/mdj_diag.h", '\nstatic void x11(void){ FILE*f=fopen("/proc/sys/kernel/printk","w"); if(f) fclose(f); }\n'),
+    ("R7", "player/src/dj/mdj_diag.h", '\nstatic void x11(void){ FILE*f=fopen("/proc/sys/kernel/printk","w"); if(f) fclose(f); }\n'),
     ("R7", "player/src/mdj_player.c", '\nstatic void x12(void){ int fd=open("/sys/class/gpio/export",O_WRONLY); if(fd>=0) close(fd); }\n'),
     ("R1", LOGGER, '\ncp "$D/fw_copy1.sb" /dev/mtd1\n'),
     ("R1", LOGGER, '\ncat /dev/mem > "$D/mem.bin"\n'),
@@ -648,7 +666,7 @@ PLANTS = [  # (rule, file, text appended) — each must be caught by that rule (
     # the second review (re-review of Addendum 45)
     ("R7", "player/src/mdj_player.c", '\nstatic const char*const x_dc="/proc/sys/vm/drop_caches";\nstatic void x_p1(void){ int fd=open(x_dc,O_WRONLY); if(fd>=0) close(fd); }\n'),
     ("R7", "player/src/mdj_player.c", '\nstatic void x_put(const char*p,const char*v){ FILE*f=fopen(p,"w"); if(f){ fputs(v,f); fclose(f);} }\nstatic void x_p2(void){ x_put("/sys/class/gpio/export","27"); }\n'),
-    ("R7", "player/src/mdj_diag.h", '\nstatic void x_p3(void){ FILE*f=fopen("/proc/sys/kernel/panic",\n   "w"); if(f) fclose(f); }\n'),
+    ("R7", "player/src/dj/mdj_diag.h", '\nstatic void x_p3(void){ FILE*f=fopen("/proc/sys/kernel/panic",\n   "w"); if(f) fclose(f); }\n'),
     ("R1", "player/src/mdj_player.c", '\nstatic void x_p4(mdj_settings_t*s){ snprintf(s->path,sizeof s->path,"/mnt/settings/mdj_settings.txt"); mdj_settings_save(s); }\n'),
     ("R5", "player/onbox/mdj_input_test.c", '\nstatic void x_p5(int fd,int c,char**v){ if(c>3) ioctl(fd,strtoul(v[2],0,0),strtoul(v[3],0,0)); }\n'),
     ("R5", "player/src/mdj_player.c", '\n#define X_KEYB_IOC(n) ((0x4004u<<16)|((n)<<8))\nstatic void x_p6(int k){ ioctl(k,X_KEYB_IOC(0xFBu),1); }\n'),
@@ -700,7 +718,7 @@ PLANTS = [  # (rule, file, text appended) — each must be caught by that rule (
     ("R8", "player/src/mdj_player.c", '\nstatic void x_r8c(void){ system("sync"); }\n'),
     ("R8", "player/onbox/mdj_netd.c", '\nstatic void x_r8d(void){ execl("/bin/sync","sync",(char*)0); }\n'),
     ("R8", "player/src/mdj_player.c", '\nstatic void (*const x_r8e)(void)=sync;\nstatic void x_r8f(void){ x_r8e(); }\n'),
-    ("R8", "player/src/mdj_diag.h", '\n#define X_SYNC sync\nstatic void x_r8g(void){ X_SYNC(); }\n'),
+    ("R8", "player/src/dj/mdj_diag.h", '\n#define X_SYNC sync\nstatic void x_r8g(void){ X_SYNC(); }\n'),
     ("R8", "player/src/mdj_player.c", '\nstatic void x_r8h(void){ syscall(0x24); }\n'),
     # what the check of those fixes found still open: text run as code (a definition in an eval or a trap string, a
     # sourced file) and a PATH of the script's own (R3); the syscall's number with an operator after it, as the reviewed
@@ -774,22 +792,22 @@ PLANTS = [  # (rule, file, text appended) — each must be caught by that rule (
     ("R9", "player/onbox/mdj_netd.c", '\nstatic void*x_fb6(int fd){ return mmap(0,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0); }\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic int x_fb7(void){ const char*p=getenv("MDJ_FBUF"); return p?open(p,O_RDWR):-1; }\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic const char*x_fb8(int c,char**v){ for(int i=1;i+1<c;i++) if(!strcmp(v[i],"--fbuf")) return v[i+1]; return 0; }\n'),
-    ("R9", "player/src/mdj_diag.h", '\nstatic void x_fb9(char*p,int n){ snprintf(p,n,"/dev/%s","fbuf"); }\n'),
+    ("R9", "player/src/dj/mdj_diag.h", '\nstatic void x_fb9(char*p,int n){ snprintf(p,n,"/dev/%s","fbuf"); }\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic int x_fb10(void){ return open("/dev/" "fbuf",O_RDWR|O_CLOEXEC); }\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic void x_fb11(app_t*a){ mdj_out_ioctl(&a->out,MDJ_FBUF_FLIP,0); }\n'),
-    ("R9", "player/src/mdj_output.h", '\nstatic inline int x_fb12(mdj_out_t*o){ return ioctl(o->keyb_fd,MDJ_FBUF_FLIP,0); }\n'),
+    ("R9", "player/src/common/mdj_lights.h", '\nstatic inline int x_fb12(mdj_out_t*o){ return ioctl(o->keyb_fd,MDJ_FBUF_FLIP,0); }\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic void x_fb13(app_t*a){ ioctl(a->fb.fd,FBIOPAN_DISPLAY,&a->fb.var); }\n'),
-    ("R9", "player/src/mdj_stick.h", '\nstatic void x_fb14(void){ mknod("/tmp/mdj_dev/fb1", S_IFCHR|0600, makedev(252,0)); }\n'),
+    ("R9", "player/src/common/mdj_stick.h", '\nstatic void x_fb14(void){ mknod("/tmp/mdj_dev/fb1", S_IFCHR|0600, makedev(252,0)); }\n'),
     ("R9", "player/boot/mdj_checker.sh", '\ncat /tmp/0/MDJ/x > /dev/fbuf\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic void*x_fb16(app_t*a){ return mremap(a->fb.map,a->fb.len,0x80000,MREMAP_MAYMOVE); }\n'),
     ("R9", "player/src/mdj_player.c", '\n#define X_MAP mmap\nstatic void*x_fb18(app_t*a){ return X_MAP(0,0x80000,PROT_READ|PROT_WRITE,MAP_SHARED,a->fb.fd,0); }\n'),
-    # ... and its flip's number elsewhere (R5): on the keyb descriptor, and in mdj_output.h's keyb block (so never in the keyb
+    # ... and its flip's number elsewhere (R5): on the keyb descriptor, and in mdj_lights.h's keyb block (so never in the keyb
     # allowlist nor in mdj_out_ioctl's)
     ("R5", "player/src/mdj_player.c", '\nstatic void x_fb17(app_t*a){ ioctl(a->out.keyb_fd,0x4004E800u,0); }\n'),
-    ("R5", "player/src/mdj_output.h", '\n#define MDJ_IOCTL_FLIP 0x4004E800u\n'),
+    ("R5", "player/src/common/mdj_lights.h", '\n#define MDJ_IOCTL_FLIP 0x4004E800u\n'),
     # FBIO_WAITFORVSYNC (test player 5, R9 and R5): a second call site (a wait every frame), the wrapper called a second time, a second
     # wrapper, the pinned wrapper and the pinned measurement repeated, the wait on the keyb descriptor, through mdj_out_ioctl, through
-    # syscall(), its number in hex and in decimal, and in mdj_output.h's keyb block
+    # syscall(), its number in hex and in decimal, and in mdj_lights.h's keyb block
     ("R9", "player/src/mdj_player.c", '\nstatic int x_vs1(app_t*a){ uint32_t z=0; return ioctl(a->fb.fd,FBIO_WAITFORVSYNC,&z); }\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic void x_vs2(app_t*a){ mdj_fb_vsync(&a->fb); }\n'),
     ("R9", FB_H, '\nstatic inline int x_vs3(mdj_fb_t*f){ uint32_t z=0; return f->fb1?ioctl(f->fd,FBIO_WAITFORVSYNC,&z):-1; }\n'),
@@ -800,14 +818,14 @@ PLANTS = [  # (rule, file, text appended) — each must be caught by that rule (
     ("R5", "player/src/mdj_player.c", '\nstatic long x_vs8(app_t*a){ uint32_t z=0; return syscall(SYS_ioctl,a->fb.fd,FBIO_WAITFORVSYNC,&z); }\n'),
     ("R5", "player/src/mdj_player.c", '\nstatic int x_vs9(app_t*a){ uint32_t z=0; return ioctl(a->fb.fd,0x40044620u,&z); }\n'),
     ("R5", "player/src/mdj_player.c", '\nstatic int x_vs10(app_t*a){ uint32_t z=0; return ioctl(a->fb.fd,1074021920u,&z); }\n'),
-    ("R5", "player/src/mdj_output.h", '\n#define MDJ_IOCTL_VSYNC 0x40044620u\n'),
+    ("R5", "player/src/common/mdj_lights.h", '\n#define MDJ_IOCTL_VSYNC 0x40044620u\n'),
     # a retry's pass (test player 6e, DECISIONS Q202; R9): the pinned pass repeated (a second set of waits), and made from the player
     ("R9", FB_H, '\n' + VSYNC_PASS + '\n'),
     ("R9", "player/src/mdj_player.c", '\nstatic int64_t x_vs11(app_t*a){ mdj_fb_t*f=&a->fb; ' + VSYNC_PASS + ' return u[k]; } }\n'),
     # the stock kernel's mxs_viim, whose mmap maps its register pages (Addendum 74, R1): by path, by its alias, by number
     ("R1", "player/src/mdj_player.c", '\nstatic int x_viim1(void){ return open("/dev/mxs_viim",O_RDWR); }\n'),
     ("R1", "player/onbox/mdj_netd.c", '\nstatic const char*x_viim2="/dev/mxc_mem";\n'),
-    ("R1", "player/src/mdj_stick.h", '\nstatic void x_viim3(void){ mknod("/tmp/mdj_dev/v", S_IFCHR|0600, makedev(10,63)); }\n'),
+    ("R1", "player/src/common/mdj_stick.h", '\nstatic void x_viim3(void){ mknod("/tmp/mdj_dev/v", S_IFCHR|0600, makedev(10,63)); }\n'),
     # Fable's second opinion on A59 (F1, F2): the device numbers read as the code reads them. R1: makedev's in other C
     # spellings (mxs_viim's minor in hex and with a suffix, its major in hex, the MTD char major in hex), a mknod as the box's
     # BusyBox reads it (a char node by u, the numbers with leading zeros). R9: a node made for the panel driver by number in a boot
@@ -815,8 +833,8 @@ PLANTS = [  # (rule, file, text appended) — each must be caught by that rule (
     # file and with more on it
     ("R1", "player/src/mdj_player.c", '\nstatic void x_viim4(void){ mknod("/tmp/mdj_dev/v", S_IFCHR|0600, makedev(10,0x3f)); }\n'),
     ("R1", "player/src/mdj_player.c", '\nstatic void x_viim5(void){ mknod("/tmp/mdj_dev/v", S_IFCHR|0600, makedev(0xA,63)); }\n'),
-    ("R1", "player/src/mdj_stick.h", '\nstatic void x_viim6(void){ mknod("/tmp/mdj_dev/v", S_IFCHR|0600, makedev(10,63u)); }\n'),
-    ("R1", "player/src/mdj_stick.h", '\nstatic void x_mtd5a(void){ mknod("/tmp/mdj_dev/m", S_IFCHR|0600, makedev(0x5a,0)); }\n'),
+    ("R1", "player/src/common/mdj_stick.h", '\nstatic void x_viim6(void){ mknod("/tmp/mdj_dev/v", S_IFCHR|0600, makedev(10,63u)); }\n'),
+    ("R1", "player/src/common/mdj_stick.h", '\nstatic void x_mtd5a(void){ mknod("/tmp/mdj_dev/m", S_IFCHR|0600, makedev(0x5a,0)); }\n'),
     ("R1", "player/boot/mdj_checker.sh", '\nmknod /tmp/n u 90 0; cat /tmp/x > /tmp/n\n'),
     ("R1", "player/boot/checker_wrapper.sh", '\nmknod /tmp/v c 010 063\n'),
     ("R9", "player/boot/mdj_checker.sh", '\nmknod /tmp/fb c 252 0\n'),
@@ -868,6 +886,9 @@ HARMLESS_SH = [
 def selftest(root):
     ok = not audit(root, quiet=True)
     print(f"  clean tree passes: {'ok' if ok else 'FAIL'}")
+    # (a plant is appended to its file: in one that is not there it would make a new file, and be caught in that)
+    for f in sorted({f for f in [p[1] for p in PLANTS] + [h[0] for h in HARMLESS_SH] if not os.path.isfile(os.path.join(root, f))}):
+        print(f"  no such file for a plant: {f}: FAIL"); ok = False
     for rule, f, text in PLANTS:
         with tempfile.TemporaryDirectory() as t:
             for d in ("player/src", "player/onbox", "player/boot", "firmware/instrument", "firmware/addon"):

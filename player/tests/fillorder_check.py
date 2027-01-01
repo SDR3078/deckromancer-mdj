@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fillorder_check.py --make DIR | --ref DIR | LOG SCRIPT | --stop LOG — a far hot cue and a big backspin 1, 2 and 3 s after it, then reverse play from a whole window,
 through the player (test player 6d; the main tree's DECISIONS Q183, Q185; FINDINGS Addendum 81 §1-§2: the window's fill order after a jump,
-Gemini's way, and behind first while the playhead moves backwards; src/mdj_pcm.h).
+Gemini's way, and behind first while the playhead moves backwards; src/dj/mdj_pcm.h).
 
 --make DIR  writes DIR/fo.wav, a 100 s, 44.1 kHz, 16-bit mono WAV of a quiet synthetic tone (the session's track: the window's 20 s behind
             and 39 s ahead need room), and DIR/bigspin.csv, a backspin's jog trace, "t_us,counts,touch,playing" a line (tests/backspin_check.py's

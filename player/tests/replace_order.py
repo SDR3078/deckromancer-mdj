@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """replace_order.py — the order in which the player replaces a file on the stick, read from a qemu-arm -strace of the ARM player
 (Addendum 58 review findings F2, F3). On the unit's 2.6.31 vfat a rename only marks the moved inode dirty, and the replaced file's
-clusters are freed when its last user lets go (player/src/mdj_fsync.h). So for every rename(TMP, PATH) this requires:
+clusters are freed when its last user lets go (player/src/common/mdj_fsync.h). So for every rename(TMP, PATH) this requires:
   - TMP written and fsync'd before the rename (the new bytes on the stick), written since its previous rename (an earlier
     replace's write of that name is not this one's: Addendum 58 seventh review's fix-up);
   - PATH open (the old file held: its clusters stay allocated) across the rename; or, for a first save, the player's open of PATH
@@ -40,8 +40,8 @@ that first create/rename (the sixth review's rule). app_diag before the sixth ro
 after the rename, so MDJ/diag/<n> was named over its old cluster.
 usage: replace_order.py STRACE [--expect N] [--mdj-new] [--diag]   (N: the number of renames the trace must hold). Exit 0 = every
 rule held. "replace_order.py --selftest" runs the checker on planted bad traces, each of which it must catch, and on good traces,
-each of which it must pass, and prints both counts. What the counts pin, and what they do not, is in selftest()'s docstring; the gate
-leg's text and player/README.md's row say the same, and no more than the eighth review's fix round and its fix-up round measured by
+each of which it must pass, and prints both counts. What the counts pin, and what they do not, is in selftest()'s docstring; the check's
+text in docs/gate-checks.md says the same, and no more than the eighth review's fix round and its fix-up round measured by
 dropping each rule of check() and applying both loosening lists in turn -- the fix round's 100 and the review's gate reviewer's 101.
 A line "replace order: K first save(s)" follows the summary when the trace holds any."""
 import os, re, sys

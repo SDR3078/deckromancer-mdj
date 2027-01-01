@@ -1,7 +1,7 @@
 # re/ — the reverse-engineering helpers of the early addenda
 
 Not needed to build or verify anything. They are kept for the day a newer Gemini firmware has to be taken apart the
-same way (FINDINGS Addenda 1–3, in `docs/FINDINGS-archive.md`).
+same way (FINDINGS Addenda 1–3).
 They run on a copy of a firmware file on the PC, read only, and never touch the unit.
 
 | file | what |

@@ -1,0 +1,459 @@
+# odd_c.txt — odd pieces of C, and how tests/csrc.py must read each: what is odd about it, the C as it stands, and under the arrow its statements
+# as they must come out, each behind the name of its function and set in by its depth; or a word of the refusal. FINDINGS Addendum 108 §3.
+
+== braces, a semicolon and a comment's beginning in a string
+void f(void){ say("}{;/*"); go(); }
+->
+f | void f(void){
+f |   say("}{;/*");
+f |   go();
+f | }
+
+== a comment of one line that goes on over the next, and one that does not
+// a \
+ b(); {
+int c; // d \ e
+int f;
+->
+- | int c;
+- | int f;
+
+== a comment of one line, a backslash and a blank at its end: the compiler goes on over the next line
+void f(void){ // d \ 
+ b(); }
+-> refused: no C
+
+== a string of wide letters, and a name in front of a string
+void f(void){ w=L"a{"; c=L'}'; say(PRId64"b" "c"); }
+->
+f | void f(void){
+f |   w=L"a{";
+f |   c=L'}';
+f |   say(PRId64 "b""c");
+f | }
+
+== a quote and a brace as letters
+void f(void){ a='\''; b='{'; c='"'; }
+->
+f | void f(void){
+f |   a='\'';
+f |   b='{';
+f |   c='"';
+f | }
+
+== code in a comment, a comment between two words, a quote in one
+void f(void){ /* gone(); } */ x/* a " in it */=1; // it's here {
+ y(); }
+->
+f | void f(void){
+f |   x=1;
+f |   y();
+f | }
+
+== a macro over several lines, with braces, semicolons and a comment in it
+#define TWICE(x) do{ \
+  x; /* once
+ */ x; \
+}while(0)
+int a;
+->
+- | #define TWICE(x) do{x;x;}while(0)
+- | int a;
+
+== a macro with parameters, and one that begins with a bracket
+#define F(x) (x)
+#define N (x)
+#define G() 1
+->
+- | #define F(x) (x)
+- | #define N (x)
+- | #define G() 1
+
+== a # that is no line of the preprocessor
+#define S(x) #x
+#define C(a,b) a ## b
+->
+- | #define S(x) #x
+- | #define C(a,b) a##b
+
+== an #if with a brace in each branch
+void f(int a){
+#ifdef A
+ if(a){
+#else
+ if(!a){
+#endif
+  x();
+ }
+}
+int b;
+->
+f | void f(int a){
+f | #ifdef A
+f |     if(a){
+f | #else
+f |     if(!a){
+f | #endif
+f |     x();
+f |   }
+f | }
+- | int b;
+
+== an #if around a header, one in a function, one in that
+#ifndef H
+#define H
+void f(void){
+  a();
+#if B
+  if(c) d();
+#if E
+  g();
+#endif
+  h();
+#endif
+  i(); }
+#endif
+->
+- | #ifndef H
+- | #define H
+f | void f(void){
+f |   a();
+f | #if B
+f |     if(c)
+f |       d();
+f | #if E
+f |       g();
+f | #endif
+f |     h();
+f | #endif
+f |   i();
+f | }
+- | #endif
+
+== a function in both branches of an #if
+#if A
+int f(void){ return 1; }
+#else
+int f(void){ return 2; }
+#endif
+->
+- | #if A
+f | int f(void){
+f |   return 1;
+f | }
+- | #else
+f | int f(void){
+f |   return 2;
+f | }
+- | #endif
+
+== a function's name in another's body, and in front of both
+int g(int); void f(void){ g(1); h=g; } int g(int n){ return n; }
+->
+- | int g(int);
+f | void f(void){
+f |   g(1);
+f |   h=g;
+f | }
+g | int g(int n){
+g |   return n;
+g | }
+
+== a head with a mark and attributes, a pointer for its value, a function and an enum among its arguments
+MARK
+__attribute__((noinline,unused)) static struct s* f(int(*back)(void*),enum e b){ back(b); }
+->
+f | MARK __attribute__((noinline,unused))static struct s*f(int(*back)(void*),enum e b){
+f |   back(b);
+f | }
+
+== a mark with an argument in front of the head, and an attribute with one
+GUARDED(mx) static int f(void){ return 1; } __attribute__((section("x"))) int g(int(*back)(void)){ return back(); }
+->
+f | GUARDED(mx)static int f(void){
+f |   return 1;
+f | }
+g | __attribute__((section("x")))int g(int(*back)(void)){
+g |   return back();
+g | }
+
+== a function that begins in an #if and goes on behind it
+#ifdef A
+void f(int a){
+#else
+void f(long a){
+#endif
+  b();
+#if C
+  c();
+#endif
+}
+->
+- | #ifdef A
+f | void f(int a){
+f | #else
+f | void f(long a){
+f | #endif
+f |   b();
+f | #if C
+f |     c();
+f | #endif
+f | }
+
+== bodies without braces, else if, one that is empty
+void f(int a){ if(a) x(); else if(b) y(); else z(); for(;;) if(c) break; while(a--); }
+->
+f | void f(int a){
+f |   if(a)
+f |     x();
+f |   else if(b)
+f |     y();
+f |   else
+f |     z();
+f |   for(;;)
+f |     if(c)
+f |       break;
+f |   while(a--);
+f | }
+
+== which if an else belongs to
+void f(void){ if(a) if(b) x(); else y(); else z(); if(a) for(;;){ if(b){ x(); } else y(); } else z(); if(a) do{ x(); }while(b); else y(); w(); }
+->
+f | void f(void){
+f |   if(a)
+f |     if(b)
+f |       x();
+f |     else
+f |       y();
+f |   else
+f |     z();
+f |   if(a)
+f |     for(;;){
+f |       if(b){
+f |         x();
+f |       }
+f |       else
+f |         y();
+f |     }
+f |   else
+f |     z();
+f |   if(a)
+f |     do{
+f |       x();
+f |     }while(b);
+f |   else
+f |     y();
+f |   w();
+f | }
+
+== an if, and an else, whose body stands behind the #endif
+void f(void){
+#ifdef A
+ if(a)
+#endif
+ x(); y();
+#ifdef A
+ if(a) b(); else
+#endif
+ x(); y(); }
+->
+f | void f(void){
+f | #ifdef A
+f |     if(a)
+f | #endif
+f |     x();
+f |   y();
+f | #ifdef A
+f |     if(a)
+f |       b();
+f |     else
+f | #endif
+f |     x();
+f |   y();
+f | }
+
+== a do with its while, and a block with a while behind it
+void f(void){ do{ a(); }while(b); { c(); } while(d){ e(); } do g(); while(h); }
+->
+f | void f(void){
+f |   do{
+f |     a();
+f |   }while(b);
+f |   {
+f |     c();
+f |   }
+f |   while(d){
+f |     e();
+f |   }
+f |   do
+f |     g();
+f |   while(h);
+f | }
+
+== cases, labels, a ?: and the width of a field
+struct s { int a:1; }; int f(int n){ switch(n){ case 1: case A: x(); break; default: y(); } z=n?1:2; end: return z; }
+->
+- | struct s{
+- |   int a:1;
+- | };
+f | int f(int n){
+f |   switch(n){
+f |     case 1:
+f |     case A:
+f |     x();
+f |     break;
+f |     default:
+f |     y();
+f |   }
+f |   z=n?1:2;
+f |   end:
+f |   return z;
+f | }
+
+== tables, an enum, a struct without a name, a value made in place
+enum { A=1, B }; static const int t[2][2]={{1,2},{3,4}}; void f(void){ s=(T){.a=1,{2}}; struct { int x; } *p=q; g(&(T){3}); }
+->
+- | enum{A=1,B};
+- | static const int t[2][2]={{1,2},{3,4}};
+f | void f(void){
+f |   s=(T){.a=1,{2}};
+f |   struct{int x;}*p=q;
+f |   g(&(T){3});
+f | }
+
+== a type with its name behind it, another inside it, attributes in their heads
+typedef struct { int a; _Alignas(8) struct { int b; } c; } t; struct __attribute__((packed)) u { t v; };
+->
+- | typedef struct{
+- |   int a;
+- |   _Alignas(8)struct{
+- |     int b;
+- |   }c;
+- | }t;
+- | struct __attribute__((packed))u{
+- |   t v;
+- | };
+
+== operators that would become others side by side, a number and a name before a point
+void f(void){ a=b- -c; d=e+ ++g; h=i/ *p; k=l& &m; n3 . x=1 .5; }
+->
+f | void f(void){
+f |   a=b- -c;
+f |   d=e+ ++g;
+f |   h=i/ *p;
+f |   k=l& &m;
+f |   n3.x=1 .5;
+f | }
+
+== an extern "C" for another compiler
+#ifdef __cplusplus
+extern "C" {
+#endif
+int f(void){ return 1; }
+#ifdef __cplusplus
+}
+#endif
+->
+- | #ifdef __cplusplus
+- | extern "C"{
+- | #endif
+f |   int f(void){
+f |     return 1;
+f |   }
+- | #ifdef __cplusplus
+- | }
+- | #endif
+
+== a table with an #ifdef in it
+int t[]={ 1,
+#ifdef A
+ 2,
+#endif
+ 3 };
+->
+- | int t[]={1,
+- | #ifdef A
+- | 2,
+- | #endif
+- | 3};
+
+== in borrowed code: a line of the preprocessor in the middle of a statement
+void f(void){ a=1
+#if B
+ +2
+#endif
+ ;}
+->
+f | void f(void){
+f |   a=1
+f | #if B
+f |     +2
+f | #endif
+f |   ;
+f | }
+
+== an else without its if
+void f(void){ x(); else y(); }
+-> refused: without its if
+
+== a brace that does not close
+void f(void){ if(a){ b(); }
+-> refused: in the middle of something
+
+== a brace too many
+void f(void){ b(); } }
+-> refused: too many
+
+== a comment that does not close
+void f(void){ b(); } /* and
+-> refused: no C
+
+== a string that does not close
+void f(void){ b("x); }
+-> refused: no C
+
+== a string that goes on over the line's end
+void f(void){ b("x\
+y"); }
+-> refused: no C
+
+== a word cut in two by a backslash at the line's end
+void f(void){ pthread_\
+create(); }
+-> refused: cuts in two
+
+== two words that it leaves whole
+void f(void){ a();\
+b(\
+c); }
+->
+f | void f(void){
+f |   a();
+f |   b(c);
+f | }
+
+== the other spelling of a brace, in two characters
+void f(void)<% b(); %>
+-> refused: no C
+
+== a character that is no C
+void f(void){ b(@); }
+-> refused: no C
+
+== branches of an #if that leave different braces open
+void f(void){
+#if A
+ if(a){
+#else
+ b();
+#endif
+ }
+-> refused: different braces
+
+== a line of the preprocessor in the middle of a statement
+void f(void){ a=1
+#if B
+ +2
+#endif
+ ;}
+-> refused: middle of a statement

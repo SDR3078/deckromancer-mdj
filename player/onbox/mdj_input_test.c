@@ -17,8 +17,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include "mdj_input.h"
-#include "mdj_keymap.h"
+#include "common/mdj_input.h"
+#include "common/mdj_keymap.h"
 #include <time.h>
 int main(int argc,char**argv){
   const char*dev="/dev/keyb"; long secs=0; int unit=0x05;

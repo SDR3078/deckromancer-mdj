@@ -1,0 +1,11 @@
+# a long track with hot cues D to H of the old kind, on a stick that has no room for its .EXT (verify.sh lets no file be longer than
+# 64 KB): the player's three tries to put them right fail. Then another track with old lists: they are let be, but hot cue D, which the
+# DJ sets anew there, is saved. The stick is put in again, and the lists of a third track are put right
+0     LOAD      12
+40000 LOAD      3
+45000 HOT       3 1
+46000 HOT       3 0
+50000 USB       0
+52000 USB       1
+53000 LOAD      4
+62000 END

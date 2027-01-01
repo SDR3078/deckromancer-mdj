@@ -5,8 +5,8 @@
  * icons) so the glass orientation (which segment is 12 o'clock, direction) can be read off.
  * Usage: mdj_output_test [--jog-only]   (always /dev/keyb and /dev/vfd: it took the two paths as arguments before, and an
  * argument can name any node, /dev/mtd0 included; Addendum 58 review G4) */
-#include "mdj_output.h"
-#include "mdj_jog.h"
+#include "common/mdj_lights.h"
+#include "common/mdj_jogring.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>

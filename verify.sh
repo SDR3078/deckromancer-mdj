@@ -1,20 +1,110 @@
 #!/usr/bin/env bash
-# verify.sh — rebuild and check everything in this project from scratch: the no-brick gates (docs/SAFETY.md), the
-# firmware images (the cleared one must come out byte for byte as released), the player on the host, as a 32-bit
-# binary and as ARMv5 under qemu, the boot scripts under the box's own BusyBox.
-#   ./verify.sh <Gemini's cdmpnext_update_6.10.gci> <export.pdb> <ANLZ.EXT> <ANLZ.DAT>
-# Optional: MDJ_REAL=dir (real tracks: section 6), CK_BUSYBOX_ROOT=dir (default: the stock rootfs unpacked here).
-# Toolchain: setup.sh. Every step prints PASS / FAIL / skip; the exit code is the number of failures (99 for a
-# development run without any: it never exits 0). Exit 75 with a last line "== refused ...": no leg ran, the gate VM
-# being busy with the CDJ emulator, its lock being another's or the emulator's entry scripts not patched to take it
-# (DECISIONS Q165, below); a run with 75 failures ends "== done: 75 failure(s) ..." instead.
-# A leg that docs/SAFETY.md relies on (the logger test, the boot emulator, the ARM runs under qemu) may not be skipped:
-# a missing prerequisite there is a FAIL. MDJ_DEV=1 turns those into skips for a quick development run — such a run
-# says so at the end, clears nothing (SAFETY G1) and never exits 0. The only skips a release run allows are player
-# legs (real tracks, artwork, fonts): the last line says whether the run clears a player image too. MDJ_CLEAR=player
-# makes those legs required as well, so that an exit code of 0 alone clears a player image.
+# verify.sh — the release gate. It rebuilds and checks everything in this project from scratch: the no-brick gates
+# (docs/SAFETY.md), the firmware images (the cleared ones must come out byte for byte as released), the player on this
+# computer, as a 32-bit binary and as ARMv5 under qemu, and the boot scripts under the box's own BusyBox.
+#
+#   ./verify.sh STOCK.gci EXPORT.pdb ANLZ.EXT ANLZ.DAT     the whole run
+#   ./verify.sh --list [WORD ...]                          the checks by name, and what each needs
+#   ./verify.sh --only NAME [--only NAME ...] [STOCK.gci EXPORT.pdb ANLZ.EXT ANLZ.DAT]
+#                                                          those checks alone, after what they need built first
+#   --keep                                                 with either run: the work folder stays, whatever the result
+# (the options stand before the inputs)
+#   ./check.sh                                             every check that needs none of these inputs and no root: it asks --list which
+#
+# STOCK.gci is Gemini's cdmpnext_update_6.10.gci; the other three are the rekordbox export and one track's analysis.
+# In the environment: MDJ_REAL=DIR (the real tracks: section 6), CK_BUSYBOX_ROOT=DIR (default: the stock rootfs unpacked
+# here), MDJ_DEV=1 (a development run), MDJ_CLEAR=player (a run that may clear a player image). Toolchain: setup.sh.
+#
+# A check has a name (nudge.arm), a line on what it shows, and a command. Its full text, what it proves and what it does
+# not see, is in docs/gate-checks.md under the same name. A check that fails names the step it ended at and shows what its
+# programs said; the work folder then stays, with every file the run made: 6 GB in /tmp, copies of the owner's files among them.
+# Delete it when you have seen what you need.
+#
+# At its end a whole run holds the checks that ran against --list: one that did not run, and that no line gives a reason for, is a
+# failure. release/finish_release.sh looks for each by its name in the run's output.
+#
+# The exit code is the number of failures (98 stands for 98 or more).
+#   99   a development run or a run with --only, without a failure, and --list: what clears nothing never exits 0.
+#   75   with a last line "== refused ...": no check ran. The gate VM is busy with the CDJ emulator, its lock is another's,
+#        the emulator's entry scripts are not patched to take it (DECISIONS Q165, below), or the call is wrong. A run with
+#        75 failures ends "== done: 75 failure(s) ..." instead.
+# A check that docs/SAFETY.md relies on may not be skipped: a missing prerequisite is a FAIL there. MDJ_DEV=1 turns those
+# into skips. The only skips a release run allows are player checks (real tracks, artwork, fonts), and the last line says
+# which images the run holds for. MDJ_CLEAR=player requires those too, so that exit code 0 alone clears a player image.
 set -u
-ROOT="$(cd "$(dirname "$0")" && pwd)"; cd "$ROOT"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+
+# the run's own settings, the caller's whatever they are: the C locale (under another one `ls`, `sort` and a range like
+# [a-z] order letters differently), no sanitizer option, no Python caches in the tree
+export LC_ALL=C
+export PYTHONDONTWRITEBYTECODE=1
+unset ASAN_OPTIONS UBSAN_OPTIONS TSAN_OPTIONS LSAN_OPTIONS MSAN_OPTIONS
+
+# --- the call ---------------------------------------------------------------------------------------------------------
+
+# no check ran: the reason on the last line
+refuse() {
+  echo "== refused: $*: no check ran =="
+  exit 75
+}
+
+# The tests speak to each other over fixed ports on the loopback. So the run has a network of its own, with nothing in it but a
+# loopback, where it may have one (root): another run on this machine does not meet it there. Without root it takes the
+# machine's network, and two runs at once can fail each other
+if [ -z "${OWN_NETWORK:-}" ] && unshare --net true 2> /dev/null; then
+  export OWN_NETWORK=1
+  exec unshare --net python3 -I -c '
+import fcntl, os, signal, socket, struct, sys
+SIOCSIFFLAGS, UP_RUNNING = 0x8914, 0x41
+for s in signal.SIGPIPE, signal.SIGXFSZ: signal.signal(s, signal.SIG_DFL)      # (python ignores these two, and hands that on: a program that a closed connection ends on the unit would live on here)
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s: fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack("16sh", b"lo", UP_RUNNING))
+os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$ROOT/$(basename "$0")" "$@"
+fi
+
+ONLY=()                   # the checks asked for by name; none: every check runs
+KEEP=0                    # 1: the work folder stays whatever the result
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list)
+      shift
+      python3 -I -B tools/gate_checks.py --list "$@" || exit
+      exit 99
+      ;;
+    --only)
+      [ $# -gt 1 ] || refuse "--only takes the name of a check (./verify.sh --list)"
+      ONLY+=("$2")
+      shift 2
+      ;;
+    --keep)
+      KEEP=1
+      shift
+      ;;
+    -*)
+      refuse "no option $1 (--list, --only NAME, --keep)"
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+for word in "$@"; do
+  case "$word" in
+    -*) refuse "$word stands behind the inputs, where it would be overlooked: the options come first" ;;
+  esac
+done
+[ $# -le 4 ] || refuse "$# inputs, and a run takes four (STOCK.gci EXPORT.pdb ANLZ.EXT ANLZ.DAT)"
+
+# --only: WANTED holds the checks asked for and those that build what they need
+declare -A WANTED=()
+if [ ${#ONLY[@]} -gt 0 ]; then
+  names="$(python3 -I -B tools/gate_checks.py --with-needs "${ONLY[@]}")" || refuse "a name that --only gave is no check's"
+  for name in $names; do WANTED[$name]=1; done
+  echo "only ${ONLY[*]}; with what they need: ${#WANTED[@]} check(s)"
+fi
+
+# --- the gate VM's lock ----------------------------------------------------------------------------------------------
+
 # DECISIONS Q165: the gate VM also hosts the CDJ emulator, never beside a gate run (the timed and RAM legs need the
 # machine; tools/gatevm/README.md). Where the VM's lock is installed, this run holds it from here to its end, on
 # descriptor 9: the one `vm-exclusive gate` hands down (VM_EXCLUSIVE_HELD=gate and the lock file on 9), else its own,
@@ -29,17 +119,43 @@ fi
 python3 -I tools/vm_quiet_check.py; vmq=$?
 if [ $vmq = 75 ]; then echo "== refused (DECISIONS Q165): the gate VM is busy, this run does not hold its lock, or the entry scripts of the CDJ emulator are not patched (tools/vm_quiet_check.py, above): no leg ran =="; exit 75
 elif [ $vmq != 0 ]; then echo "== refused (DECISIONS Q165): tools/vm_quiet_check.py failed (exit $vmq, above): no leg ran =="; exit 75; fi
-ORIG="$(readlink -f "${1:?stock .gci}")"; PDB="$(readlink -f "${2:?export.pdb}")"
-EXT="$(readlink -f "${3:?ANLZ.EXT}")"; DAT="$(readlink -f "${4:?ANLZ.DAT}")"
-W=$(mktemp -d); fails=0; skips=0
-export PYTHONDONTWRITEBYTECODE=1; unset ASAN_OPTIONS UBSAN_OPTIONS TSAN_OPTIONS LSAN_OPTIONS MSAN_OPTIONS   # (test player 6h) no sanitizer option of the caller reaches a leg (each leg a subshell of this run): the leg after 6h's CPU leg pins it
-# the run must leave the tree as it found it (checked in §10): every build and test output goes to $W. logs/ is
-# excluded, since that is where a run's own output may be written, and so is ./.git, a directory or a worktree's file
-# (Addendum 56: version control's own files change under a `git status` or an editor during a run; they are not the tree).
-# For a tree without a .git the two lists are what they were before. release/manifest.sh computes the same hash.
-tree_sums(){ (cd "$ROOT" && find . -path ./.git -prune -o -not -path './logs/*' -printf '%y %m %p -> %l\n' | LC_ALL=C sort &&
-              find . -path ./.git -prune -o -type f -not -path './logs/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum); }
+
+# --- the inputs and the work folder ----------------------------------------------------------------------------------
+
+ORIG="$(readlink -f "${1:-}")"
+PDB="$(readlink -f "${2:-}")"
+EXT="$(readlink -f "${3:-}")"
+DAT="$(readlink -f "${4:-}")"
+W="$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXXXX")" || refuse "no work folder can be made in ${TMPDIR:-/tmp}"
+
+# the megabytes free where the work folder lies. On a full disk one check after the other fails, and none can write down why:
+# so a run that has too little room refuses at once
+room() { df -Pm "$W" | awk 'NR == 2 {print $4}'; }
+ROOM_NEEDED=7000                                      # a whole run writes 6,300 (measured in parts for release A64)
+[ ${#WANTED[@]} = 0 ] || ROOM_NEEDED=1000
+if [ "$(room)" -lt $ROOM_NEEDED ]; then
+  has="$(room)"
+  rm -rf "$W"
+  refuse "$has MB are free in ${TMPDIR:-/tmp}, and this run needs $ROOM_NEEDED (a failed run's folder there, gate.*, can go)"
+fi
+
+# what a program puts in "the temporary folder" goes into the work folder too, so that it leaves nothing outside it
+mkdir "$W/tmp" "$W/checks"
+export TMPDIR="$W/tmp"
+
+# the run must leave the tree as it found it (the check tree.unchanged). logs/ is left out, since a run's own output may
+# be written there, and so is .git, whose files change under a `git status`. release/manifest.sh makes the same list
+tree_sums() {
+  (
+    cd "$ROOT" &&
+    find . -path ./.git -prune -o -not -path './logs/*' -printf '%y %m %p -> %l\n' | LC_ALL=C sort &&
+    find . -path ./.git -prune -o -type f -not -path './logs/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+  )
+}
 tree_sums > "$W/tree.before"
+
+# --- the compilers ---------------------------------------------------------------------------------------------------
+
 ZIG="python3 -m ziglang cc"
 # -fwrapv on every cross-build: both audio decoders (libmad, dr_flac) compute on signed ints that overflow by design on
 # corrupt input (Addendum 41); -fwrapv makes that defined wrapping instead of UB. Harmless to correct code.
@@ -55,329 +171,2370 @@ X32="$ZIG -target x86-linux-musl -O2 -std=gnu11 -fwrapv"
 # the 10 libmad sources the player drives directly (no high-level decoder.c)
 MAD="src/mp3/bit.c src/mp3/fixed.c src/mp3/frame.c src/mp3/huffman.c src/mp3/layer12.c src/mp3/layer3.c src/mp3/stream.c src/mp3/synth.c src/mp3/timer.c src/mp3/version.c"
 MADO="bit fixed frame huffman layer12 layer3 stream synth timer version"
-# the cleared instrumentation image (docs/RELEASES.md): this tree must rebuild it byte for byte
-V2_SHA=e4af1e2f3e9c4b9ff776ab44ee603316a81d496a2d30f41a01d777d81f9b4aaa
-V3_SHA=5dd35a731c4ac9bc8b4d692cc2b6860ee568ee8d2c9a095efa80f87e9de0700d   # the add-on image (Addendum 50; rebuilt for release A62, Addendum 94)
-STOCK_SHA=d0983e3f34da41b7f80fc0355935639f7144dc7366fe0973eec08c24844ab630
-pass(){ echo "  PASS  $*"; }; fail(){ echo "  FAIL  $*"; fails=$((fails+1)); }
-skip(){ echo "  skip  $*"; skips=$((skips+1)); }
-# a skip of a leg SAFETY relies on is a failure unless this is a development run
-need(){ if [ "${MDJ_DEV:-0}" = 1 ]; then skip "$* (MDJ_DEV=1: not a release run)"; else fail "$* — a release run needs this leg (MDJ_DEV=1 allows the skip)"; fi; }
-# a player leg: skipped in an ordinary release run (which then clears only the instrumentation image), required with
-# MDJ_CLEAR=player
-pskip(){ if [ "${MDJ_CLEAR:-}" = player ] && [ "${MDJ_DEV:-0}" != 1 ]; then fail "$* — MDJ_CLEAR=player: a player image needs this leg"; else skip "$*"; fi; }
-# each check runs in a subshell: an `exit` inside one ends that check, never the whole run
-chk(){ if ( eval "$2" ) >"$W/out.txt" 2>&1; then pass "$1"; else fail "$1"; sed 's/^/        /' "$W/out.txt" | tail -5; fi; }
 
-echo "== 0. toolchain and inputs =="
-if [ "$(sha256sum "$ORIG" | cut -c1-64)" = "$STOCK_SHA" ]; then pass "the stock image is Gemini's 6.10 file (sha256 d0983e3f...)"
-else echo "  FAIL  $ORIG is not Gemini's stock 6.10 file: stopping here (every later step builds on it and runs its rc.local as root)"; rm -rf "$W"; exit 1; fi
-# the lock's legs (DECISIONS Q165) come after the stock file's check: should the check let the refusal leg's own run of
-# verify.sh through, that run stops there (its inputs are none) instead of running this leg again
-if [ "$(id -u)" = 0 ]; then vmq_want="vm_quiet_check selftest: 254 cases right"; vmx_want="test_gatevm: 76 cases right"
-else vmq_want="vm_quiet_check selftest: 253 cases right (not root: no process of another user can be planted)"
-  vmx_want="test_gatevm: 70 cases right (not root: install.sh and another user's run not tested)"; fi
-chk "tools/vm_quiet_check.py, run first above and again at the end (DECISIONS Q165: never the CDJ emulator beside a gate run on the gate VM): its selftest: 254 cases, counted as they run (253 when not root): the matching of programs and folders, on every program-and-folder pair the emulator's build started on the gate VM (2026-11-26), its two decks and its run-time folders, each in /home/* and in /root, and on folders and programs that are not the emulator's; the gate side's matching; the reading of /proc, on a fake one (a process whose program cannot be read seen by its folder, one whose folder cannot be read by its program, one with neither, this process's own, and an entry that is not a process left out); planted processes in a private footprint that no real check sees (one in each folder of that build, the two decks by their program, the DSP library's, the JIT cache's and the data folders, another user's deck when root, a command that only names them, a gate run, also with an option before its script); the emulator's entry scripts, on private clones (passed with all four carrying the line; refused, naming the script: the line missing, on line 3, with a trailing space or CRLF line ends, the first form left in beside it, plain or with the comment the gate VM's copy had, that commented form alone, another line naming vm-exclusive, no shebang, a script missing, a directory or a fifo (refused unread, at once), a symbolic link (to a device, to a patched script: not followed), one over 1 MiB; root's clone, another home's, the second clone of two, a clone that is a dangling link; also through main()); the lock: held only through a descriptor that holds it and VM_EXCLUSIVE_HELD=gate (refused: the variable alone, the other side's label, a descriptor of another file or of the lock another holds, a descriptor of the lock let go, which the check does not take again, a lock that is a dangling link or cannot be opened; never released), not installed, misconfigured, the extra lock (held, missing, never instead of the real one), MDJ_VM_LOCK ignored, a development run's environment (MDJ_DEV=1, MDJ_CLEAR, MDJ_REAL) still looked at; the ancestor test of vm-exclusive --holds cdj, on a fake /proc (the nearest ancestor holding the lock file's flock exclusive through an open file of its own and started with VM_EXCLUSIVE_HELD=cdj: seen two up, past one that cannot be read, past names that hold ') S 1 ('; not taken for one: without the caller's label cdj or a lock file, a shared flock, a POSIX lock, the lock file open but not held, another file's flock, a holder started as the gate, without the label or with gate first, a gate holder below a cdj one) and live through a Python hop that closes descriptor 9 (a launcher holding the lock: seen; one with it open while another holds it: not); main()'s exit codes in every mode (--ancestor-holds cdj 1 with no ancestor holding), also through the command line (a refusal there for the extra lock, or on the gate VM for its own lock first); verify.sh's own lock block and its reading of the check, on a private lock (taken exclusive for the whole run and recorded, reused from vm-exclusive gate; refused when held, when handed down by the other side, when the check refuses or fails); verify.sh's last leg (once in §10, before its verdict: this check, a FAIL when it refuses) and its leg for the installed copies (a pass when not installed or equal, a FAIL when a copy differs or is missing), each run through verify.sh's own chk; nothing left running. Not pinned: the real paths, /var/lib/mdj-vm and /usr/local/lib/mdj-vm, beyond verify.sh naming the same lock (only the gate VM has them; tools/gatevm/test_gatevm.py, which install.sh and a §0 leg run, holds vm-exclusive.sh and this check to them); the messages' wording, but for the reasons some cases name; the device in the lock's identity (no file of another device with the lock's inode number is planted); the ancestor test's limit of 64 ancestors; vm-exclusive.sh, install.sh and patch_emulator.sh (test_gatevm.py again); as a user, the check seeing other users' processes (no process of another user can be planted)." "python3 -I tools/vm_quiet_check.py --selftest > '$W/vmq.txt' 2>&1; r=\$?; cat '$W/vmq.txt'; [ \$r = 0 ] && [ \"\$(cat '$W/vmq.txt')\" = \"\$vmq_want\" ]"
-chk "verify.sh itself refuses before any leg while a lock it must test is held (DECISIONS Q165): an extra lock, MDJ_VM_EXTRA_LOCK, held by another (it can only add a refusal: the gate VM's own lock is never replaced or skipped); exit 75, its refusal line last, no section begun" "exec 7>'$W/vmq_extra.lock' && flock -n 7 && { MDJ_VM_EXTRA_LOCK='$W/vmq_extra.lock' bash ./verify.sh none none none none > '$W/vmq_run.txt' 2>&1; r=\$?; cat '$W/vmq_run.txt'; [ \$r = 75 ] && [ \"\$(tail -n 1 '$W/vmq_run.txt')\" = '== refused (DECISIONS Q165): the gate VM is busy, this run does not hold its lock, or the entry scripts of the CDJ emulator are not patched (tools/vm_quiet_check.py, above): no leg ran ==' ] && grep -q 'the extra lock .* (MDJ_VM_EXTRA_LOCK) is held by another' '$W/vmq_run.txt' && ! grep -q '^== [0-9]' '$W/vmq_run.txt'; }"
-chk "tools/gatevm/test_gatevm.py (DECISIONS Q165; in tools/gatevm/ since release A60, FINDINGS Addendum 87 §7: the public copy carries the whole gate): the lock's tools, each on a temporary copy with its paths moved: its cases: 76, counted as they run and pinned (70 when not root): vm-exclusive: usage 64 (6); not installed 69 (the lock, for both modes; the check); the command's exit code passes through (7 and 0); the command holds the lock (descriptor 9, VM_EXCLUSIVE_HELD); who names it; the second side is refused 75 and named, the same side too, and taken once free; a background child keeps the lock after the command ends, and frees it when it ends; --holds: 0 inside its own side (cdj, and gate), 1 inside the other, outside, for the variable alone, for a descriptor of the lock another holds and for another file on 9, and the lock still held after it; the other side's processes refused 75 (a gate run, an emulator build); a check that fails gives 69; as root, another user's emulator refused while root's gate run holds the lock. verify.sh end to end (a copy under a private name), its stock file a fifo that keeps it in its first leg: on its own it takes the lock, holds it while it runs (the emulator refused 75, who naming it) and frees it when it ends; inside vm-exclusive gate it goes on holding the lock handed down (who still vm-exclusive's); beside the emulator it refuses (75, its refusal line last, naming the holder); with the emulator's clone in its footprint, an entry script without the line, and one with the gate VM's commented first form left in, are refused (75, its refusal line last, the script named, no section begun). patch_emulator.sh, the line taken from tools/vm_quiet_check.py: --check fails before; the patch puts the line second, takes the first form out, keeps bodies and modes; --check passes after; a second patch changes nothing; a script that lost its line, one that still carries the first form alone, and a stray earlier line, are found by --check and patched; a missing script and one without a shebang give 66, nothing patched; usage 64; the scripts as the gate VM had them (their first three lines as recorded there, the commented first form on line 2), as its failed patch left them (that line on line 3), and a comment naming vm-exclusive: found by --check, and every other line naming vm-exclusive taken out; a patcher without the check, or given a line that does not name vm-exclusive, gives 69 in both modes, nothing changed; the line at work: the script re-runs itself holding the lock as cdj, is refused while the gate holds it (also with VM_EXCLUSIVE_HELD=cdj alone), runs as it is inside the emulator's own lock, is refused when started inside a gate run, and keeps its arguments across the re-run (one with a space, an empty one, a glob, an option); through a Python launcher's subprocess, which closes descriptor 9, an entry script started by another runs as cdj, holding the lock through the process it descends from (arguments kept), while a gate run is refused 75 naming the outer script, and ends 0 with the lock free after it; refused 75 instead: VM_EXCLUSIVE_HELD=cdj set after a Python hop inside a gate run, and an ancestor with the lock open but not holding it while the gate holds it; through a Python hop --holds gate gives 1 under the gate's lock and under the emulator's, --holds cdj 1 when the hop drops the variable and 0 under the emulator's lock. install.sh (as root): a fresh install (owners 0:0, modes, the copies); an earlier install moved (the folder and the lock file the user's, who a link): the lock file kept, the link replaced, its target untouched; refused 75 while the lock is held, nothing changed; nothing installed when the tests fail; refused when not root. Nothing left running. Not pinned: the real paths themselves (only the gate VM has them; each copy is made by replacing them, and a script that no longer names one fails here); the gate VM's scripts beyond their first three lines (their bodies here stand in for the rest); as a user, install.sh and another user's emulator." "python3 -I tools/gatevm/test_gatevm.py > '$W/vmx.txt' 2>&1; r=\$?; cat '$W/vmx.txt'; [ \$r = 0 ] && [ \"\$(cat '$W/vmx.txt')\" = \"\$vmx_want\" ]"
-chk "where the gate VM's lock is installed (/usr/local/lib/mdj-vm), its copies of the check and of vm-exclusive, which the emulator's side runs, are this tree's tools/vm_quiet_check.py and tools/gatevm/vm-exclusive.sh (after a change: sudo sh tools/gatevm/install.sh)" "[ ! -e /usr/local/lib/mdj-vm ] || { cmp /usr/local/lib/mdj-vm/vm_quiet_check.py tools/vm_quiet_check.py && cmp /usr/local/bin/vm-exclusive tools/gatevm/vm-exclusive.sh; }"
-chk "zig 0.17.0 (clang 22.1.8): the compiler the released ARM binaries came from (the cross-build is deterministic)" "[ \"\$(python3 -m ziglang version)\" = 0.17.0 ]"
-chk "the stock rootfs unpacks with the kernel's own code (firmware/extract_rootfs.sh: Linux 2.6.31 unpack_to_rootfs)" "bash firmware/extract_rootfs.sh '$ORIG' '$W/stockroot'"
+# --- the images' pins ------------------------------------------------------------------------------------------------
+
+# the cleared images (docs/RELEASES.md): this tree must rebuild them byte for byte
+V2_SHA=e4af1e2f3e9c4b9ff776ab44ee603316a81d496a2d30f41a01d777d81f9b4aaa
+V3_SHA=f96eb97de93d5e0a8eac2865d7745af6474056c138dd75c5fd5e8ea9f045095d   # the add-on image (Addendum 50; rebuilt for release A65, Addendum 110)
+STOCK_SHA=d0983e3f34da41b7f80fc0355935639f7144dc7366fe0973eec08c24844ab630
+
+# --- the functions of a check (the selftests of this script and of tools/vm_quiet_check.py read this part, to its end) ---
+
+fails=0
+skips=0
+RAN=()                    # the checks that ran, in order
+TOOK=()                   # "SECONDS NAME" of each
+CANNOT=()                 # why checks could not run here: what `need` and `pskip` said
+HEADING=""                # a section's heading that is not printed yet
+AT_ONCE=1                 # how many checks run side by side (side_by_side, below)
+LOADAVG=/proc/loadavg     # how busy this machine is
+UNTOLD=()                 # NAME TITLE of the checks that run side by side and are not told yet
+
+pass() { echo "  PASS  $*"; }
+
+fail() {
+  echo "  FAIL  $*"
+  fails=$((fails+1))
+}
+
+skip() {
+  echo "  skip  $*"
+  skips=$((skips+1))
+}
+
+# why checks could not run here is kept for the end, where each check must have run or be named by one of these lines. With --only
+# nothing more is said now: one that was not asked for is no matter, and one that was is told at the end (then this returns 0)
+cannot_here() {
+  CANNOT+=("$1")
+  [ ${#WANTED[@]} -gt 0 ]
+}
+
+# what SAFETY relies on cannot run here: a failure, a skip in a development run only
+need() {
+  cannot_here "$*" && return
+  if [ "${MDJ_DEV:-0}" = 1 ]; then
+    skip "$* (MDJ_DEV=1: not a release run)"
+  else
+    fail "$* — a release run needs this check (MDJ_DEV=1 allows the skip)"
+  fi
+}
+
+# a player check cannot run here: a skip in an ordinary release run, which then clears only the instrumentation image, and
+# a failure with MDJ_CLEAR=player
+pskip() {
+  cannot_here "$*" && return
+  if [ "${MDJ_CLEAR:-}" = player ] && [ "${MDJ_DEV:-0}" != 1 ]; then
+    fail "$* — MDJ_CLEAR=player: a player image needs this check"
+  else
+    skip "$*"
+  fi
+}
+
+# whether the check NAME runs in this call
+wanted() { [ ${#WANTED[@]} = 0 ] || [ -n "${WANTED[$1]:-}" ]; }
+
+# whether the check NAME ran, for a line that shows what it left
+ran() { [[ " ${RAN[*]} " == *" $1 "* ]]; }
+
+# a section's heading; with --only it is printed when one of its checks runs
+section() {
+  HEADING="$1"
+  [ ${#WANTED[@]} -gt 0 ] || say_heading
+}
+say_heading() {
+  [ -z "$HEADING" ] || echo "== $HEADING =="
+  HEADING=""
+}
+
+# microseconds since 1970
+now_us() { echo "${EPOCHREALTIME/[.,]/}"; }
+
+# one check: chk NAME "TITLE" "COMMAND"
+chk() {
+  wanted "$1" || return 0
+  say_heading
+  if [ "$AT_ONCE" -gt 1 ]; then
+    while [ "$(jobs -pr | wc -l)" -ge "$AT_ONCE" ]; do wait -n; done
+    run_check "$1" "$3" &
+    UNTOLD+=("$1" "$2")
+    return 0
+  fi
+  run_check "$1" "$3"
+  tell_check "$1" "$2"
+}
+
+# runs a check's command in a shell of its own: an `exit` in it ends that check, never the run. In $W/checks/NAME/ stay
+# began, whose time tells which files the check wrote; steps.txt, each step as the shell ran it, its values filled in;
+# out.txt, what it printed; code; took, in microseconds; and load, how busy the machine was (not of those side by side, which make it)
+run_check() {
+  local here="$W/checks/$1" began
+  mkdir -p "$here"
+  : > "$here/began"
+  began=$(now_us)
+  (
+    CHECK="$1"
+    exec {steps}> "$here/steps.txt"
+    BASH_XTRACEFD=$steps
+    PS4='+ '
+    set -x
+    eval "$2"
+  ) > "$here/out.txt" 2>&1
+  echo $? > "$here/code"
+  echo $(($(now_us) - began)) > "$here/took"
+  [ "$AT_ONCE" -gt 1 ] || cut -d ' ' -f 1 "$LOADAVG" > "$here/load"
+}
+
+# tells a check's result: one line with its seconds, its measured figure if it gave one, and for a failure the reason
+tell_check() {
+  local here="$W/checks/$1" text="$1: $2" code took load
+  RAN+=("$1")
+  code=$(cat "$here/code" 2> /dev/null)
+  if [ -z "$code" ]; then
+    fail "$text: its result could not be written into $W, which has $(room) MB free"
+    return
+  fi
+  took=$(cat "$here/took" 2> /dev/null)
+  took="$((took / 1000000)).$((took / 100000 % 10))"
+  TOOK+=("$took $1")
+  [ ! -s "$here/figure" ] || text="$text: $(cat "$here/figure")"
+  if [ "$code" = 0 ]; then
+    pass "$text ($took s)"
+  else
+    fail "$text ($took s)"
+    python3 -I -B "$ROOT/tools/gate_why.py" "$W" "$1" "$PDB" 2>&1 | sed 's/^/        /'
+    load=$(cat "$here/load" 2> /dev/null)
+    if [ "${load%%.*}" -ge "$(nproc)" ] 2> /dev/null; then
+      echo "        this machine was busy: a load of $load on $(nproc) processor(s). A check about time itself can fail for that alone: ask it again by itself (--only $1)"
+    fi
+  fi
+}
+
+# what a program says into a pipe, kept in the check's folder for when it fails: PROGRAM | kept | grep -q WORDS
+# (tee runs by itself: the pipe ends when its reader has what it wants, also where the program left a child behind that holds
+# its output open. A pipe's verdict is its reader's: a program that says the words and then crashes passes. So a new check writes
+# PROGRAM > FILE && grep ... FILE)
+kept() { tee "$W/checks/$CHECK/said.$EPOCHREALTIME" <&0 & }
+
+# a measured check says its figure: it stands behind the title, in the PASS and in the FAIL line
+figure() { echo "$*" > "$W/checks/$CHECK/figure"; }
+
+# says FILE LINE: a checker's last line is this one, word for word. The sizes of its lists of exceptions and the number of its
+# planted mistakes stand in it, so that no list grows and no selftest shrinks without a change in this script; and in the log,
+# as the check's figure
+says() {
+  local last
+  last="$(tail -1 "$1")"
+  if [ "$last" != "$2" ]; then
+    echo "it ends with:  $last"
+    echo "pinned here:   $2"
+    return 1
+  fi
+  figure "${2#*: }"
+}
+
+# the checks from here to one_by_one run side by side, as many at once as there are processors, and memory for them
+# (MB: what the largest takes); they are told in their order
+side_by_side() {
+  local mb="$1" free
+  free=$(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
+  AT_ONCE=$((${free:-0} / 1024 / mb))
+  [ "$AT_ONCE" -le "$(nproc)" ] || AT_ONCE=$(nproc)
+}
+one_by_one() {
+  local i
+  wait
+  AT_ONCE=1
+  for ((i = 0; i < ${#UNTOLD[@]}; i += 2)); do tell_check "${UNTOLD[i]}" "${UNTOLD[i+1]}"; done
+  UNTOLD=()
+}
+
+# --- what several checks use ----------------------------------------------------------------------------------------
+
+# words N: the N facts that player/tests/testdata/source_words.txt has under this check's name hold in the player's source, asked word
+# by word: its layout and its notes are nothing to them
+words() {
+  if ! python3 -I -B "$ROOT/player/tests/source_words.py" "$CHECK" > "$W/checks/$CHECK/words" 2>&1; then
+    cat "$W/checks/$CHECK/words"
+    return 1
+  fi
+  says "$W/checks/$CHECK/words" "SOURCE WORDS RIGHT: $1 fact(s)"
+}
+
+# a Python script that may write no file and start no program: it ends with 97 where it tries
+nowrite() {
+  python3 -I -B -c 'import os,runpy,sys; W=os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND; sys.addaudithook(lambda e,a: (os.write(2,("nowrite: it opens a file to write, or starts a program: %s %s\n"%(e,a[0])).encode()),os._exit(97)) if (e=="open" and isinstance(a[2],int) and a[2]&W) or e in ("subprocess.Popen","os.system","os.exec","os.fork","os.forkpty","os.posix_spawn") else None); sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")' "$@"
+}
+
+# every file of the player is on player/README.md, in the words that it has for itself (player/gen/mkreadme.py writes that list)
+docs_player_files() {
+  (cd player && python3 -I -B gen/mkreadme.py --check)
+}
+
+# every firmware/ and tools/ script has its row in README.md
+docs_tools() {
+  local f missing=""
+  for f in $(ls firmware/*.py firmware/*.sh tools/*.py 2>/dev/null); do
+    grep -q "$(basename "$f")" README.md || missing="$missing $f"
+  done
+  [ -z "$missing" ] || { echo "not in README.md:$missing"; return 1; }
+}
+
+# whether this tree is the public copy, by the marks of release/check_pins.py: what that copy leaves out is not here, and what it alone
+# has at its top is
+public_copy() {
+  local left_out
+  for left_out in STATUS.md HANDOVER.md docs/DECISIONS.md maint; do
+    [ ! -e "$ROOT/$left_out" ] || return 1
+  done
+  [ -f "$ROOT/THIRD-PARTY.md" ]
+}
+
+# no file, folder or link was added, changed or removed since the run began
+tree_unchanged() {
+  tree_sums > "$W/tree.after"
+  cmp -s "$W/tree.before" "$W/tree.after" && return 0
+  echo "the run changed the tree:"
+  diff "$W/tree.before" "$W/tree.after" | grep '^[<>]' | head -10
+  return 1
+}
+
+# --- the measured checks: exact ARMv5 instructions under qemu-arm ----------------------------------------------------
+
+# (cpu_bench and brbench built with symbols: the checks cost.build and cost.library_build. FINDINGS Addendum 29)
+
+# the instructions of one run of a bench, its start included: count BENCH ARGUMENTS
+count() { bash bench/armcount.sh "$W/$1.armv5" "${@:2}" | head -1 | awk '{print $4}'; }
+
+# whether each argument is a count, digits alone: a bench that did not run gives none, and that is a failure
+are_counts() {
+  local n
+  for n in "$@"; do
+    case "$n" in
+      ''|*[!0-9]*)
+        echo "no count: '$n'"
+        return 1
+        ;;
+    esac
+  done
+}
+
+# the 256-frame audio periods of one run of cpu_bench, split at cpu_bench_mark() in the emulator's log (bench/periodmax.c):
+# prints "PERIODS LARGEST MEAN", the last two in instructions, and nothing when it could not count them
+periods() {
+  local mark
+  mark=$(nm "$W/cpu_bench_sym.armv5" | awk '$3 == "cpu_bench_mark" {print $1}')
+  [ -n "$mark" ] || return 1
+  qemu-arm-static -d exec,nochain,in_asm -D /dev/fd/3 "$W/cpu_bench_sym.armv5" "$@" 3>&1 > /dev/null 2> /dev/null |
+    "$W/periodmax" "$mark" |
+    sed -n 's/^periods \([0-9]*\), largest \([0-9]*\) instructions (period [0-9]*), mean \([0-9]*\)$/\1 \2 \3/p'
+}
+
+# the deck as the player renders it, through a window made by hand: deck_periods PERIODS ARGUMENTS OF keylock_deck. It sets
+# LARGEST, the largest period, MEAN, and SECOND, the instructions a second; a run without PERIODS periods fails
+deck_periods() {
+  local n
+  read -r n LARGEST MEAN <<< "$(periods keylock_deck "${@:2}")"
+  are_counts "$n" "$LARGEST" "$MEAN" || return 1
+  [ "$n" = "$1" ] || return 1
+  SECOND=$((MEAN * 44100 / 256))
+}
+
+cost_no_soft_float() {
+  $ZIG -target arm-linux-musleabi -mcpu=arm926ej_s -Os -std=gnu11 -Isrc -c -o "$W/audit.o" tests/arm_audit.c || return 1
+  python3 - "$W/audit.o" <<'PY' > "$W/soft_float.txt" || return 1
+import sys, lief
+b = lief.parse(sys.argv[1])
+und = sorted({s.name for s in b.symbols if s.shndx == 0 and s.name.startswith("__aeabi")})
+fl = [s for s in und if s.startswith(("__aeabi_d", "__aeabi_f", "__aeabi_i2", "__aeabi_ui2", "__aeabi_l2", "__aeabi_ul2"))]
+print("helpers needed by the headers (tests/arm_audit.c):", ", ".join(und) if und else "none")
+sys.exit(1 if fl else 0)
+PY
+  figure "$(cat "$W/soft_float.txt")"
+}
+
+cost_deck_frame() {
+  local none ten frame
+  none=$(count cpu_bench_sym ui "$EXT" "$DAT" "$PDB" 0)
+  ten=$(count cpu_bench_sym ui "$EXT" "$DAT" "$PDB" 10)
+  are_counts "$none" "$ten" || return 1
+  frame=$(((ten - none) / 10))
+  echo "$frame" > "$W/cost_deck_frame.txt"
+  figure "$frame ARM instructions a frame"
+  [ "$frame" -gt 0 ] && [ "$frame" -le 1000000 ]
+}
+
+cost_panel_copy() {
+  local none ten deck copy
+  none=$(FLIP=1 count cpu_bench_sym ui "$EXT" "$DAT" "$PDB" 0)
+  ten=$(FLIP=1 count cpu_bench_sym ui "$EXT" "$DAT" "$PDB" 10)
+  deck=$(cat "$W/cost_deck_frame.txt")
+  are_counts "$none" "$ten" "$deck" || return 1
+  copy=$(((ten - none) / 10 - deck))
+  figure "$copy ARM instructions a frame"
+  [ "$copy" -gt 0 ] && [ "$copy" -le 600000 ]
+}
+
+cost_master_tempo() {
+  local none one second
+  none=$(count cpu_bench_sym keylock 0)
+  one=$(count cpu_bench_sym keylock 1)
+  are_counts "$none" "$one" || return 1
+  second=$((one - none))
+  echo "$second" > "$W/cost_master_tempo.txt"
+  figure "$second ARM instructions a second of audio"
+  [ "$second" -gt 0 ] && [ "$second" -le 60000000 ]
+}
+
+cost_master_tempo_192k() {
+  local none one plain second
+  none=$(count cpu_bench_sym keylock 0 192000)
+  one=$(count cpu_bench_sym keylock 1 192000)
+  plain=$(cat "$W/cost_master_tempo.txt")
+  are_counts "$none" "$one" "$plain" || return 1
+  second=$((one - none))
+  figure "$second ARM instructions a second, $plain at 44.1 kHz"
+  [ "$second" -ge $((plain * 95 / 100)) ] && [ "$second" -le $((plain * 105 / 100)) ]
+}
+
+# the last run, the library's own order with the whole search in one period, shows that the measure sees an unspread search
+cost_tempo_periods() {
+  local tempo n largest mean found="" whole
+  for tempo in 66847 69468 61604; do                         # +2, +6 and -6 %
+    read -r n largest mean <<< "$(periods keylock_periods $tempo 2)"
+    are_counts "$n" "$largest" || return 1
+    found="$found $largest"
+    [ "$n" = 344 ] && [ "$largest" -gt 0 ] && [ "$largest" -le 1000000 ] || return 1
+  done
+  read -r n whole mean <<< "$(periods keylock_periods 69468 2 0)"
+  are_counts "$whole" || return 1
+  figure "$found ARM instructions, $whole in the library's order"
+  [ "$whole" -gt 2000000 ]
+}
+
+cost_mp3() {
+  local none two second
+  none=$(count cpu_bench_sym decode tests/testdata/synth_caseD_lame.mp3 0)
+  two=$(count cpu_bench_sym decode tests/testdata/synth_caseD_lame.mp3 2)
+  are_counts "$none" "$two" || return 1
+  second=$(((two - none) / 2))
+  figure "$second ARM instructions a second of audio"
+  [ "$second" -gt 0 ] && [ "$second" -le 30000000 ]
+}
+
+cost_flac() {
+  local none two second
+  none=$(count cpu_bench_sym decode tests/testdata/synth_src.flac 0)
+  two=$(count cpu_bench_sym decode tests/testdata/synth_src.flac 2)
+  are_counts "$none" "$two" || return 1
+  second=$(((two - none) / 2))
+  figure "$second ARM instructions a second of audio"
+  [ "$second" -gt 0 ] && [ "$second" -le 15000000 ]
+}
+
+cost_flac_192k() {
+  local none one second
+  ffmpeg -v error -y -i tests/testdata/synth_src.wav \
+    -af "aresample=192000,aformat=sample_fmts=dbl,aeval=val(0)+0.00003*(2*random(0)-1)|val(1)+0.00003*(2*random(1)-1):c=same" \
+    -c:a flac -compression_level 8 -sample_fmt s32 -bits_per_raw_sample 24 "$W/f192.flac" || return 1
+  none=$(count cpu_bench_sym decode "$W/f192.flac" 0)
+  one=$(count cpu_bench_sym decode "$W/f192.flac" 1)
+  are_counts "$none" "$one" || return 1
+  second=$((one - none))
+  figure "$second ARM instructions a second of audio"
+  [ "$second" -gt 0 ] && [ "$second" -le 60000000 ]
+}
+
+# keylock_deck TEMPO MASTER_TEMPO SECONDS EVENT: event 0 plays on, 1 is a hot cue every second, 2 a jump into a cue's
+# pre-roll and back, 3 a pause, 4 the clock at 1.0 from a fraction of a frame, the control that costs the per-frame path
+cost_tempo_window() {
+  local at6 at6_most at2 at2_most hot_most roll_most paused paused_plain control control_most
+  deck_periods 172 6 1 1 0 || return 1
+  at6=$SECOND at6_most=$LARGEST
+  deck_periods 172 2 1 1 0 || return 1
+  at2=$SECOND at2_most=$LARGEST
+  deck_periods 344 6 1 2 1 || return 1
+  hot_most=$LARGEST
+  deck_periods 344 6 1 2 2 || return 1
+  roll_most=$LARGEST
+  deck_periods 172 6 1 1 3 || return 1
+  paused=$SECOND
+  deck_periods 172 6 0 1 3 || return 1
+  paused_plain=$SECOND
+  deck_periods 172 6 1 1 4 || return 1
+  control=$SECOND control_most=$LARGEST
+  figure "at +6 % $at6 and at +2 % $at2 ARM instructions a second, the largest period $at6_most and $at2_most;" \
+    "hot cues $hot_most, the pre-roll $roll_most; paused $paused a second, $paused_plain without the keylock;" \
+    "the control $control a second, its largest period $control_most"
+  [ "$at6" -le 45000000 ] && [ "$at2" -le 45000000 ] &&
+    [ "$at6_most" -le 500000 ] && [ "$at2_most" -le 500000 ] &&
+    [ "$hot_most" -le 500000 ] && [ "$roll_most" -le 500000 ] &&
+    [ "$paused" -le 1000000 ] && [ "$paused" -le $((2 * paused_plain)) ] &&
+    [ "$control" -ge 50000000 ] && [ "$control_most" -ge 1000000 ]
+}
+
+# event 7: the deck paused in CDJ mode after 1 s of play, its 13 CD frames over and over; event 0: playing on
+cost_pause() {
+  local plays paused paused_most mt_plays mt_paused mt_paused_most
+  deck_periods 172 6 0 1 0 || return 1
+  plays=$SECOND
+  deck_periods 172 6 0 1 7 || return 1
+  paused=$SECOND paused_most=$LARGEST
+  deck_periods 172 6 1 1 0 || return 1
+  mt_plays=$SECOND
+  deck_periods 172 6 1 1 7 || return 1
+  mt_paused=$SECOND mt_paused_most=$LARGEST
+  figure "paused $paused ARM instructions a second, playing $plays; with MASTER TEMPO $mt_paused and $mt_plays;" \
+    "the largest period $paused_most and $mt_paused_most"
+  [ "$paused" -le $((plays * 105 / 100)) ] && [ "$mt_paused" -le $((mt_plays * 105 / 100)) ] &&
+    [ "$mt_paused_most" -le 500000 ] && [ "$paused_most" -le 200000 ] &&
+    [ "$paused" -ge $((plays / 2)) ]
+}
+
+# event 8: a 0.1 s loop repeating with the dip; event 9: the same loop, 4,000 frames long, too short for a dip. At least 300
+# instructions a period more: the measure sees the dip
+cost_loop_dip() {
+  local dip dip_most hard hard_most mt_dip mt_dip_most mt_hard mt_hard_most
+  deck_periods 172 6 0 1 8 || return 1
+  dip=$MEAN dip_most=$LARGEST
+  deck_periods 172 6 0 1 9 || return 1
+  hard=$MEAN hard_most=$LARGEST
+  deck_periods 172 6 1 1 8 || return 1
+  mt_dip=$MEAN mt_dip_most=$LARGEST
+  deck_periods 172 6 1 1 9 || return 1
+  mt_hard=$MEAN mt_hard_most=$LARGEST
+  figure "a period on average $dip ARM instructions with the dip, $hard without; with MASTER TEMPO $mt_dip and $mt_hard;" \
+    "the largest $dip_most and $mt_dip_most, $hard_most and $mt_hard_most"
+  [ "$dip" -ge $((hard + 300)) ] && [ "$dip" -le $((hard * 102 / 100)) ] &&
+    [ "$mt_dip" -le $((mt_hard * 102 / 100)) ] &&
+    [ "$dip_most" -le $((hard_most + 20000)) ] && [ "$mt_dip_most" -le $((mt_hard_most + 20000)) ]
+}
+
+# event 10: a 4,000-frame loop set every 0.4 s around the playhead and halved with its end 1,000 frames behind it, which
+# makes the deck jump; event 11: its end 1,000 frames ahead, no jump. At tempo 0 the jump's cost stands out; at least 2,000
+# instructions more: the measure sees the jump
+cost_halving() {
+  local jump_most control_most
+  deck_periods 172 0 0 1 10 || return 1
+  jump_most=$LARGEST
+  deck_periods 172 0 0 1 11 || return 1
+  control_most=$LARGEST
+  figure "the largest period $jump_most ARM instructions with the jump, $control_most without"
+  [ "$jump_most" -ge $((control_most + 2000)) ] && [ "$jump_most" -le $((control_most + 20000)) ]
+}
+
+# event 12: event 10 with QUANTIZE on and a 120 BPM grid, so that the jump lands in phase; the bench's own count says that
+# its two jumps were armed to (event 12) and that event 10's were not
+cost_halving_in_phase() {
+  local plain_most control_most phase_most
+  deck_periods 172 0 0 1 10 || return 1
+  plain_most=$LARGEST
+  deck_periods 172 0 0 1 11 || return 1
+  control_most=$LARGEST
+  deck_periods 172 0 0 1 12 || return 1
+  phase_most=$LARGEST
+  figure "the largest period $phase_most ARM instructions landing in phase, $plain_most not in phase, $control_most without a jump"
+  [ "$(halvings_say 10 'keylock_deck: 2 halvings, 0 of them jumps landing in phase')" = 1 ] &&
+    [ "$(halvings_say 12 'keylock_deck: 2 halvings, 2 of them jumps landing in phase')" = 1 ] &&
+    [ "$phase_most" -ge $((control_most + 2000)) ] && [ "$phase_most" -le $((control_most + 20000)) ] &&
+    [ "$phase_most" -le $((plain_most + 1000)) ]
+}
+halvings_say() { qemu-arm-static "$W/cpu_bench_sym.armv5" keylock_deck 0 0 1 "$1" 2> /dev/null | grep -cx "$2"; }
+
+# brbench's own line, read outside the counter, which drops it and the exit code: a bench that did nothing fails
+brbench_says() { qemu-arm-static "$W/brbench_sym.armv5" "${@:2}" 2>&1 | grep -qE "^brbench: $1\$"; }
+
+cost_library_sort() {
+  local load both sort
+  load=$(count brbench_sym load "$W/big4000.pdb")
+  both=$(count brbench_sym sort "$W/big4000.pdb")
+  are_counts "$load" "$both" || return 1
+  sort=$((both - load))
+  figure "$sort ARM instructions"
+  [ "$sort" -ge 5000000 ] && [ "$sort" -le 30000000 ] &&
+    brbench_says 'sort: 4000 tracks by title' sort "$W/big4000.pdb"
+}
+
+cost_library_load() {
+  local many one load
+  many=$(count brbench_sym load "$W/bignames.pdb")
+  one=$(count brbench_sym load "$W/big1.pdb")
+  are_counts "$many" "$one" || return 1
+  load=$((many - one))
+  figure "$load ARM instructions"
+  [ "$load" -ge 20000000 ] && [ "$load" -le 70000000 ] &&
+    brbench_says 'load: 4000 tracks, .*' load "$W/bignames.pdb" &&
+    brbench_says 'load: 1 tracks, .*' load "$W/big1.pdb"
+}
+
+cost_playlist_frame() {
+  local none ten frame
+  none=$(count brbench_sym frames "$W/bigpl.pdb" 1 0)
+  ten=$(count brbench_sym frames "$W/bigpl.pdb" 1 10)
+  are_counts "$none" "$ten" || return 1
+  frame=$(((ten - none) / 10))
+  figure "$frame ARM instructions a frame"
+  [ "$frame" -ge 100000 ] && [ "$frame" -le 1000000 ] &&
+    brbench_says '10 frames of the browser \(the playlists\), 4000 tracks, 256 playlists, .*' frames "$W/bigpl.pdb" 1 10
+}
+
+cost_browser_frame() {
+  local none ten frame
+  none=$(count brbench_sym frames "$W/big4000.pdb" 0 0)
+  ten=$(count brbench_sym frames "$W/big4000.pdb" 0 10)
+  are_counts "$none" "$ten" || return 1
+  frame=$(((ten - none) / 10))
+  figure "$frame ARM instructions a frame"
+  [ "$frame" -ge 100000 ] && [ "$frame" -le 700000 ] &&
+    brbench_says '10 frames of the browser \(the tracks\), 4000 tracks, .*' frames "$W/big4000.pdb" 0 10
+}
+
+# --- the checks -----------------------------------------------------------------------------------------------------
+
+section "0. toolchain and inputs"
+[ ${#WANTED[@]} -gt 0 ] || echo "        the locale is C, whatever the caller's; every file goes into $W"
+
+# a wrong input ends the run at once: every later check builds on them, and some run the stock file's rc.local as root
+stop_here() {
+  echo "== stopped: $*: stopping here =="
+  [ $KEEP = 1 ] || rm -rf "$W"
+  exit 1
+}
+chk stock.image "the stock image is Gemini's 6.10 file (sha256 d0983e3f...)" \
+  "[ \"\$(sha256sum '$ORIG' | cut -c1-64)\" = $STOCK_SHA ]"
+[ $fails = 0 ] || stop_here "$ORIG is not Gemini's stock 6.10 file"
+chk stock.export "the export and the track's two analysis files are there" \
+  "[ -f '$PDB' ] && [ -f '$EXT' ] && [ -f '$DAT' ]"
+[ $fails = 0 ] || stop_here "EXPORT.pdb, ANLZ.EXT or ANLZ.DAT is missing"
+# the lock's own checks come after the stock file's: should the check let the run of verify.sh that vm_check.refuses makes
+# through, that run stops there (its inputs are none) instead of running this check again
+if [ "$(id -u)" = 0 ]; then
+  vmq_want="vm_quiet_check selftest: 254 cases right"
+  vmx_want="test_gatevm: 76 cases right"
+else
+  vmq_want="vm_quiet_check selftest: 253 cases right (not root: no process of another user can be planted)"
+  vmx_want="test_gatevm: 70 cases right (not root: install.sh and another user's run not tested)"
+fi
+chk vm_check.self "the gate VM's check (tools/vm_quiet_check.py) is right in every one of its cases" \
+  "TMPDIR=/tmp python3 -I tools/vm_quiet_check.py --selftest > '$W/vmq.txt' 2>&1;
+   r=\$?;
+   cat '$W/vmq.txt';
+   [ \$r = 0 ] &&
+   [ \"\$(cat '$W/vmq.txt')\" = \"\$vmq_want\" ]"
+chk vm_check.refuses "verify.sh refuses before any check while a lock it must test is held" \
+  "exec 7>'$W/vmq_extra.lock' &&
+   flock -n 7 &&
+   {
+     MDJ_VM_EXTRA_LOCK='$W/vmq_extra.lock' bash ./verify.sh none none none none > '$W/vmq_run.txt' 2>&1;
+     r=\$?;
+     cat '$W/vmq_run.txt';
+     [ \$r = 75 ] &&
+     [ \"\$(tail -n 1 '$W/vmq_run.txt')\" = '== refused (DECISIONS Q165): the gate VM is busy, this run does not hold its lock, or the entry scripts of the CDJ emulator are not patched (tools/vm_quiet_check.py, above): no leg ran ==' ] &&
+     grep -q 'the extra lock .* (MDJ_VM_EXTRA_LOCK) is held by another' '$W/vmq_run.txt' &&
+     ! grep -q '^== [0-9]' '$W/vmq_run.txt';
+   }"
+chk gate.self "a check that fails says why, one runs by itself, and no way of running clears more than a whole run" \
+  "python3 -I -B tools/test_gate.py '$W/gate_self' > '$W/gate_self.txt' 2>&1 &&
+   says '$W/gate_self.txt' 'GATE TESTS PASSED: 176 cases'"
+chk gate.names "every check has a name and a text of its own, none can be left out without a word, and nothing calls one by a line number" \
+  "python3 -I -B tools/gate_checks.py --check > '$W/gate_names.txt' 2>&1 &&
+   says '$W/gate_names.txt' 'GATE NAMES RIGHT: 3 checks may be left out without a word, 2 line numbers stay'"
+chk tests.all_run "every file of player/tests is run by something the gate runs, and so is every test elsewhere" \
+  "python3 -I -B tools/gate_checks.py --tests > '$W/gate_tests.txt' 2>&1 &&
+   says '$W/gate_tests.txt' 'TESTS ALL RUN: 6 files are for hand work'"
+chk gate_vm.tools "the gate VM's lock tools do what they should (tools/gatevm/test_gatevm.py)" \
+  "TMPDIR=/tmp python3 -I tools/gatevm/test_gatevm.py > '$W/vmx.txt' 2>&1;
+   r=\$?;
+   cat '$W/vmx.txt';
+   [ \$r = 0 ] &&
+   [ \"\$(cat '$W/vmx.txt')\" = \"\$vmx_want\" ]"
+chk gate_vm.installed "where the gate VM's lock is installed, its copies of the check and of vm-exclusive are this tree's" \
+  "[ ! -e /usr/local/lib/mdj-vm ] ||
+   {
+     cmp /usr/local/lib/mdj-vm/vm_quiet_check.py tools/vm_quiet_check.py &&
+     cmp /usr/local/bin/vm-exclusive tools/gatevm/vm-exclusive.sh;
+   }"
+chk tools.zig "zig 0.17.0 (clang 22.1.8), the compiler the released ARM binaries came from" \
+  "[ \"\$(python3 -m ziglang version)\" = 0.17.0 ]"
+chk stock.unpack "the stock rootfs unpacks with the kernel's own code" \
+  "bash firmware/extract_rootfs.sh '$ORIG' '$W/stockroot'"
 BBROOT="${CK_BUSYBOX_ROOT:-$W/stockroot}"
 if [ -n "${CK_BUSYBOX_ROOT:-}" ] && [ "${MDJ_DEV:-0}" != 1 ]; then
-  chk "CK_BUSYBOX_ROOT holds the stock image's own BusyBox, kobs-ng and libraries (SAFETY G3: the box's binaries, not stand-ins)" "cmp '$CK_BUSYBOX_ROOT/bin/busybox' '$W/stockroot/bin/busybox' && cmp '$CK_BUSYBOX_ROOT/usr/bin/kobs-ng' '$W/stockroot/usr/bin/kobs-ng' && diff -r '$CK_BUSYBOX_ROOT/lib' '$W/stockroot/lib' >/dev/null"
+  chk stock.busybox "CK_BUSYBOX_ROOT holds the stock image's own BusyBox, kobs-ng and libraries" \
+    "cmp '$CK_BUSYBOX_ROOT/bin/busybox' '$W/stockroot/bin/busybox' &&
+     cmp '$CK_BUSYBOX_ROOT/usr/bin/kobs-ng' '$W/stockroot/usr/bin/kobs-ng' &&
+     diff -r '$CK_BUSYBOX_ROOT/lib' '$W/stockroot/lib' >/dev/null"
 fi
-chk "qemu-arm-static present (the box's BusyBox, kobs-ng and our ARM builds run under it)" "command -v qemu-arm-static"
+chk tools.qemu "qemu-arm-static is here" \
+  "command -v qemu-arm-static"
 
-echo "== 1. no-brick gates (docs/SAFETY.md) =="
-chk "brick audit (C1-C5, D1): no NAND or memory device, no flash/UBI tool, no kobs-ng/regutil, no reboot, no never-send ioctl, no ROM-bit or fuse register and nothing of the kernel's fuse interface, no dd of= or /proc,/sys write, no global sync (in C: called, as a function pointer or in a macro, the syscall by name or by number in any spelling, a sync command string; none at all in the boot scripts), and in the shell scripts no function or alias named after a stock applet, builtin or binary, no eval, trap, source or dot command, no command word, no backslash outside quotes, no dmesg with an option, no cp, mv, ln, install or redirection into a bin directory, and no PATH but the stock one (as plainly written: a word split by quotes, one made by a glob or an expansion, and a write into a bin directory by other means are not seen: Addendum 58 §7 and its second review, S14 S19), in anything that runs on the unit; the logger passes its pinned rules; the panel driver's buffer (R9, Addendum 74, SAFETY D8: the path /dev/fbuf only in its one open line, its descriptor only on its pinned lines, every mmap anonymous or one of two pinned lines -- the panel driver's with the literal length 0x3FC00 at offset 0 -- and only ever called, no mremap, the flip's number only in its define and its name only there and in the pinned wrapper, makedev(252) only in the device check and a mknod of char 252 only on the checker's pinned stock-parity line, FBIOPAN_DISPLAY only in the pinned pan line, which refuses while that buffer is mapped, each pinned line exactly once; since test player 5 the stock kernel's wait for the panel's refresh, FBIO_WAITFORVSYNC, measured once at the start: its number only in its pinned assert, its name only there and in the pinned wrapper on fb0's descriptor with a pointer to 0 and only while that buffer is mapped, the wrapper called only on the one pinned line of the measurement, at most 12 waits, the first failure ending it, and since test player 6e (DECISIONS Q202: a refused measurement made again while no track plays) on the one pinned line of a retry's pass, at most 3 waits, the first failure ending it; as plainly written, a number built by arithmetic, a path built at run time from pieces that do not name it, a descriptor reached through /proc/self/fd (R7 refuses /proc paths), and a pinned line moved into another function or called more often are not seen) and no mxs_viim (R1: by path, alias or number; since Fable's second opinion on A59, its F1, every device number read as the code that makes the node reads it: makedev's in any C spelling, a mknod's as the box's BusyBox reads it, b, c or u and decimal with any leading zeros)" "python3 -I firmware/brick_audit.py > '$W/ba.txt' 2>&1 && grep -q '^brick audit: .*: BRICK AUDIT PASSED\$' '$W/ba.txt'"
-chk "the brick audit catches each of its 209 planted violations by the rule it breaks (both independent reviews' sets and the add-on block included: /sbin/reboot, kill -s TERM 1, killall init, ioctl numbers in any spelling or from argv, lower-case registers, device names pieced together, /proc,/sys writes through a variable, a helper or a constant, the settings UBIFS, Gemini's u and create_ubi.sh, pfiflash, pddcustomize, the kernel's fuse interface /sys/uid/otp however spelt, a flash tool / kobs-ng / reboot in mdj_addon.sh, a pidof function or alias, a [ function, eval, trap, source, the dot command and a PATH of their own in the boot scripts, a sync in mdj_checker.sh / checker_wrapper.sh / mdj_addon.sh, system of sync, an execl of /bin/sync, busybox sync and sh -c sync as constants, sync through a function pointer (also after a quote char literal) or a macro, syscall(0x24), syscall(36+0), a syscall split over two lines, a bin file moved away, relative and mid-path dot-segment targets, a trailing /sbin/.. kept as an arg in /sbin, a bin-write built inside a quoted string and reaching a shell by a pipe, a group, a function, an exec-redirect or a written file, and in the logger a cpufreq write, a write through kparams.txt's loop variable and a clock register written; since Addendum 74 (145 before) R9's and R1's 30 for the panel driver's buffer and mxs_viim: its one mapping with twice the length, a length from a variable or an offset (edited in place), a second mapping of the descriptor, the pinned mapping line repeated, the descriptor duplicated, a shared mapping of another descriptor, the node's path from the environment (also in the pinned line), from an option, pieced together and opened a second time, the device check loosened, the flip's name to the keyb wrapper, on the keyb descriptor and on fb0's descriptor, its number on the keyb descriptor, in the keyb block and in its define repointed at FB00 (R5), a pan of fb0 outside the pinned line and the pan's guard removed, another node made for the device, its path in a boot script, an mremap, mmap behind a macro alias, and mxs_viim by path, alias and number; since test player 5 (175 before) R9's and R5's 19 for the refresh's wait, FBIO_WAITFORVSYNC: a second call site and a second call of the wrapper (a wait every frame), a second wrapper, the pinned wrapper and the pinned measurement repeated, the wait on the keyb descriptor, through mdj_out_ioctl and through syscall(), its number in hex, in decimal and in the keyb block, and edited in place its asserted number, the wait sent to the panel driver's node, the wrapper's request made a blank, a blank added beside the wait on its line, its guard removed, its argument NULL, more than 12 waits, and going on past a failure; since Fable's second opinion on A59 (194 before, its F1 and F2) R1's and R9's 11 for the device numbers: mxs_viim's minor in hex and with a suffix, its major in hex, the MTD char major in hex, a char node by u and the numbers with leading zeros in a mknod (R1), a node made for the panel driver by mknod in a boot script, by u with a leading zero in the add-on block and from a C string, and the checker's pinned stock-parity line in another file and with more on it (R9); since test player 6e (205 before, FINDINGS Addendum 84; DECISIONS Q202) R9's 4 for a retry's pass: the pinned pass repeated, made from the player, and edited in place more than 3 waits a pass and going on past a failure ...), flags none of its 6 harmless boot-script lines (a bin path named in prose with no write verb or redirect, a cp source in a bin dir, a plain dmesg piped) and passes the clean tree" "python3 -I firmware/brick_audit.py --selftest > '$W/ba_self.txt' 2>&1 && grep -q '^BRICK AUDIT SELFTEST PASSED (209 plants, 6 harmless lines)\$' '$W/ba_self.txt'"
-chk "R2's list covers every flash, NAND and UBI tool the stock rootfs ships, found by name and by content (brick_audit.py --stockroot)" "python3 -I firmware/brick_audit.py --stockroot '$W/stockroot' > '$W/ba_root.txt' 2>&1 && grep -q '^stock rootfs: .*, STOCKROOT CHECK PASSED: all on R2.s list\$' '$W/ba_root.txt'"
-chk "the instrumentation rc.local (the stock one + firmware/instrument/mdj_logger.sh) passes static_rules.py: stock prefix unchanged, no \$(( )), no special-built-in redirection, stock applets only, regutil with one allowlisted literal address, kobs-ng only dump/extract, mtd0 only read, writes only into the report folder" "cat '$W/stockroot/etc/rc.d/rc.local' firmware/instrument/mdj_logger.sh > '$W/rc.local.instr' && python3 -I firmware/instrument/static_rules.py '$W/rc.local.instr' '$W/stockroot/etc/rc.d/rc.local'"
+section "1. no-brick gates (docs/SAFETY.md)"
+chk brick.audit "the brick audit: nothing that runs on the unit reaches NAND, the fuses, the ROM's bits, a reboot or a screen blank" \
+  "python3 -I firmware/brick_audit.py > '$W/ba.txt' 2>&1 &&
+   grep -q '^brick audit: .*: BRICK AUDIT PASSED\$' '$W/ba.txt'"
+chk brick.self "the brick audit catches each of its 209 planted violations by the rule it breaks" \
+  "python3 -I firmware/brick_audit.py --selftest > '$W/ba_self.txt' 2>&1 &&
+   grep -q '^BRICK AUDIT SELFTEST PASSED (209 plants, 6 harmless lines)\$' '$W/ba_self.txt'"
+chk brick.reach "the brick audit reads all the C that goes into the unit's five programs" \
+  "python3 -I firmware/audit_reach.py > '$W/reach.txt' &&
+   says '$W/reach.txt' 'AUDIT REACH RIGHT: the brick audit reads all the C of the unit'\''s 5 programs, but for 4 tables of numbers of libmad'\''s'"
+chk brick.reach_self "a file that a program takes in and the brick audit does not read is told by its name" \
+  "python3 -I firmware/audit_reach.py --selftest '$W/reach' > '$W/reach_self.txt' &&
+   says '$W/reach_self.txt' 'AUDIT REACH SELFTEST PASSED: 7 of 7'"
+chk brick.flash_tools "the brick audit's list covers every flash, NAND and UBI tool of the stock rootfs" \
+  "python3 -I firmware/brick_audit.py --stockroot '$W/stockroot' > '$W/ba_root.txt' 2>&1 &&
+   grep -q '^stock rootfs: .*, STOCKROOT CHECK PASSED: all on R2.s list\$' '$W/ba_root.txt'"
+chk logger.rules "the logger's rc.local passes its static rules" \
+  "cat '$W/stockroot/etc/rc.d/rc.local' firmware/instrument/mdj_logger.sh > '$W/rc.local.instr' &&
+   python3 -I firmware/instrument/static_rules.py '$W/rc.local.instr' '$W/stockroot/etc/rc.d/rc.local'"
 
-chk "the static rules catch each of 37 planted mutations of the logger by the rule it breaks (arithmetic, special built-in redirection, foreign or forbidden applets, regutil outside rr(), an rr call in regutil's two-argument write form (refused as a form: rr() passes only the address), a register outside the allowlist and one read twice (the ninth review's gate-3: the one regutil line, the rr form and the allowlist each have a rule id and plants of their own; not pinned (the narrow review's boot-2): the rr form's literal 8-hex address clause, which no plant tests alone (a form rule that takes any word, or lower-case hex, passes the selftest, the allowlist rule then catching the address), and the name's form, a label only (a name rule that takes any word passes it too); and the allowlist compared as a list, not a count (a count-only compare passes the selftest, and a register swapped for another is then caught only by test_logger.sh's argument check, leg 118)), kobs-ng init (also after a log call), mtd0 writes, /dev/mem, '..' into the settings UBIFS, cp or mkdir outside the report folder, \$( ) or \`...\` inside a log message, eval, env, time, nice or sh -c running another command, a sync too many, a clock register's rr call in the two-argument form and one outside the six (HW_CLKCTRL_RESET), a write to a scheduler setting, to cpufreq and through kparams.txt's loop variable, the start-only guard removed)" "python3 -I firmware/instrument/static_rules.py --selftest '$W/rc.local.instr' '$W/stockroot/etc/rc.d/rc.local' | grep -q 'STATIC RULES SELFTEST PASSED (37 mutations)'"
+chk logger.rules_self "the logger's static rules catch each of 37 planted mutations" \
+  "python3 -I firmware/instrument/static_rules.py --selftest '$W/rc.local.instr' '$W/stockroot/etc/rc.d/rc.local' | kept | grep -q 'STATIC RULES SELFTEST PASSED (37 mutations)'"
 
-chk "the v3 add-on rc.local (the stock one + firmware/addon/mdj_addon.sh) passes static_rules_addon.py: stock prefix unchanged, no \$(( )), and the block is the canonical dispatcher that only backgrounds mdj_checker.sh in add-on mode — no NAND device, no kobs-ng/regutil, no flash tool, no kill/reboot, no register, no write anywhere but /dev/null" "cat '$W/stockroot/etc/rc.d/rc.local' firmware/addon/mdj_addon.sh > '$W/rc.local.addon' && python3 -I firmware/addon/static_rules_addon.py '$W/rc.local.addon' '$W/stockroot/etc/rc.d/rc.local'"
-chk "the add-on static rules catch each of 13 planted mutations (arithmetic, an extra command, a mount, a kobs-ng call, a NAND write, a reboot, a regutil poke, a register constant, a settings-UBIFS write, the start-only guard removed, the stdio detach removed, a different exec target, the block saved with CRLF line ends)" "python3 -I firmware/addon/static_rules_addon.py --selftest '$W/rc.local.addon' '$W/stockroot/etc/rc.d/rc.local' | grep -q 'STATIC RULES (ADD-ON) SELFTEST PASSED (13 mutations)'"
+chk addon.rules "the add-on's rc.local passes its static rules" \
+  "cat '$W/stockroot/etc/rc.d/rc.local' firmware/addon/mdj_addon.sh > '$W/rc.local.addon' &&
+   python3 -I firmware/addon/static_rules_addon.py '$W/rc.local.addon' '$W/stockroot/etc/rc.d/rc.local'"
+chk addon.rules_self "the add-on's static rules catch each of 13 planted mutations" \
+  "python3 -I firmware/addon/static_rules_addon.py --selftest '$W/rc.local.addon' '$W/stockroot/etc/rc.d/rc.local' | kept | grep -q 'STATIC RULES (ADD-ON) SELFTEST PASSED (13 mutations)'"
 
-echo "== 2. ARMv5 cross-builds (musl static; deterministic) =="
+section "2. ARMv5 cross-builds (musl static; deterministic)"
 cd player
 mkdir -p "$W/arm"
-chk "the five binaries that go into images build: mdj_player (+libmad FPM_ARM), mdj_probe, mdj_netd, mdj_input_test, mdj_output_test" "$PLAYER_ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/mdj_player.armv5' src/mdj_player.c $MAD src/atomics_mt.c -lpthread && $ARM -o '$W/arm/mdj_probe.armv5' onbox/mdj_probe.c src/atomics_mt.c -lm && $ARM -o '$W/arm/mdj_netd.armv5' onbox/mdj_netd.c src/atomics.c -lm && $ARM -Isrc -o '$W/arm/mdj_input_test.armv5' onbox/mdj_input_test.c src/atomics.c -lm && $ARM -Isrc -o '$W/arm/mdj_output_test.armv5' onbox/mdj_output_test.c src/atomics.c -lm"
-chk "each is a static ARM EABI binary" "for t in mdj_player mdj_probe mdj_netd mdj_input_test mdj_output_test; do file '$W/arm/'\$t.armv5 | grep -q 'ARM.*statically linked' || exit 1; done"
-chk "a second build of each of the five is byte-identical (deterministic: an image's hash identifies its sources)" "$PLAYER_ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/mdj_player.again' src/mdj_player.c $MAD src/atomics_mt.c -lpthread && cmp '$W/arm/mdj_player.armv5' '$W/arm/mdj_player.again' && $ARM -o '$W/arm/mdj_probe.again' onbox/mdj_probe.c src/atomics_mt.c -lm && cmp '$W/arm/mdj_probe.armv5' '$W/arm/mdj_probe.again' && $ARM -o '$W/arm/mdj_netd.again' onbox/mdj_netd.c src/atomics.c -lm && cmp '$W/arm/mdj_netd.armv5' '$W/arm/mdj_netd.again' && $ARM -Isrc -o '$W/arm/mdj_input_test.again' onbox/mdj_input_test.c src/atomics.c -lm && cmp '$W/arm/mdj_input_test.armv5' '$W/arm/mdj_input_test.again' && $ARM -Isrc -o '$W/arm/mdj_output_test.again' onbox/mdj_output_test.c src/atomics.c -lm && cmp '$W/arm/mdj_output_test.armv5' '$W/arm/mdj_output_test.again'"
-for t in deck_test keylock_test ui_test cues_test jog_test resample_test sinc_table_test bigfont_test art_test mysetting_test ledproto_test hatch_test stick_test scratch_test sync_test link_test prolink_test plnet_test lib_test outclock_test atomics_test audio_safety_test display_safety_test ladder_test; do
-  chk "tests/$t.armv5 builds (static ARM EABI)" "$ARM -Isrc -o '$W/arm/$t.armv5' tests/$t.c src/atomics_mt.c -lm && file '$W/arm/$t.armv5' | grep -q 'ARM.*statically linked'"
+chk onbox.build "the five binaries that go into images build" \
+  "$PLAYER_ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/mdj_player.armv5' src/mdj_player.c $MAD src/atomics_mt.c -lpthread &&
+   $ARM -o '$W/arm/mdj_probe.armv5' onbox/mdj_probe.c src/atomics_mt.c -lm &&
+   $ARM -o '$W/arm/mdj_netd.armv5' onbox/mdj_netd.c src/atomics.c -lm &&
+   $ARM -Isrc -o '$W/arm/mdj_input_test.armv5' onbox/mdj_input_test.c src/atomics.c -lm &&
+   $ARM -Isrc -o '$W/arm/mdj_output_test.armv5' onbox/mdj_output_test.c src/atomics.c -lm"
+chk onbox.static "each of the five is a static ARM EABI binary" \
+  "for t in mdj_player mdj_probe mdj_netd mdj_input_test mdj_output_test; do
+     file '$W/arm/'\$t.armv5 | grep -q 'ARM.*statically linked' ||
+     exit 1;
+   done"
+chk onbox.again "a second build of each of the five is byte-identical" \
+  "$PLAYER_ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/mdj_player.again' src/mdj_player.c $MAD src/atomics_mt.c -lpthread &&
+   cmp '$W/arm/mdj_player.armv5' '$W/arm/mdj_player.again' &&
+   $ARM -o '$W/arm/mdj_probe.again' onbox/mdj_probe.c src/atomics_mt.c -lm &&
+   cmp '$W/arm/mdj_probe.armv5' '$W/arm/mdj_probe.again' &&
+   $ARM -o '$W/arm/mdj_netd.again' onbox/mdj_netd.c src/atomics.c -lm &&
+   cmp '$W/arm/mdj_netd.armv5' '$W/arm/mdj_netd.again' &&
+   $ARM -Isrc -o '$W/arm/mdj_input_test.again' onbox/mdj_input_test.c src/atomics.c -lm &&
+   cmp '$W/arm/mdj_input_test.armv5' '$W/arm/mdj_input_test.again' &&
+   $ARM -Isrc -o '$W/arm/mdj_output_test.again' onbox/mdj_output_test.c src/atomics.c -lm &&
+   cmp '$W/arm/mdj_output_test.armv5' '$W/arm/mdj_output_test.again'"
+for t in deck_test keylock_test ui_test cues_test jog_test resample_test sinc_table_test bigfont_test art_test \
+         mysetting_test ledproto_test hatch_test stick_test scratch_test sync_test link_test prolink_test plnet_test \
+         lib_test outclock_test atomics_test audio_safety_test display_safety_test ladder_test; do
+  chk "${t%_test}.build_arm" "tests/$t.c builds as a static ARM EABI binary" \
+    "$ARM -Isrc -o '$W/arm/$t.armv5' tests/$t.c src/atomics_mt.c -lm &&
+     file '$W/arm/$t.armv5' | grep -q 'ARM.*statically linked'"
 done
-chk "stream_test.armv5 builds (libmad FPM_ARM)" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/stream_test.armv5' tests/stream_test.c $MAD src/atomics_mt.c"
-chk "rq_table_test.armv5 builds (libmad's Layer III requantization table, computed at start-up since Addendum 55)" "$ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/rq_table_test.armv5' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c src/atomics_mt.c"
-chk "crc_table_test.armv5 builds (dr_flac's and libmad's CRC tables, computed at start-up)" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/crc_table_test.armv5' tests/crc_table_test.c src/atomics_mt.c"
+chk stream.build_arm "tests/stream_test.c builds for ARM (libmad FPM_ARM)" \
+  "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/stream_test.armv5' tests/stream_test.c $MAD src/atomics_mt.c"
+chk rq_table.build_arm "tests/rq_table_test.c builds for ARM" \
+  "$ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/rq_table_test.armv5' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c src/atomics_mt.c"
+chk crc_table.build_arm "tests/crc_table_test.c builds for ARM" \
+  "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/crc_table_test.armv5' tests/crc_table_test.c src/atomics_mt.c"
 cd "$ROOT"
 
-echo "== 3. firmware images (firmware/) =="
-chk "SB v2 unpack + repack of stock is byte-identical; an edited section round-trips; a plain-sum checksum and a stale trailer are refused (sbv2_pack --selftest)" "python3 -I firmware/sbv2_pack.py '$ORIG' --selftest"
-chk "the image tooling fails closed (firmware/test_firmware.py, its 40 checks pinned): a non-stock input is refused; verify() catches ROM-valid changes outside the initramfs and a changed header; the cpio is read the way the kernel reads it; a build that fails verification writes nothing; the stock file is never overwritten; each builder hands the packer its packing (DECISIONS Q90, Q240): the add-on's and the player test image's builders the add-on builder's ZOPFLI_OPTS, zopfli's blocksplittingmax 60, the instrumentation builder the module's defaults" "python3 -I firmware/test_firmware.py '$ORIG' | grep -qxF 'FIRMWARE TOOLING TESTS PASSED (40 checks)'"
-chk "the instrumentation image builds from this tree (build_instrument_fw.py: stock rc.local from the image + the logger, the probe just built, the checker and wrapper under non-boot names)" "python3 -I firmware/build_instrument_fw.py '$ORIG' -o '$W/instr.gci' --probe '$W/arm/mdj_probe.armv5' > '$W/instr.log' 2>&1 && grep -q 'RESULT: ALL OK' '$W/instr.log'"
-chk "... and is BYTE-IDENTICAL to the released mdj_instrument_v2.gci (sha256 e4af1e2f..., docs/RELEASES.md: the image cleared to flash; Addendum 58's build, with the logger and the probe the first unit's report asked for, its on-box dry run validating the add-on/player checker)" "[ \"\$(sha256sum '$W/instr.gci' | cut -c1-64)\" = $V2_SHA ] && grep -q '^| \`mdj_instrument_v2.gci\` | \`$V2_SHA\` | \*\*CLEARED\*\*' docs/RELEASES.md"
-chk "the player TEST image builds and verifies (build_player_fw.py --test-only; deterministic build id): every last member == its source, kernel bytes outside the initramfs identical; and, since DECISIONS Q240 (FINDINGS Addendum 89), it is packed as the add-on is (DECISIONS Q90; firmware/packing_check.py, its exit code 0 and the line PACKED AS THE ADD-ON both required): the file the stock image's length; its initramfs gzip a whole stream, ending at its gzip trailer, and, byte for byte, the cpio it unpacks to packed again by the installed zopfli (its version not checked here: setup.sh installs 0.4.3, and the pins of v2, above, and of the add-on, below, hold the flashed images to its bytes) with the add-on builder's own ZOPFLI_OPTS (blocksplittingmax 60); after it zeros only, exactly to the end of the region; and the check refuses an image it must refuse (Addendum 89 §10), the v2 image built above with zopfli's defaults: its exit code 1 and the line NOT PACKED AS THE ADD-ON both required (the add-on's own bytes are its pin's, below)" "python3 -I firmware/build_player_fw.py '$ORIG' -o '$W/player_test.gci' --test-only --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' > '$W/player.log' 2>&1 && grep -q 'RESULT: OK' '$W/player.log' && { python3 -I firmware/packing_check.py '$W/player_test.gci' > '$W/packing.txt' 2>&1; pc=\$?; tail -4 '$W/packing.txt'; [ \$pc = 0 ] && grep -qxF 'PACKED AS THE ADD-ON' '$W/packing.txt'; } && { python3 -I firmware/packing_check.py '$W/instr.gci' > '$W/packing_v2.txt' 2>&1; pc=\$?; tail -4 '$W/packing_v2.txt'; [ \$pc = 1 ] && grep -qxF 'NOT PACKED AS THE ADD-ON' '$W/packing_v2.txt'; }"
-[ -f "$W/player_test.gci" ] && echo "        player test image sha256 $(sha256sum "$W/player_test.gci" | cut -c1-64) (TEST ONLY, docs/RELEASES.md)"
-chk "the player builder refuses to run without --test-only and refuses an output name the unit's updater would list (a boot-owning player image stays NEVER FLASH: docs/RELEASES.md)" "! python3 -I firmware/build_player_fw.py '$ORIG' -o '$W/x.gci' --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' >/dev/null 2>&1 && ! python3 -I firmware/build_player_fw.py '$ORIG' -o '$W/cdmpnext_update_6.10.gci' --test-only --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' >/dev/null 2>&1 && [ ! -e '$W/cdmpnext_update_6.10.gci' ] && [ ! -e '$W/x.gci' ]"
-chk "both builders refuse to write over the stock file, and the instrument builder refuses an updater name too (rename the copy on the stick)" "cp '$ORIG' '$W/stockcopy.gci' && ! python3 -I firmware/build_instrument_fw.py '$W/stockcopy.gci' -o '$W/stockcopy.gci' --probe '$W/arm/mdj_probe.armv5' >/dev/null 2>&1 && ! python3 -I firmware/build_player_fw.py '$W/stockcopy.gci' -o '$W/stockcopy.gci' --test-only --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' >/dev/null 2>&1 && [ \"\$(sha256sum '$W/stockcopy.gci' | cut -c1-64)\" = $STOCK_SHA ] && ! python3 -I firmware/build_instrument_fw.py '$ORIG' -o '$W/cdmpnext_update_6.10.gci' --probe '$W/arm/mdj_probe.armv5' >/dev/null 2>&1 && [ ! -e '$W/cdmpnext_update_6.10.gci' ]"
-chk "the ADD-ON image builds from this tree (build_addon_fw.py: stock rc.local + the add-on dispatcher, the checker, the read-only report, the player and bring-up tools under non-boot names; cdmp_next_checker.sh left STOCK)" "python3 -I firmware/build_addon_fw.py '$ORIG' -o '$W/addon.gci' --player '$W/arm/mdj_player.armv5' --netd '$W/arm/mdj_netd.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' > '$W/addon.log' 2>&1 && grep -q 'RESULT: ALL OK' '$W/addon.log'"
-sed -n 's/^\[zopfli\]/        the player TEST image: initramfs gzip/p' "$W/player.log" 2>/dev/null; sed -n 's/^\[zopfli\]/        the ADD-ON image: initramfs gzip/p' "$W/addon.log" 2>/dev/null
-chk "... and is BYTE-IDENTICAL to the recorded mdj_addon.gci (sha256 5dd35a73..., docs/RELEASES.md): the build is reproducible from this tree" "[ \"\$(sha256sum '$W/addon.gci' | cut -c1-64)\" = $V3_SHA ] && grep -q '^| \`mdj_addon.gci\` | \`$V3_SHA\`' docs/RELEASES.md"
-chk "the add-on builder refuses to write over the stock file and refuses an updater name (rename the copy on the stick)" "! python3 -I firmware/build_addon_fw.py '$ORIG' -o '$W/cdmpnext_update_6.10.gci' --player '$W/arm/mdj_player.armv5' --netd '$W/arm/mdj_netd.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' >/dev/null 2>&1 && [ ! -e '$W/cdmpnext_update_6.10.gci' ] && ! python3 -I firmware/build_addon_fw.py '$W/stockcopy.gci' -o '$W/stockcopy.gci' --player '$W/arm/mdj_player.armv5' --netd '$W/arm/mdj_netd.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' >/dev/null 2>&1 && [ \"\$(sha256sum '$W/stockcopy.gci' | cut -c1-64)\" = $STOCK_SHA ]"
+section "3. firmware images (firmware/)"
+chk sb.self "the SB v2 packer: stock unpacked and packed again is byte-identical, a bad stream is refused" \
+  "python3 -I firmware/sbv2_pack.py '$ORIG' --selftest"
+chk image.tooling "the image tooling fails closed" \
+  "python3 -I firmware/test_firmware.py '$ORIG' | kept | grep -qxF 'FIRMWARE TOOLING TESTS PASSED (40 checks)'"
+# each of these packs a whole image: about a minute of one processor and 512 MB
+side_by_side 700
+chk image.v2 "the instrumentation image builds from this tree" \
+  "python3 -I firmware/build_instrument_fw.py '$ORIG' -o '$W/instr.gci' --probe '$W/arm/mdj_probe.armv5' > '$W/instr.log' 2>&1 &&
+   grep -q 'RESULT: ALL OK' '$W/instr.log'"
+chk image.player_test "the player TEST image builds and verifies" \
+  "python3 -I firmware/build_player_fw.py '$ORIG' -o '$W/player_test.gci' --test-only --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' > '$W/player.log' 2>&1 &&
+   grep -q 'RESULT: OK' '$W/player.log'"
+chk image.addon "the ADD-ON image builds from this tree" \
+  "python3 -I firmware/build_addon_fw.py '$ORIG' -o '$W/addon.gci' --player '$W/arm/mdj_player.armv5' --netd '$W/arm/mdj_netd.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' > '$W/addon.log' 2>&1 &&
+   grep -q 'RESULT: ALL OK' '$W/addon.log'"
+one_by_one
+# (the report's checker takes longest and needs only the first image, so it starts beside the packings)
+side_by_side 700
+chk report.check "the report checker answers the on-unit gate's items right on synthetic v2 reports" \
+  "python3 -I tools/test_report_check.py '$ORIG' '$W/instr.gci' | kept | grep -qxF 'REPORT CHECK TESTS PASSED (123 checks)'"
+chk image.player_packing "the player TEST image is packed as the add-on is" \
+  "{
+     python3 -I firmware/packing_check.py '$W/player_test.gci' > '$W/packing.txt' 2>&1;
+     pc=\$?;
+     tail -4 '$W/packing.txt';
+     [ \$pc = 0 ] &&
+     grep -qxF 'PACKED AS THE ADD-ON' '$W/packing.txt';
+   }"
+chk image.v2_packing "the instrumentation image, packed otherwise, is told from it" \
+  "{
+     python3 -I firmware/packing_check.py '$W/instr.gci' > '$W/packing_v2.txt' 2>&1;
+     pc=\$?;
+     tail -4 '$W/packing_v2.txt';
+     [ \$pc = 1 ] &&
+     grep -qxF 'NOT PACKED AS THE ADD-ON' '$W/packing_v2.txt';
+   }"
+one_by_one
+chk image.v2_pinned "... and is BYTE-IDENTICAL to the released mdj_instrument_v2.gci (sha256 e4af1e2f..., docs/RELEASES.md)" \
+  "[ \"\$(sha256sum '$W/instr.gci' | cut -c1-64)\" = $V2_SHA ] &&
+   grep -q '^| \`mdj_instrument_v2.gci\` | \`$V2_SHA\` | \*\*CLEARED\*\*' docs/RELEASES.md"
+[ -f "$W/player_test.gci" ] &&
+  echo "        player test image sha256 $(sha256sum "$W/player_test.gci" | cut -c1-64) (TEST ONLY, docs/RELEASES.md)"
+chk image.player_refuses "the player builder refuses to run without --test-only, and an output name the unit's updater would list" \
+  "! python3 -I firmware/build_player_fw.py '$ORIG' -o '$W/x.gci' --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' >/dev/null 2>&1 &&
+   ! python3 -I firmware/build_player_fw.py '$ORIG' -o '$W/cdmpnext_update_6.10.gci' --test-only --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' >/dev/null 2>&1 &&
+   [ ! -e '$W/cdmpnext_update_6.10.gci' ] &&
+   [ ! -e '$W/x.gci' ]"
+chk image.no_overwrite "both builders refuse to write over the stock file, the instrument builder an updater name too" \
+  "cp '$ORIG' '$W/stockcopy.gci' &&
+   ! python3 -I firmware/build_instrument_fw.py '$W/stockcopy.gci' -o '$W/stockcopy.gci' --probe '$W/arm/mdj_probe.armv5' >/dev/null 2>&1 &&
+   ! python3 -I firmware/build_player_fw.py '$W/stockcopy.gci' -o '$W/stockcopy.gci' --test-only --player '$W/arm/mdj_player.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' --netd '$W/arm/mdj_netd.armv5' >/dev/null 2>&1 &&
+   [ \"\$(sha256sum '$W/stockcopy.gci' | cut -c1-64)\" = $STOCK_SHA ] &&
+   ! python3 -I firmware/build_instrument_fw.py '$ORIG' -o '$W/cdmpnext_update_6.10.gci' --probe '$W/arm/mdj_probe.armv5' >/dev/null 2>&1 &&
+   [ ! -e '$W/cdmpnext_update_6.10.gci' ]"
+sed -n 's/^\[zopfli\]/        the player TEST image: initramfs gzip/p' "$W/player.log" 2>/dev/null
+sed -n 's/^\[zopfli\]/        the ADD-ON image: initramfs gzip/p' "$W/addon.log" 2>/dev/null
+chk image.addon_pinned "... and is BYTE-IDENTICAL to the recorded mdj_addon.gci (sha256 f96eb97d..., docs/RELEASES.md)" \
+  "[ \"\$(sha256sum '$W/addon.gci' | cut -c1-64)\" = $V3_SHA ] &&
+   grep -q '^| \`mdj_addon.gci\` | \`$V3_SHA\`' docs/RELEASES.md"
+chk image.addon_refuses "the add-on builder refuses to write over the stock file, and an updater name" \
+  "! python3 -I firmware/build_addon_fw.py '$ORIG' -o '$W/cdmpnext_update_6.10.gci' --player '$W/arm/mdj_player.armv5' --netd '$W/arm/mdj_netd.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' >/dev/null 2>&1 &&
+   [ ! -e '$W/cdmpnext_update_6.10.gci' ] &&
+   ! python3 -I firmware/build_addon_fw.py '$W/stockcopy.gci' -o '$W/stockcopy.gci' --player '$W/arm/mdj_player.armv5' --netd '$W/arm/mdj_netd.armv5' --input-test '$W/arm/mdj_input_test.armv5' --output-test '$W/arm/mdj_output_test.armv5' >/dev/null 2>&1 &&
+   [ \"\$(sha256sum '$W/stockcopy.gci' | cut -c1-64)\" = $STOCK_SHA ]"
+# the members each image changes, and no other
 IMEMB="etc/rc.d/rc.local usr/bin/mdj_probe usr/bin/mdj_dryrun_checker.sh usr/bin/mdj_dryrun_wrapper.sh"
-PMEMB="usr/bin/mdj_player usr/bin/mdj_checker.sh usr/bin/cdmp_next_checker.sh etc/mdj_build.txt usr/bin/mdj_input_test usr/bin/mdj_output_test usr/bin/mdj_netd"
-AMEMB="etc/rc.d/rc.local usr/bin/mdj_checker.sh usr/bin/mdj_report usr/bin/mdj_player usr/bin/mdj_netd usr/bin/mdj_input_test usr/bin/mdj_output_test etc/mdj_build.txt"
-chk "compared with stock, each image changes exactly its own members and removes nothing (SAFETY A5: kernel, inittab, rcS, cdmp_next, BusyBox, kobs-ng, the driver untouched; the add-on leaves cdmp_next_checker.sh STOCK too)" "python3 -I firmware/gci_members.py '$W/instr.gci' --changed-vs '$ORIG' $IMEMB && python3 -I firmware/gci_members.py '$W/player_test.gci' --changed-vs '$ORIG' $PMEMB && python3 -I firmware/gci_members.py '$W/addon.gci' --changed-vs '$ORIG' $AMEMB"
-chk "the members the kernel will leave are this tree's sources and fresh builds (reviewer finding A1)" "python3 -I firmware/gci_members.py '$W/instr.gci' --expect usr/bin/mdj_probe='$W/arm/mdj_probe.armv5' usr/bin/mdj_dryrun_checker.sh=player/boot/mdj_checker.sh usr/bin/mdj_dryrun_wrapper.sh=player/boot/checker_wrapper.sh etc/rc.d/rc.local='$W/rc.local.instr' && python3 -I firmware/gci_members.py '$W/player_test.gci' --expect usr/bin/mdj_player='$W/arm/mdj_player.armv5' usr/bin/mdj_checker.sh=player/boot/mdj_checker.sh usr/bin/cdmp_next_checker.sh=player/boot/checker_wrapper.sh usr/bin/mdj_input_test='$W/arm/mdj_input_test.armv5' usr/bin/mdj_output_test='$W/arm/mdj_output_test.armv5' usr/bin/mdj_netd='$W/arm/mdj_netd.armv5' && printf '#!/bin/sh\n' > '$W/addon_report.expect' && cat firmware/instrument/mdj_logger.sh >> '$W/addon_report.expect' && python3 -I firmware/gci_members.py '$W/addon.gci' --expect etc/rc.d/rc.local='$W/rc.local.addon' usr/bin/mdj_checker.sh=player/boot/mdj_checker.sh usr/bin/mdj_report='$W/addon_report.expect' usr/bin/mdj_player='$W/arm/mdj_player.armv5' usr/bin/mdj_netd='$W/arm/mdj_netd.armv5' usr/bin/mdj_input_test='$W/arm/mdj_input_test.armv5' usr/bin/mdj_output_test='$W/arm/mdj_output_test.armv5'"
-chk "every image satisfies every boot-ROM rule (sbv2_pack --check: header SHA-1, zero-key DEK, 0x5a-seeded command checksums, LOAD CRCs, file SHA-1 trailer, size)" "python3 -I firmware/sbv2_pack.py '$ORIG' --check '$ORIG' '$W/instr.gci' '$W/player_test.gci' '$W/addon.gci' | grep -q 'SB CHECK PASSED'"
-chk "independent verification (firmware/imgverify, vendored, offline): Rockbox sbtoelf (two revisions) accepts every stream with the zero key; an independent tomcrypt decrypt agrees; the byte diff vs stock is confined to the initramfs; the Linux 2.6.31 kernel's OWN unpack_to_rootfs() unpacks each initramfs cleanly, last member wins" "bash firmware/imgverify/imgverify.sh '$ORIG' '$W/instr.gci' '$W/player_test.gci' '$W/addon.gci' > '$W/imgverify.txt' 2>&1 && grep -q 'ALL CHECKS PASSED' '$W/imgverify.txt'"
-chk "the unit's OWN updater accepts every image: the stock kobs-ng imgverify under qemu-arm (firmware/kobs_imgverify.sh), and refuses a copy with a damaged trailer and one with a damaged header" "bash firmware/kobs_imgverify.sh '$W/stockroot' '$ORIG' '$W/instr.gci' '$W/player_test.gci' '$W/addon.gci' | grep -q 'KOBS IMGVERIFY PASSED' && python3 -c \"d=bytearray(open('$W/instr.gci','rb').read()); d[-40]^=1; open('$W/damaged1.gci','wb').write(d); d=bytearray(open('$W/instr.gci','rb').read()); d[0x30]^=1; open('$W/damaged2.gci','wb').write(d)\" && ! bash firmware/kobs_imgverify.sh '$W/stockroot' '$W/damaged1.gci' >/dev/null 2>&1 && ! bash firmware/kobs_imgverify.sh '$W/stockroot' '$W/damaged2.gci' >/dev/null 2>&1"
+PMEMB="usr/bin/mdj_player usr/bin/mdj_checker.sh usr/bin/cdmp_next_checker.sh etc/mdj_build.txt usr/bin/mdj_input_test \
+usr/bin/mdj_output_test usr/bin/mdj_netd"
+AMEMB="etc/rc.d/rc.local usr/bin/mdj_checker.sh usr/bin/mdj_report usr/bin/mdj_player usr/bin/mdj_netd \
+usr/bin/mdj_input_test usr/bin/mdj_output_test etc/mdj_build.txt"
+chk image.own_members "compared with stock, each image changes exactly its own members and removes nothing" \
+  "python3 -I firmware/gci_members.py '$W/instr.gci' --changed-vs '$ORIG' $IMEMB &&
+   python3 -I firmware/gci_members.py '$W/player_test.gci' --changed-vs '$ORIG' $PMEMB &&
+   python3 -I firmware/gci_members.py '$W/addon.gci' --changed-vs '$ORIG' $AMEMB"
+chk image.fresh_members "the members the kernel will leave are this tree's sources and fresh builds" \
+  "python3 -I firmware/gci_members.py '$W/instr.gci' --expect usr/bin/mdj_probe='$W/arm/mdj_probe.armv5' usr/bin/mdj_dryrun_checker.sh=player/boot/mdj_checker.sh usr/bin/mdj_dryrun_wrapper.sh=player/boot/checker_wrapper.sh etc/rc.d/rc.local='$W/rc.local.instr' &&
+   python3 -I firmware/gci_members.py '$W/player_test.gci' --expect usr/bin/mdj_player='$W/arm/mdj_player.armv5' usr/bin/mdj_checker.sh=player/boot/mdj_checker.sh usr/bin/cdmp_next_checker.sh=player/boot/checker_wrapper.sh usr/bin/mdj_input_test='$W/arm/mdj_input_test.armv5' usr/bin/mdj_output_test='$W/arm/mdj_output_test.armv5' usr/bin/mdj_netd='$W/arm/mdj_netd.armv5' &&
+   printf '#!/bin/sh\n' > '$W/addon_report.expect' &&
+   cat firmware/instrument/mdj_logger.sh >> '$W/addon_report.expect' &&
+   python3 -I firmware/gci_members.py '$W/addon.gci' --expect etc/rc.d/rc.local='$W/rc.local.addon' usr/bin/mdj_checker.sh=player/boot/mdj_checker.sh usr/bin/mdj_report='$W/addon_report.expect' usr/bin/mdj_player='$W/arm/mdj_player.armv5' usr/bin/mdj_netd='$W/arm/mdj_netd.armv5' usr/bin/mdj_input_test='$W/arm/mdj_input_test.armv5' usr/bin/mdj_output_test='$W/arm/mdj_output_test.armv5'"
+chk image.rom_rules "every image satisfies every boot-ROM rule" \
+  "python3 -I firmware/sbv2_pack.py '$ORIG' --check '$ORIG' '$W/instr.gci' '$W/player_test.gci' '$W/addon.gci' | kept | grep -q 'SB CHECK PASSED'"
+# has to have: root
+chk image.independent "other people's code accepts every image and unpacks it as ours does" \
+  "bash firmware/imgverify/imgverify.sh '$ORIG' '$W/instr.gci' '$W/player_test.gci' '$W/addon.gci' > '$W/imgverify.txt' 2>&1 &&
+   grep -q 'ALL CHECKS PASSED' '$W/imgverify.txt'"
+chk image.updater "the unit's own updater accepts every image and refuses two damaged ones" \
+  "bash firmware/kobs_imgverify.sh '$W/stockroot' '$ORIG' '$W/instr.gci' '$W/player_test.gci' '$W/addon.gci' | kept | grep -q 'KOBS IMGVERIFY PASSED' &&
+   python3 -c \"d=bytearray(open('$W/instr.gci','rb').read()); d[-40]^=1; open('$W/damaged1.gci','wb').write(d); d=bytearray(open('$W/instr.gci','rb').read()); d[0x30]^=1; open('$W/damaged2.gci','wb').write(d)\" &&
+   ! bash firmware/kobs_imgverify.sh '$W/stockroot' '$W/damaged1.gci' >/dev/null 2>&1 &&
+   ! bash firmware/kobs_imgverify.sh '$W/stockroot' '$W/damaged2.gci' >/dev/null 2>&1"
 
-chk "tools/mdj_report_check.py answers the Addendum 43 §4.3 gate on synthetic v2 reports: copy #1 recovered across a bad block (G1 PASS), copy #1 erased (G1 FAIL), NAND_SECONDARY_BOOT set (ALERT); the fuse decode (G2): each of the 96 bits of OCOTP ROM0-2 alone and 18 read cases give the verdict the RM allows, never a PASS on a blown, reserved or unreadable bit; G1's one exception to equal available sizes, the first MDJ-900's factory layout (copy #1 @0x1580000, kobs-ng's place for a 40 MiB boot area, in an mtd0 of exactly 100 MiB, 0x6400000, the unit's, and no other: Sander's decision, 2026-11-13): PASS only on exactly that layout with copy #1 valid and every other G1 rule kept, each of 56 layouts that differ from it in one respect refused (the factory places in an mtd0 of 40, 41, 64 or 127 MiB or one block either side of 100 MiB among them), UNKNOWN with the factory places in a 41, 64 or 127 MiB mtd0 (in a 40 MiB one they are kobs-ng's own layout, with equal available sizes, which G1 passes without the exception), and G3's copy #1 area ending at 40 MiB there and nowhere else; G1 never PASS on 20 kobs_dump.txt files one kobs-ng dump -v never prints, each UNKNOWN for its reason: a firmware copy's line or a structure copy's Valid line listed twice (8, in the factory layout and in the equal-size 50 MiB one), a copy numbered with a digit other than 0-9 (5), a structure's copies other than exactly 0 and 1 (4, among them copy numbers 10 and 01), structure copies with both a Valid and a 'not found' line (2: LDLB1, and NCB0 with DBBT0), firmware lines for copies #2, #12, #01 and #00 (1: copy numbers compared as written); on the 12 in the factory layout the layout line never says 'exactly the factory layout G1 accepts', while on the 3 factory-layout dumps with a kobs-ng warning that two copies differ, dumps kobs-ng can print, it still does; G1 UNKNOWN, never PASS, on 3 dumps with copy #1 valid that list no firmware line for copy #0, for copy #1 or for either (kobs-ng prints those two lines last, so a dump cut short lacks one or both, and without them the copies' extents can't be checked); and, as information only, never a gate item or a verdict, the CPU, AHB and EMI clocks from the six CLKCTRL registers: the RM's six operating states at its own MHz, a bypassed clock divided by its own DIV_XTAL, HBUS's fractional mode, 29 divider, gate, PLL and mode edge cases each a value or its reason, a register absent or in 7 damaged forms, kparams.txt as written (no line names cpuinfo_cur_freq or dirty_writeback_centisecs, which the logger no longer reads: Sander's decisions of 2026-11-13) and with 18 changes (high-resolution timers active only with every .resolution 1 nsecs and every event_handler hrtimer_interrupt, not active only with neither in any line, unclear with either list mixed, neither its first nor its last line deciding, or with hrtimer_interrupt and ticks only, unreadable with a timer line in another form), one 'not in this report' line on a report with neither, and every other line and verdict of a report the same with them and without; the test's count, 123 checks, pinned here, and each list of cases one of its checks runs pinned by its length (the 96 bits, 18 read cases and 12 regs.txt texts, the 56 refused and 2 accepted layouts, the 3 dumps with a kobs-ng warning, the 8 and 12 dumps with 5 and 7 in the factory layout, the 6 operating points from the PLL, 29 edge cases, 4 registers left out, 7 damaged forms and 18 kparams.txt changes); not pinned (the ninth review's fix round's check and the narrow review's gate-5): which cases and which expected lines each check holds (a case replaced by another, or an expected line dropped inside a check, keeps every count)" "python3 -I tools/test_report_check.py '$ORIG' '$W/instr.gci' | grep -qxF 'REPORT CHECK TESTS PASSED (123 checks)'"
+section "4. the instrumentation logger, as the box runs it (firmware/instrument/test_logger.sh)"
+if [ "$(id -u)" = 0 ] && [ -e /proc/sys/fs/binfmt_misc/qemu-arm ] &&
+   grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-arm; then
+  chk logger.members "the logger's members are taken out of the built image" \
+    "python3 -I firmware/gci_members.py '$W/instr.gci' --extract '$W/instrmembers' $IMEMB"
+  chk logger.box "the logger as the box runs it: the stock rootfs in a chroot, the box's BusyBox ash" \
+    "bash firmware/instrument/test_logger.sh '$W/stockroot' '$W/instrmembers' '$W/lt' > '$W/lt.txt' 2>&1 &&
+     grep -q '^51 passed, 0 failed' '$W/lt.txt'"
+  chk addon.members "the add-on's members are taken out of the built image" \
+    "python3 -I firmware/gci_members.py '$W/addon.gci' --extract '$W/addonmembers' $AMEMB"
+  chk addon.box "the add-on's dispatcher as the box runs it" \
+    "bash firmware/addon/test_addon.sh '$W/stockroot' '$W/addonmembers' '$W/lta' > '$W/lta.txt' 2>&1 &&
+     grep -q '^9 passed, 0 failed' '$W/lta.txt'"
+else need "logger.members to addon.box (4 checks): the logger test needs root and binfmt_misc with qemu-arm (F flag): setup.sh registers it"; fi
 
-echo "== 4. the instrumentation logger, as the box runs it (firmware/instrument/test_logger.sh) =="
-if [ "$(id -u)" = 0 ] && [ -e /proc/sys/fs/binfmt_misc/qemu-arm ] && grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-arm; then
-  chk "the members are taken out of the built image (what ships is what is tested)" "python3 -I firmware/gci_members.py '$W/instr.gci' --extract '$W/instrmembers' $IMEMB"
-  chk "51 checks: the stock rootfs in a chroot, the box's BusyBox ash via qemu/binfmt, rc.local start as rcS calls it, each run in its own PID and mount namespace; no write anywhere without a stick listed in /proc/mounts as /dev/sd* rw with MDJ_DEBUG (the v1 trap: /tmp/0 and /tmp/1 as RAM dirs); the full report with exact kobs-ng/regutil argv (the six CLKCTRL clock registers included, each line of regs.txt named with its own address), kparams.txt line for line (cpufreq, write-back and scheduler settings, 'missing' for the four the stock kernel lacks, only timer_list's .resolution and event_handler lines; nothing under /proc and /sys written but drop_caches), a real /proc/sys value recorded whole (this machine's own dirty_expire_centisecs bound read-only over the fake one: a byte-at-a-time read gets only its first digit) and the unit's 100 MiB mtd0 read byte for byte, report.txt and DONE.txt opening with the logger's stamp 'mdj_instrument v2 (FINDINGS Addendum 58)', the probe's malloc_2mb line OK and no note after it; next boot, pulled and swapped sticks, the stock updater running, low RAM (a 50 MiB mtd0 still read), an mtd0 one erase block under 128 MiB read, one of 128 MiB and one of 256 MiB refused, a small stick, shutdown" "bash firmware/instrument/test_logger.sh '$W/stockroot' '$W/instrmembers' '$W/lt' > '$W/lt.txt' 2>&1 && grep -q '^51 passed, 0 failed' '$W/lt.txt'"
-  chk "the add-on members are taken out of the built image (what ships is what is tested)" "python3 -I firmware/gci_members.py '$W/addon.gci' --extract '$W/addonmembers' $AMEMB"
-  chk "the add-on dispatcher, as the box runs it (firmware/addon/test_addon.sh): static rules + selftest, the block parses under the box ash, rc.local start returns at once having backgrounded /usr/bin/mdj_checker.sh exactly once with MDJ_FROM_RCLOCAL=1, cwd /, stdio detached; rc.local stop launches nothing" "bash firmware/addon/test_addon.sh '$W/stockroot' '$W/addonmembers' '$W/lta' > '$W/lta.txt' 2>&1 && grep -q '^9 passed, 0 failed' '$W/lta.txt'"
-else need "the logger test needs root and binfmt_misc with qemu-arm (F flag): setup.sh registers it"; fi
-
-echo "== 5. player: host builds + tests (player/) =="; LIB_TRACKS='(unpinned)' A_TITLE='(unpinned)' A_ARTIST='(unpinned)' A_FILE='(unpinned)' B_TITLE='(unpinned)' B_ARTIST='(unpinned)' RA= RB= RC=; eval "$(python3 -I player/tests/libpin.py "$PDB" --shell)"; [ -z "${MDJ_REAL:-}" ] || eval "$(python3 -I player/tests/real_tracks.py "$MDJ_REAL" "$PDB")"   # DECISIONS Q85: the library's facts the legs below compare, from the export and pinned (tests/libpin.py); MDJ_REAL's three tracks found by what they are (tests/real_tracks.py)
+section "5. player: host builds + tests (player/)"
+# the library's facts that the checks below compare are read from the export and held to their pins (tests/libpin.py), and
+# MDJ_REAL's three tracks are found by what they are (tests/real_tracks.py): nothing here names them (DECISIONS Q85)
+LIB_TRACKS='(unpinned)'
+A_TITLE='(unpinned)' A_ARTIST='(unpinned)' A_FILE='(unpinned)'
+B_TITLE='(unpinned)' B_ARTIST='(unpinned)'
+RA='' RB='' RC=''
+if [ -f "$PDB" ]; then                       # (without it only in a run with --only)
+  eval "$(python3 -I player/tests/libpin.py "$PDB" --shell)"
+  [ -z "${MDJ_REAL:-}" ] || eval "$(python3 -I player/tests/real_tracks.py "$MDJ_REAL" "$PDB")"
+fi
 cd player
-chk "deck_test builds" "gcc -O2 -std=gnu11 -Wall -Werror=implicit-function-declaration -Isrc -o '$W/deck_test' tests/deck_test.c -lm"
-chk "deck_test: all checks pass" "CUE_EXT='$EXT' '$W/deck_test' | grep -q 'ALL DECK TESTS PASSED'"
-N=$(CUE_EXT="$EXT" "$W/deck_test" 2>/dev/null | grep -c '  ok'); echo "        ($N checks)"
-chk "deck_test [19] (Addendum 54): MASTER TEMPO and KEY SHIFT keep the tempo with 48, 88.2, 96 and 192 kHz sources in 256-frame periods (the A53 deck played them up to 2.07x fast) with the stretcher really in (the 220 Hz tone at 220 Hz, at 164.8 with the key shift), the stretcher is the 44.1 kHz one (since test player 5, FINDINGS Addendum 76 §1, SoundTouch's TDStretch: its rate 44100, a 256-frame overlap, 11330 frames of input, 73 KB; the WSOLA's was 689 KB, not up to 3 MB; the source used per second since then the least-squares slope through the clock read a period apart, as TDStretch renders a sequence's input at a time), and at 96 kHz the heard position stays within 12 ms of the sound (A53: ~70 ms)" "CUE_EXT='$EXT' '$W/deck_test' > '$W/dall.txt'; sed -n '/^\[19\]/,/^\[20\]/p' '$W/dall.txt' > '$W/d19.txt'; [ \$(grep -c '^  ok' '$W/d19.txt') = 14 ] && ! grep -q 'FAIL' '$W/d19.txt'"
-chk "deck_test [20] (Addendum 54 reviews): every way into a slip — a loop, a hot cue held, a scratch grab, SLIP PAUSE, slip reverse — returns where the deck played straight through is heard, at 44.1, 48, 96 and 192 kHz: within 1 ms on the plain path (the slip shadow ignored the source/output ratio: -162 ms at 48 kHz, -1.08 s at 96), within 12 ms with MASTER TEMPO (the return skipped the stretcher's look-ahead: +27 to +61 ms); read back from the audio" "sed -n '/^\[20\]/,/^\$/p' '$W/dall.txt' > '$W/d20.txt'; [ \$(grep -c '^  ok' '$W/d20.txt') = 40 ] && ! grep -q 'FAIL' '$W/d20.txt'"
-chk "deck_test [21] (test player 4, FINDINGS Addendum 75, the DJ review's PLATTER-6): playback leaving the keylock's stretcher while it plays — a platter grab (VINYL) with MASTER TEMPO or a key shift on, KEYLOCK off with no key shift, the key shift back to 0, KEYLOCK off under a key shift (the stretcher restarted) — goes on from the frame being heard, read back from the audio (a ramp naming its frames) within 2 frames of the next one, the grab holding that frame (the third test player's deck skipped the look-ahead, 27-39 ms here; landing by the nominal lag instead of the last pull's read position missed by 0.5-5 ms); in a loop, just after the clock wrapped and before the ear did, the landing stays in the loop on the frame heard next (since test player 5, FINDINGS Addendum 76 §1, the loop 136 ms, longer than SoundTouch's look-ahead of up to ~95 ms, and \"just after\" its first half; and a new check, a 34 ms loop with more than two laps rendered past the ear (deck_test.c's; until Build C this text said a 68 ms loop and a lap): the landing folds back by every lap, onto the frame heard next — 10 checks, 9 before); paused, KEYLOCK off moves nothing; since test player 5.1 (FINDINGS Addendum 77 §12, DECISIONS Q140) the stretcher of a deck paused 1 s stands, PLAY is heard at once from the frame it started from, and KEYLOCK off a period later goes on from the frame heard next (until then: PLAY began with the stretcher's silence, and the landing went back to the frame PLAY started from); PLAY before the tail has played out, the stretcher's silence behind it: KEYLOCK off while that silence is heard gives back only what the running clock rendered, not the silence — back on the frame PLAY started from (11 checks, 10 before)" "sed -n '/^\[21\]/,/^\$/p' '$W/dall.txt' > '$W/d21.txt'; [ \$(grep -c '^  ok' '$W/d21.txt') = 11 ] && ! grep -q 'FAIL' '$W/d21.txt'"
-chk "every thread the player starts goes through mdj_thread_start (Addendum 54; the Pro DJ Link beat thread of Addendum 55 too; since test player 6a the 1 ms reader of /dev/keyb, FINDINGS Addendum 78 §1: four in mdj_player.c, the decoder, the audio thread, the LINK library job and the reader): an explicit 256 KiB stack, never musl's 8 MiB default (zig writes a 16 MiB PT_GNU_STACK) that the device's mlockall pins whole; no pthread_create anywhere else in src/" "! grep -n 'pthread_create' src/*.c src/*.h | grep -qv '^src/mdj_thread.h:' && grep -q 'define MDJ_THREAD_STACK (256\*1024)' src/mdj_thread.h && [ \$(grep -c 'mdj_thread_start(&' src/mdj_player.c) = 4 ] && grep -q 'mdj_thread_start(&a->rd_th,app_reader,a)' src/mdj_player.c && grep -q 'mdj_thread_start(&l->srv_th' src/mdj_link.h && grep -q 'mdj_thread_start(&n->th' src/mdj_plnet.h"
-chk "the real-time audio thread calls no allocator (SAFETY D5; Addendum 55 second review, finding 6): no malloc, calloc, realloc, free or strdup in audio_thread() — zig's malloc spins on its lock, which a lower-priority holder could keep until the RT throttle let it run; the thread's period buffer is static" "awk '/^static void\\* audio_thread\\(void\\*arg\\)\\{/{f=1} f{print; n+=gsub(/\\{/,\"{\"); n-=gsub(/\\}/,\"}\"); if(n==0) exit}' src/mdj_player.c > '$W/au_body.c' && [ \$(wc -l < '$W/au_body.c') -gt 40 ] && ! sed 's:/\\*.*\\*/::g' '$W/au_body.c' | grep -Eq '(^|[^_a-zA-Z0-9])(malloc|calloc|realloc|free|strdup) *\\('"
-chk "scratch_test builds (Addendum 52: a quantized platter encoder at 500 Hz polls and 256-frame blocks)" "gcc -O2 -std=gnu11 -Wall -Wno-misleading-indentation -Werror -Isrc -o '$W/scratch_test' tests/scratch_test.c -lm"
-chk "scratch_test: position tracking never jitters more than the velocity model and never drifts (256..4096 ticks/rev), follows a 3 Hz baby scratch within 25 ms, keeps the slow-drag jitter under 5 % at 2048 ticks/rev; both models stop dead / rewind / resume" "'$W/scratch_test' | grep -q '^PASSED'"
-"$W/scratch_test" 2>/dev/null | sed -n '3,12p' | sed 's/^/        /'
-chk "sync_test (Addenda 53, 55): simulated players exchanging encoded Pro DJ Link status and beat packets and the takeover requests — SYNC with no master asks a player to become master (sync control 01) and catches the phase inside the 8 % band, the tempo takeover after SYNC off, MASTER by request (the yield, Mh, Sync_n one more), the unsolicited handoff when the master's track ends, a silent master kept 8 s and then replaced (a master that stalls 3.5 s in a track load is no takeover), the tempo range bound, two MASTER presses at once (the lower number keeps it), two masters after a silence (the playing deck keeps it; both playing, the lower number, and the other turns SYNC off at its tempo instead of jumping: Addendum 55 review finding 2), 15 devices against a table of 12 (the master and the deck we follow never dropped: finding 3), MASTER with no player number refused, SYNC never deadening the fader, the handover keeping the matched tempo, two and three decks asking each other ending with one master, a deck losing master following it with SYNC on and staying free with SYNC off, an unanswered request dropped after 2 s, a DJM as master, a DJM's sync controls" "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Werror -Isrc -o '$W/sync_test' tests/sync_test.c -lm && '$W/sync_test' | grep -q '^PASSED'"
-chk "link_test (Addenda 53, 55) on loopback: the 72-byte beacon round trip (version 2: the Pro DJ Link player number, the stick served, the key; version 1 refused, odd values tamed), beacons and ping/pong between two sockets, the peer table forgetting an MDJ silent for 10 s, the file service read/seek/reconnect through a FILE* (1 MB byte for byte), '..', absolute, symlink-out, missing and directory paths refused, the stick root (MDJ_NET: the LAN shell's token) and MDJ/ refused and a link to MDJ_NET inside Contents/ refused (review finding 1), PIONEER/ and a lower-case contents/ served, STAT, fetch, the /@link/ hook, no stick -> refused, the reconnect backoff (review finding 5a)" "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc -o '$W/link_test' tests/link_test.c -lpthread && rm -rf '$W/lt' && mkdir -p '$W/lt' && timeout 120 '$W/link_test' '$W/lt' | grep -q '^PASSED'"
-chk "tools/mdj_link_peer.py (Addenda 53, 55: a laptop on the LINK cable plays the other MDJ): its codec decodes the C encoder's version-2 beacon field for field and re-encodes it; its file client reads link_test's file service byte for byte (1 MB) and is refused a path out of the root" "H=\$('$W/link_test' '$W/lt2' 2>/dev/null | sed -n 's/^  wire: //p'); [ -n \"\$H\" ] && python3 -I ../tools/mdj_link_peer.py --decode \$H | grep -qx 'id=305419896 num=3 serving=True has_track=True key=14 key_shift=-2 track_id=522 name=MDJ 2a3f' && rm -rf '$W/srv' && mkdir -p '$W/srv/Contents' && head -c 1048576 /dev/urandom > '$W/srv/Contents/t.bin' && { '$W/link_test' --serve '$W/srv' 27411 8 > '$W/srv.out' 2>&1 & } && sleep 1 && python3 -I ../tools/mdj_link_peer.py --tport 27411 get 127.0.0.1 Contents/t.bin '$W/got.bin' && cmp '$W/got.bin' '$W/srv/Contents/t.bin' && ! python3 -I ../tools/mdj_link_peer.py --tport 27411 stat 127.0.0.1 ../etc/passwd >/dev/null"
-chk "sync_test and link_test under ASan+UBSan (the beacon codec, the file server thread, the FILE* cookie; leaks checked)" "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/sync_san' tests/sync_test.c -lm && '$W/sync_san' | grep -q '^PASSED' && gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/link_san' tests/link_test.c -lpthread && rm -rf '$W/lts' && mkdir -p '$W/lts' && timeout 180 '$W/link_san' '$W/lts' | grep -q '^PASSED'"
-chk "prolink_test (Addendum 55) under ASan+UBSan: the Pro DJ Link packets field by field (announce, the three claims, keep-alive, conflict, assignment finished, a mixer's number request, beat, takeover request and response, sync control, on air, the CDJ-2000nexus status), decode(encode) for every kind, every truncation of every packet and 20000 random datagrams read nothing past them, the number claim on a simulated network: alone (3 + 3 + 3 + 3 packets 300 ms apart, then keep-alives), the setting's number, conflicts both ways, a settled player cutting a claim short, a mixer assigning, a full network, two of ours at once; a CDJ's keep-alive for the number we are claiming, heard after our pick, taken as a conflict; a CDJ that keeps our number alive and ignores our conflict wins it at its second keep-alive; two of ours on one number: the higher IP yields (Addendum 55 review finding 6); our own packets from another of our addresses, or carrying our MAC, never a device, a claim or a conflict (FINDINGS Addendum 60: our keep-alive from our link-local address was a device holding our number, given up at once; a claim of ours from the box's other address or from the address before a change, read after it, made us give our number up)" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/prolink_test' tests/prolink_test.c && '$W/prolink_test' > '$W/plt0.txt' && grep -q '^PASSED' '$W/plt0.txt'"
-chk "tools/mdj_prolink_peer.py (Addendum 55: a laptop plays a CDJ): its codec decodes the C encoder's status and beat packets field for field" "HS=\$(sed -n 's/^  status wire: //p' '$W/plt0.txt'); HB=\$(sed -n 's/^  beat wire: //p' '$W/plt0.txt'); [ -n \"\$HS\" ] && [ -n \"\$HB\" ] && python3 -I ../tools/mdj_prolink_peer.py --decode-status \$HS | grep -qx 'bb=1 beat=33 bpm100=13201 cue=511 dev=2 flags=228 fw=A.55 kind=10 length=284 mh=255 mm=1 mv=32768 name=MDJ-900 p1=3 p2=250 p3=9 packet=99 pitch1=1016594 pitch2=1016594 pitch3=1016594 pitch4=1016594 port=50002 slot=3 sub=4 sync_n=7 track_dev=2 track_id=200 ttype=1' && python3 -I ../tools/mdj_prolink_peer.py --decode-beat \$HB | grep -qx 'bb=2 bpm100=13201 dev=3 eighth_beat=3636 fourth_beat=1818 kind=40 name=MDJ-900 next_bar=1363 next_beat=454 pitch=1048576 port=50001 second_bar=2727 second_beat=909 sub=0'"
-chk "plnet_test (Addendum 55) on loopback under ASan+UBSan: the three Pro DJ Link sockets, no port sharing (a second program on our ports is refused: it would take our unicast), the kernel's receive time and not the read's; the beat thread: beats leave at their posted time (median within 1 ms), a replacement due earlier is not held back, a cancel never leaves, a beat 30 ms late is dropped and one 5 ms late goes at once, the coarse-timer path (sleep to a tick before, then the clock), 2000 posts in a burst then one; close joins the thread and closes everything; the thread's statistics of why a beat is late (FINDINGS Addendum 60): every beat sent in the lateness histogram, a beat seen only past its time counted so and not as a wait, the waits and the clock read in a loop on the coarse-timer path, its scheduling as the kernel reports it for that thread (a nice value set on its id from outside read back)" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/plnet_test' tests/plnet_test.c -lpthread && '$W/plnet_test' | grep -q '^PASSED'"
-chk "beatclaim_test (Addendum 58 review F17) on loopback under ASan+UBSan: a beat the beat thread has taken is never counted as superseded, nor sent twice (src/mdj_plnet.h's claim word: each post swaps it, the thread takes a post by a compare-and-swap just before it sends): a beat that went out says so to the cancel after it, one cancelled in time never leaves, 300 cancels raced against their beats' times from 300 us before to 1.5 ms after (each beat arrived exactly when its cancel said it was taken), a beat posted again as the player posts it — a cancel first, the copy only if the beat had not gone (the copy first, then a cancel, let one due at once leave twice: the check of the review's fixes) — arrives once either way" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/beatclaim_test' tests/beatclaim_test.c -lpthread && '$W/beatclaim_test' > '$W/beatclaim_test.out' && grep -q '^PASSED' '$W/beatclaim_test.out'"
-chk "the Pro DJ Link beat thread sleeps between beats whatever its wait returns (test player 4, FINDINGS Addendum 75; tests/beatwait_test.c on loopback): its ppoll fails at once with ENOSYS, as the box's 2.6.31 ARM kernel's does (its syscall 336 is sys_ni_syscall: the third test player's thread never slept, ~60 % of the unit's CPU, the decoder starved and the sound stuttered), and the thread, which waits in select, takes no CPU idle for 300 ms, never calls ppoll, sends 10 beats on time and counts its waits by why they ended (by a post, at their time); then its own wait made to fail at once (ENOSYS, EINTR, EBADF) or to return 0 at once: about one look a millisecond, under a quarter of a core, beats still on time, each end counted (failed, with its error; early); the real wait again; close joins at once" "gcc -O2 -std=gnu11 -Wall -Wno-misleading-indentation -Werror -Isrc -o '$W/beatwait_test' tests/beatwait_test.c -lpthread && '$W/beatwait_test' > '$W/beatwait_test.out' && grep -q '^PASSED' '$W/beatwait_test.out'"
-chk "beatwait_test under ASan+UBSan (test player 4, FINDINGS Addendum 75): the same checks" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/beatwait_san' tests/beatwait_test.c -lpthread && '$W/beatwait_san' > '$W/beatwait_san.out' && grep -q '^PASSED' '$W/beatwait_san.out'"
-chk "the decoder thread's priority (test player 4, FINDINGS Addendum 75; its thresholds since test player 6d, Addendum 81 §3, the main tree's DECISIONS Q185; tests/decprio_test.c, src/mdj_decprio.h): short of 4 s ahead or 7 s behind (a re-centre pending, the playhead outside what is decoded, under 4 s ahead where the track goes on — 3.9 s short, 4.1 s not — or under 7 s behind where there is more and the window has room or the playhead moves backwards — 6.9 s short, 7.1 s not — and once short until 4.5 s ahead; until 6d its near margins, 2 s, and once short until 3 s ahead) nice -5, else nice 10, one setpriority a change, through a far jump's refill in 6d's order (-5 to 7 s behind, 10 after, -5 again under 4 s ahead); on one CPU the two levels (each 5 higher, the kernel's weight ratios kept: a thread may not lower its own nice value back without root) give the decoder at least 45 % of the core beside one busy ordinary thread and 30 % beside four (the weights: 75 and 43 %; an MP3 needs up to 15 %), and the background level under 15 % (10 %, the long fill yielding to the screen; the third test player's decoder had 6 %); since test player 6f (FINDINGS Addendum 85; DECISIONS Q203) [4] the three rules: A exactly today's on a grid of windows, B urgent for what playback needs (behind only under 2 s moving forwards, 7 s moving backwards), N the near margins (6c's rule), a missing near margin taking A, the rule read from the struct in the switching; [5] the switch's file, '<A|B|N> <letter>': each rule with its letter taken, anything else refused, the file absent rule A, a FIFO, a folder and a link not read, and since test player 6f's check (its low 5) a FIFO with a writer holding a valid line (the type check alone keeps it unread); since that check's M1 (FINDINGS Addendum 85 §11) [6] the main loop's kick: no decoder thread (its id 0) nothing; a re-centre pending or the playhead past what is decoded short of the track's end, the decoder at nice 10: one setpriority -5 on its thread at once, once until the decoder has judged, none while it is urgent or parked at the track's end; the decoder's next judgement takes over (urgent: its own -5, one stretch counted; not urgent: the kick undone, nice 10); the record's flag at the urgent level while a kick is unjudged; a kick tried from within the decoder's lowering call declines (urgent still 1), so it cannot land before the lowering and be lost, and a kick is counted only after its own call, so a judgement just before that call lands leaves it for the next to undo, and since test player 6f2 the playhead exactly at the window's top kicks (6f's second check, its low 3); since test player 6f2 (FINDINGS Addendum 86; DECISIONS Q217, which changes Q212) [7] rule U, the default (0, a zeroed struct's; the file's absence): urgent on a re-centre, the playhead outside what is decoded, under 1 s ahead (0.9 s short, 1.1 s not; once short until 1.5 s), nothing behind ever (0.1 s with room, 6.9 s moving back, a full window moving back: not short; B and A short), the track's end decoded or parked there not, no near margin rule A's answers; a far jump's refill -5 at the re-centre, 10 at 1.5 s ahead, none while the behind side fills, -5 again under 1 s; [5]'s file takes 'U <letter>'; the kick under U also under 1 s ahead (0.9 s kicked, 1.1 s not, the track's end decoded not), under A and B not, and a kick at 0.9 s holds the decoder to 1.5 s (judging at 1.2 s: urgent, its own -5; at 1.6 s: nice 10); since test player 6f2's check (its M1, FINDINGS Addendum 86 §14; DECISIONS Q221) [8] rule U while the deck's transport plays backwards (REV, SEARCH back: the struct's back, the main loop's): under 7 s behind short as B moving back (6.9 s short, 7.1 s not, 0.1 s and a full window short), without it (the platter's backspin) nothing behind as before, the track's start and end not; on [4]'s grid U with it exactly U without it or under 7 s behind inside the window where more lies behind, A, B and N alike with it and without it, no near margin rule A's answers; the switching (REV pressed -5, refilled to 7 s 10, under 7 s again -5, REV off 10 at once, a backspin there no call); the kick as before, not for that clause (the decoder's next judgement urgent by its own rule); since release A60's review (its low L4) its 55 checks pinned here and in its ASan, 32-bit and ARMv5 legs, as the other changed tests' legs pin theirs" "gcc -O2 -std=gnu11 -Wall -Wno-misleading-indentation -Werror -Isrc -o '$W/decprio_test' tests/decprio_test.c -lpthread && '$W/decprio_test' > '$W/decprio_test.out' && grep -q '^PASSED' '$W/decprio_test.out' && [ \$(grep -c '^  ok' '$W/decprio_test.out') = 55 ]"
-chk "decprio_test under ASan+UBSan (test player 4, FINDINGS Addendum 75): the same checks, its 55 since release A60's review (its low L4)" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/decprio_san' tests/decprio_test.c -lpthread && '$W/decprio_san' > '$W/decprio_san.out' && grep -q '^PASSED' '$W/decprio_san.out' && [ \$(grep -c '^  ok' '$W/decprio_san.out') = 55 ]"
-chk "the BROWSE knob's false counts dropped (test player 4, FINDINGS Addendum 75; tests/rotary_test.c, src/mdj_rotary.h): on a synthetic knob modelled on the MDJ-900's (bursts of 3-6 counts the other way, 16 us to 20.4 ms after a true count) read at the main loop's cadences (every 3.3 ms, every 2.5-10 ms, 2.5 ms with a 10 ms pass every 16th): three slow clicks with a burst after the third move the list exactly their 4; 40 fast turns each never move it the other way and keep at least 80 % of their counts; a clean turn and single clicks either way are exact; a turn round 150 ms after the last count is followed both ways, exactly" "gcc -O2 -std=gnu11 -Wall -Wno-misleading-indentation -Werror -Isrc -o '$W/rotary_test' tests/rotary_test.c && '$W/rotary_test' > '$W/rotary_test.out' && grep -q '^PASSED' '$W/rotary_test.out'"
-chk "rotary_test under ASan+UBSan (test player 4, FINDINGS Addendum 75): the same checks" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/rotary_san' tests/rotary_test.c && '$W/rotary_san' > '$W/rotary_san.out' && grep -q '^PASSED' '$W/rotary_san.out'"
-chk "CUE held then PLAY, and SLIP from a paused deck, in the deck (test player 4, FINDINGS Addendum 75, the DJ review's TRANSPORT-1, TRANSPORT-5 and M3; tests/transport_test.c [1], [2]; its [3] and [4] have legs of their own below): PLAY while CUE is held plays on from the preview and the CUE release no longer returns (the review's 11 checks: a held CUE alone still returns, a back cue, two PLAYs, SLIP PAUSE); with SLIP on a paused deck a hot cue held, LOOP IN/OUT, AUTO LOOP, RELOOP, REV and a hand on the platter act as with SLIP off — no shadow running through the pause, no jump by the paused time when they end (since test player 5 a loop or REV set so slips from the PLAY on, FINDINGS Addendum 76 §3, DECISIONS Q121: [2]'s REV off after a beat back lands at beat 9.25, where the track would have been since the PLAY, 7.25 before; [6] has its leg below) — while from a running clock and in SLIP PAUSE each slips as before; and [5] to [7] (their legs below): the whole file's checks" "gcc -O2 -std=gnu11 -Wall -Wno-misleading-indentation -Werror -Isrc -o '$W/transport_test' tests/transport_test.c -lm && '$W/transport_test' > '$W/transport_test.out' && grep -q '^TRANSPORT TEST PASSED' '$W/transport_test.out'"
-chk "transport_test under ASan+UBSan with leak checks (test player 4, FINDINGS Addendum 75): the same checks, every deck freed" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/transport_san' tests/transport_test.c -lm && '$W/transport_san' > '$W/transport_san.out' && grep -q '^TRANSPORT TEST PASSED' '$W/transport_san.out'"
-chk "AUTO LOOP stays in phase with QUANTIZE (test player 4, FINDINGS Addendum 75, the DJ review's TRANSPORT-3 and its check's M2; tests/transport_test.c [3], 19 checks): pressed 0.4 beat before the beat, the in-point on that beat is played into — a period later the playhead has moved by exactly what was rendered (it jumped 8269 frames, 188 ms, to the in-point), then into the loop and round it frame for frame; a 1/8 and a 1/4 beat loop, shorter than the way to their in-point, are kept and looped (they were dropped as relocations: the press did nothing); 1/2 beat 0.19 beat early no jump (3928 frames before); a paused deck stays where it is, PLAY then plays into the loop; BEAT JUMP meanwhile moves the loop and the wait with it; a seek that lands 0.3 beat before the waiting in-point (PLAY in phase with SYNC moves the playhead up to half a beat) keeps the wait and plays into the loop in phase (the wait ended at a relocation, and the render pulled the playhead 6202 frames onto the in-point); LOOP IN on the beat ahead then LOOP OUT at once waits too; pressed after the beat, with SLIP, and with QUANTIZE off as before" "sed -n '/^\[3\]/,/^\[4\]/p' '$W/transport_test.out' > '$W/tt3.txt'; [ \$(grep -c '^  ok' '$W/tt3.txt') = 19 ] && ! grep -q 'FAIL' '$W/tt3.txt'"
-chk "the jog on a paused deck (test player 4, FINDINGS Addendum 75, the DJ review's PLATTER-8 and TRANSPORT-6 and their checks; tests/transport_test.c [4], 22 checks since test player 6g's fix round, 21 before): a turn that is not a VINYL scratch — by the platter's side, or in CDJ mode (since test player 6g's fix round, DECISIONS Q249, once a SEARCH tap has paused the deck: on its cue point the turn is ignored, the playhead where it was) — moves the paused playhead 1.8 s a platter turn (384 of the MDJ-900's 3840 counts: 7939 frames, +-1), back too, the other way with REV, clamped at the track's start and before its end (no end of track), heard while it moves and silent after, out of and back into the pause's silence without a click; CUE then sets the cue there (pressed while the scrub is still on its way: where the counts put the playhead); no slip from a plain pause; with MASTER TEMPO on the first count is heard at once and the stretcher is left as it was (not fed, not reset); PLAY plays on from there, a hand on the top takes over, a playing deck's jog still nudges; in SLIP PAUSE it moves the paused playhead while the shadow runs on, and with MASTER TEMPO a PLAY (or a CUE) meanwhile lands where it lands without the search (the stretcher's frozen look-ahead given back to the shadow); with MASTER TEMPO a turn right after a pause waits for the stretcher's tail, so none of the music before the pause comes out after the scrub (started at once, it left that tail in the stretcher, which came out after the scrub); a search into a window that cannot fill ends 1 s after the last count, its forced render with it (it read the window every period while the deck stayed paused)" "sed -n '/^\[4\]/,/^TRANSPORT TEST/p' '$W/transport_test.out' > '$W/tt4.txt'; [ \$(grep -c '^  ok' '$W/tt4.txt') = 22 ] && ! grep -q 'FAIL' '$W/tt4.txt'"
-chk "SLIP PAUSE in VINYL mode only (test player 5, FINDINGS Addendum 76 §2, Sander's choice, DECISIONS Q116, \"Do what Pioneer does on their players\": the CDJ-2000NXS2's manual p.27 starts slip pausing with \"Set the jog mode to VINYL.\"; tests/transport_test.c [5], 10 checks): in CDJ mode PLAY/PAUSE with SLIP on is a plain pause — not slipping, the position and the shadow standing 1 s, PLAY playing on from there (it was a SLIP PAUSE in both modes) — and a slip already running then (a 1-beat loop, slip reverse) holds its shadow through the pause, so LOOP EXIT or REV off lands counting the time played only; in VINYL mode the SLIP PAUSE as before (Addendum 52), its shadow 1 s on and PLAY landing on it; the mode at the pause decides, and a SLIP PAUSE made in VINYL mode lands as before after a switch to CDJ mode" "sed -n '/^\[5\]/,/^\[6\]/p' '$W/transport_test.out' > '$W/tt5.txt'; [ \$(grep -c '^  ok' '$W/tt5.txt') = 10 ] && ! grep -q 'FAIL' '$W/tt5.txt'"
-chk "a loop or REV set on a plain pause with SLIP on slips from PLAY on (test player 5, FINDINGS Addendum 76 §3, Sander's choice, DECISIONS Q121; tests/transport_test.c [6], 14 checks): in CDJ and in VINYL mode, AUTO LOOP 4, LOOP IN and OUT, RELOOP or REV on a deck paused 1 s, PLAY, then LOOP EXIT or REV off: where the track would have been since that PLAY (beats 14, 13, 7, 10; it played on where it was before), and test player 4's rule stays: nothing slips during the pause, the shadow on the paused clock; SLIP off, or no loop and no REV: no slip; with a VINYL start the shadow runs at the tempo from the PLAY; an AUTO LOOP waiting for the playhead (QUANTIZE) the same; PLAY in phase with SYNC (mdj_deck_seek_in_phase, the app's align right after the PLAY) starts the background from the phased position (14.25), a hot cue's relocation or a later in-phase seek leaves it on the PLAY's timeline (14)" "sed -n '/^\[6\]/,/^\[7\]/p' '$W/transport_test.out' > '$W/tt6.txt'; [ \$(grep -c '^  ok' '$W/tt6.txt') = 14 ] && ! grep -q 'FAIL' '$W/tt6.txt'"
-chk "SEARCH's tap step on a paused deck (test player 5, FINDINGS Addendum 76 §4, Sander's choice, DECISIONS Q118; tests/transport_test.c [7], 14 checks): a tap moves the paused playhead exactly one step, half a CD frame, 1/150 s (294 frames at 44.1 kHz, 320 source frames of a 48 kHz track), heard as the frame search's scrub and silent after, back or forward, twice, the other way with REV (as its scan goes), clamped at the track's start; held, the step only for 52 periods (302 ms), the 4x scan from the first period that starts 300 ms (13230 frames) after the press, the deck still paused after; let go at 296 ms the step only; a playing deck scans from the press as before; CUE right after a tap sets the cue on the step, PLAY right after it plays from the step (a jog count's PLAY still from the playhead); with MASTER TEMPO a tap at once after the pause is taken once the stretcher's tail has played; PLAY while SEARCH is held: from the step, the scan at once" "sed -n '/^\[7\]/,/^TRANSPORT TEST/p' '$W/transport_test.out' > '$W/tt7.txt'; [ \$(grep -c '^  ok' '$W/tt7.txt') = 14 ] && ! grep -q 'FAIL' '$W/tt7.txt'"
-chk "syscall_audit.py's 2.6.31 table against the stock kernel (test player 4, FINDINGS Addendum 75): none of the 30 slots Gemini's sys_call_table sends to sys_ni_syscall — ppoll, pselect6 and epoll_pwait among them — is in the table, and each of the 14 musl time64 calls it allows falls back to a call in it (its selftest's line; until test player 4 the table listed ppoll, which the unit lacks, and allowed ppoll_time64; the ARMv5 audit leg checks every traced call against it); since Addendum 75 §17 the 30 pinned whole, their sorted name/number pairs on the line, as built from the stock kernel's sys_call_table (the verifier of test player 4 renamed alarm to vhangup, and the count, the table's size and the three names on the old line all still passed while the audit allowed alarm again), and three planted lists — alarm renamed vhangup, alarm misspelt alarmx, alarm renumbered 28 — refused by the same check, each caught by the comparison with the pin alone (with it dropped none is). Not pinned: the 2.6.31 table's names beyond those 30, but for how many there are (296)" "python3 -I tests/syscall_audit.py --selftest > '$W/syscall_audit_table.out' && grep -qx \"syscall_audit table: none of the stock kernel's 30 empty slots, pinned whole (acct 51, alarm 27, epoll_pwait 346, get_mempolicy 320, getrlimit 76, kexec_load 347, lookup_dcookie 249, mbind 319, move_pages 344, mq_getsetattr 279, mq_notify 278, mq_open 274, mq_timedreceive 277, mq_timedsend 276, mq_unlink 275, pciconfig_iobase 271, pciconfig_read 272, pciconfig_write 273, perf_event_open 364, ppoll 336, pselect6 335, quotactl 131, select 82, set_mempolicy 321, signal 48, swapoff 115, swapon 87, umount 22, utime 30, vserver 313), is in the 2.6.31 table of 296 calls; each of the 14 musl time64 calls allowed falls back to a call in it; 3 planted lists refused (alarm renamed vhangup, alarm misspelt alarmx, alarm renumbered 28)\" '$W/syscall_audit_table.out'"
-chk "prolink_interop.py's beat accounting (Addendum 58 review F8, F21 and the check of its fixes; --selftest, no root needed): accounting() itself, the code the three network legs run (its pass formula was the selftest's own copy: the check of the fixes), on made-up sessions at player 2 — two beats lost in a row with one counted fail (one gap, two beats missing: the gap count let it pass), a second superseded beat fails in every mode (the ThreadSanitizer and ARMv5 sessions allowed 3), a beat counted as superseded that player 2 received fails (by its posting's time against player 2's clock: it let a loss elsewhere through, F21's second case), a superseded count without its log line fails, one beat lost and counted passes; and the limits on the beats sent, later than 2 ms and dropped, natively and in the slow sessions; since the seventh review (gate-10) a session just past each tolerance the others left loose fails — four beats dropped in a slow session (3 allowed), a counted beat 140 ms from one player 2 received (the 150 ms rule), a beat received twice 0.4 beat apart (the half-beat rule): with its bound widened (3 to 4 or 9, 150 ms to 130 or 10, half a beat to 0.39 or 0.1) each passed; since its eighth review (gate-5) three more — a counted superseded beat that is neither near a beat player 2 received nor inside a gap of its stream (F21's own class: the g-is-None arm), one with no posting in the trace, and a gap of 1.58 beats (the bound is the posting's own next beat, 469 ms, not 500) — and a session on which accounting() raises is a failure of its own, so a dropped rule gives a FAIL line, not a traceback. Swept, 67 single edits: 54 of the 67 edits fail the selftest, and the 13 rows that do not are the 10 distinct edits selftest()'s docstring names; each of these has a session only it catches (the statistics-line guard; the beat thread's three limits together and one by one; the superseded limit; the count against the log's lines; the beat-twice rule; the no-posting arm; the superseded rule and both its arms; a superseded beat explaining a beat its gap lacks; the 40-beat minimum and the unexplained-loss rule; SUPERSEDED_MAX, the slow and native dropped limits, the gap rule's 1.5 beats and its use of the posting's next beat, a gap's missing count less one, the half-beat rule, the 150 ms rule), 54 of the 67 fail the selftest and the 13 rows that do not are 10 distinct edits. Not pinned, as selftest()'s docstring lists word for word: three guards and a default no session can reach — the no-offset half of the no-posting arm, clock_offset()'s empty-input return and its no-offset return, and accounting()'s default of 9 for the nearest received beat (the last three named since the fix-up round's G-chk1-6) — clock_offset()'s 3 ms tolerance in both its uses, its eight-beat seed and its median (sections 15's G-chk-2 and G-chk-3), a bound moved by less than its session's margin (150 to 149 ms, half a beat to 0.41), and the selftest's own three standalone checks; the sessions and the changed figures counted" "python3 -I tests/prolink_interop.py --selftest > '$W/prolink_selftest.out' && grep -q '^prolink_interop selftest: passed (19 sessions and 3 figures changed on the clean one' '$W/prolink_selftest.out'"
-chk "replace_order.py's selftest (Addendum 58 sixth review critic-3; its seventh review's gate-2, stick-1 and gate-4 and that review's fix-up; its eighth review's gate-1 and gate-2 and its fix-up round's G-chk1-4; its ninth review's gate-4, the text only): the order checker catches each planted bad trace and passes each good one — a sync() and a syncfs(); a replace whose temp is not written and fsync'd before its rename (unsynced, fsync'd only after it, opened for writing again after its fsync, only opened read-only, or written only before an earlier rename of that name), whose temp's folder is not fsync'd between the rename and the let-go (or only before the rename), whose renamed file is fsync'd before the temp's folder or only through the held descriptor, whose old file is let go before that fsync, never closed, not held (or held for writing), or whose folder is not fsync'd after the close; a first save without the folder fsync, the renamed file's or the folder's after it, or with them out of order or on a descriptor of PATH from before the lookup, one whose lookup came before the temp was written or failed with EACCES, or with PATH opened or made between its lookup and its rename (boot4-7: open, openat, creat, mknod, mknodat, link, linkat, symlink, symlinkat, rename, renameat); the cue pair's EXT temp written or fsync'd after the DAT's rename, only opened read-only before it, the EXT renamed first with the DAT temp written after it, or a second pair's EXT temp written after that pair's DAT rename (the first pair's write is not its); --expect either way; --mdj-new without a mkdir of MDJ/, with the root fsync'd after an open in MDJ/, or a PIONEER/ that is not the stick's or is fsync'd before the mkdir or after the root; --diag with the sixth round's order (the mkdirs, then one chain: stick-1; also below a MDJ/ made durable first), a PIONEER/ fsync before a mkdir, after the parent's first fsync, left out for MDJ/, or of another tree, of / or inside MDJ/ (gate-4 and the fix-up), a folder made outside MDJ/, a deepest parent fsync'd before the deepest mkdir (a FAIL line, no longer a traceback), the chain walk top-down, finished after the rename or met only by a fsync from before the top-most mkdir, a file created (open, openat, creat), renamed in (renameat) or a folder made (mkdirat) in a new folder before its parent's fsync, a folder's own fsync on the descriptor number PIONEER/ had (the player reuses its numbers), a bad replace inside a diagnostics trace, and a diagnostics trace in which nothing is written in a new folder (empty or truncated); and it passes the good traces (a replace, a first save, the cue pair, MDJ/ made, the diag made one level at a time on the three sticks, every folder on one descriptor number, a stick mounted in a folder named MDJ). Since the eighth review (gate-1) three more plants — a first save whose ENOENT lookup sits between two write opens of the temp, a --mdj-new trace whose mkdir of MDJ/ failed EEXIST with PIONEER/ and the root fsync'd after it, and a --diag trace whose only create is in a pre-existing folder — and, since its fix-up round (G-chk1-4), two more plants and four more good traces: a new folder removed and made again with nothing fsync'd after the second mkdir, a bad replace onto a name holding MDJ_DIAG (only the flag's own rename, by its source, is left out of the replace rules), two replaces of the same file one after the other, a --mdj-new trace whose root is fsync'd before MDJ/'s mkdir as well as after, a --diag trace on a stick that already has MDJ/ and MDJ/diag, and a rename that failed (nothing moved: neither a replace nor counted by --expect). Swept, 222 single edits — each of the 21 rules dropped in turn, the fix round's 100 loosenings and, added by the fix-up round, every one of the eighth review's gate reviewer's own 101, which the fix round had not run: each of these 14 rules has a plant only it catches, so dropping it fails the selftest — :88, :95, :100, :106, :108, :116, :119, :125, :126, :145, :149, :165, :167, :168; :98 has no plant of its own and cannot have one while fd_new is empty whenever fd_dir is (the rule after it refuses the same trace), so it is pinned only by the message its plant must carry; and these 6 are caught as a plant that raises — :92, :99, :104, :107, :143, :161, the line after each using the value the rule guards against, an index out of an empty list or a None where a number or a path is wanted — which the selftest reports as a RAISED line and a lower count, not a traceback (gate-2). 182 of the 201 loosenings lower a count or fail a good trace. Not pinned, as selftest()'s docstring names them one by one: the 19 rows that do not are 13 distinct edits — three met by another rule, four stricter so they cannot let a bad trace through, two differing only on a trace the player cannot make (one of them, the chain walk begun at the deepest mkdir, accepts what check() refuses on a trace with a folder removed and made again: measured, G-chk2-1; the player has no rmdir), and four unreachable and measured so (a descriptor counted live at the index it is opened or closed at, and fsyncs_of()'s window widened by one call at either bound: 0 occurrences over the 84 plants, the 14 good traces and the 10 real straces the gate feeds this checker)" "python3 -I tests/replace_order.py --selftest > '$W/replace_order_selftest.out' && grep -q '^replace_order selftest: caught 84 planted traces$' '$W/replace_order_selftest.out' && grep -q '^replace_order selftest: passed 14 good traces$' '$W/replace_order_selftest.out'"
-chk "syscall_audit.py's selftest (Addendum 58 seventh review gate-9, its eighth review critic-3, its fix-up round's G-chk1-2 and G-chk1-3; no qemu, no binary): the parser catches its 34 planted calls and passes its 5 harmless ones, and the audit itself, run as the ARMv5 leg runs it, refuses an --extra trace that adds nothing — missing, empty, or holding no traced call (qemu's own error line) — each with its own message, and fails before it traces anything (an empty one passed silently, a missing one failed with a traceback); a traced one is read; and four malformed command lines are refused with the usage line and the exit 2 the module docstring names (--extra last, --extra without an =, fewer than four paths, no argument: critic-3 — the guard gate-9 added was unpinned, and without it a malformed --extra raised). Swept, 73 single edits: each of these has a plant only it catches — each of DENY's 11 names, /dev/mtd, /dev/ubi, /dev/mem, /dev/kmem and /dev/port, /sys/uid, /sys/module/otp and /sys/module/unique_id, a write-open under /proc and one under /sys, creat() counted as a write, each of O_WRONLY, O_RDWR, O_CREAT, O_TRUNC and O_APPEND in that test, open()/openat()/creat() as path calls, both path normalisations, mknod(), mknodat() and both MTD majors, ubi/mtd/jffs2/yaffs in the mount test, and the guard that skips a call whose path qemu rendered as a pointer instead of a string (the last six from G-chk1-2, which found that claim saying every alternative while those had no plant) — as do read_trace()'s three refusals and its result, the audit's exit 3 and its refusing before it traces or makes its work folder, and the argument guard's four arms. 69 of the 73 fail the selftest, 49 of them through the module-level assert on the plants, which raises rather than printing a FAIL line. Since test player 4 (FINDINGS Addendum 75) it also checks the 2.6.31 table and the musl fallback set against the 30 slots the stock kernel leaves empty, on a line of its own that a leg of its own pins (a failure there fails this line too); since its §17 the 30 are pinned whole, their sorted name/number pairs, and three planted lists — alarm renamed vhangup, alarm misspelt alarmx, alarm renumbered 28 — must each be refused by the same check, each caught by the comparison with the pin alone (with it dropped none is), counted on this line too (the verifier of test player 4 renamed alarm to vhangup, and both lines still passed while the audit allowed alarm again). Not pinned, as selftest()'s docstring lists word for word: the rest of the 2.6.31 table, its names beyond those 30 (only how many there are, 296), and the unexpected-syscall count (no binary is traced here: the ARM-gated audit leg does that), and the two guards on the parser's plants, the only 4 of the 73 the summary line does not see — either one alone can go while the other still catches a parser regression, and with both gone a parser regression is unseen as well, measured (G-chk1-3)" "python3 -I tests/syscall_audit.py --selftest > '$W/syscall_audit_selftest.out' && grep -qx 'syscall_audit selftest: passed (34 planted calls caught, 5 harmless passed; 3 planted empty-slot lists refused; 3 --extra traces that add nothing refused (missing, empty, no call), each with its own message, the audit stopping on them with exit 3 before it traced anything; 1 traced one read; 4 usage errors refused with the usage line and exit 2: no argument, three paths, --extra last, --extra without a value)' '$W/syscall_audit_selftest.out'"
-chk "stall_check.py --selftest (Addendum 58 sixth review critic-3, seventh review gate-1 and its two checks, eighth review gate-3, gate-4 and beats-1, its fix-up round's G-chk1-1): 64 synthetic traces, each caught by its own rule and no other, and 9 clean traces at the bounds that must pass; a plant that raises is a FAIL line, not a traceback. Swept, 212 single edits — each of the 28 rules dropped in turn, each mode's use of judge(), aimed() and counters() severed and each mode body replaced by return 0, and 152 loosenings of a bound, a flag test or a parsing step, with each numeric bound then walked value by value past its plant — and each of these rules has a plant only it catches: judge()'s block-trace guard, sent at once, a send or count without its posting, a frame never heard, the early/late window, the twice rule and its other half (a beat both sent and counted), the gap rule, a skipped number; aimed()'s missed outcome; both counters, each planted one short and one over; the trim mode's superseded guard, its 50 beats, its five-aim guard, its sync_trim_us and walk minimums (a plant per arm), --moved, --seams and --unjudged; the claim mode's per-outcome aim count, its superseded guard and its 50 beats; the rate mode's aimed-stall rule (a plant per arm); the stall mode's six-of-each (one plant for the per-outcome arm, one for the total); and the sync mode's stall-and-point count (a plant per arm), its lock before the first stall (one for the 0.01-beat band, one for the locked flag), its 250 ms relock, its unlocked-again arm and its pitch band. Each mode's use of each shared rule has one too, the sync mode's return 0 included, and 202 of the 212 edits fail the selftest (EARLY_US to 1.2 ms, LATE_US past 1.7 ms, EARLY_TOL_US to 2.15, MIN_AIMS by one on either stall outcome, MIN_CLAIM by one, the twice window to 4 ms, the gap rule to 1.503 beats, aimed()'s 100 ms window and its off-time arm, kept(), the sync bands and windows, the rate mode's PITCH/JOG pattern, heard()'s loop folding and its nearest-to-due choice). Not pinned, as selftest()'s docstring lists word for word: the 10 rows that leave the counts unchanged, 8 distinct edits — a bound moved by less than its plant's margin, each margin walked (EARLY_US up to 1.199 ms, LATE_US up to 1.700, EARLY_TOL_US up to 2.149, the twice window down to 4.037 and the gap rule up to 1.502 beats), the tolerated-early list computed when --early is 0 (no verdict changes), and main()'s own argument handling: the --early default, the option set --trim accepts, and --selftest with an extra argument" "python3 -I tests/stall_check.py --selftest > '$W/stall_selftest.out' && grep -q '^STALL CHECK SELFTEST PASSED (64 plants, 9 clean traces)$' '$W/stall_selftest.out'"
-chk "outclock_test (Addendum 55 review finding 4) under ASan+UBSan: where the DAC is, against a simulated output with ALSA's semantics (a DAC taking frames from a queue at 44.1 kHz, a writer that blocks for a period of room, DELAY after each write) — within 3 source frames of the frame actually at the DAC at any moment, at 4 geometries and two tempos, through loops wrapping inside a period, jumps with and without the rewind, a thread waking up to 10 ms late, an xrun (nothing claimed until the queue is known again), a track load, PLAY after a pause; the lead of a seek; the old constant (periods - 1/2 behind the render) measured a period early" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Wno-sign-compare -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/outclock_test' tests/outclock_test.c -lm && '$W/outclock_test' > '$W/oct.txt' && grep -q '^PASSED' '$W/oct.txt'"
-chk "lib_test (Addendum 55) under ASan+UBSan on the real export: the library's arrays sized to its rows (the export's tracks: about 410 KB, not the caps' 2.5 MB — locked RAM on the unit), names resolved, an empty and a missing library, a cap that holds; the export with its playlist tables hidden (tracks and no playlists: the empty tables freed) and the playlist view on it — BROWSE opens nothing at any row (Addendum 55 review finding 1: it read the freed table), the view draws" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/lib_test' tests/lib_test.c && TMPDIR='$W' '$W/lib_test' '$PDB' > '$W/lib_test_san.out' 2>&1 && grep -q '^PASSED' '$W/lib_test_san.out'"
-chk "keylock_test builds" "gcc -O2 -std=gnu11 -Isrc -o '$W/keylock_test' tests/keylock_test.c -lm"
-chk "keylock: the two-tone splice test (Addenda 29, 41) pinned to SoundTouch (test player 5; Sander's decision of 2026-11-21, DECISIONS Q131, 'Pin SoundTouch exactly'; FINDINGS Addendum 76 §9; tests/keylock_test.c splice): at each ratio its splice measure was taken at for him, 0.94, 0.98, 1.02, 1.06, 1.08, 1.10 and 1.16, and at 1.0, the whole output on the two tones (6 s of 440 + 1320 Hz) is SoundTouch 2.4.1's own, bit for bit: its length and hash pinned from the library's own TDStretch (the keylock bench's integer build, fed the same tones), which the keylock gives too, so any change to the output fails; and the worst 0.5 s block against the two-tone fit holds that ratio's measured level, 21.88 to 44.69 dB (89.71 at 1.0), in place of Addendum 29's 30 dB floor, the WSOLA's, which SoundTouch's weighting of its search towards the seek's middle does not meet on these tones (Addendum 76 §5); at each the duration within 2 % and the pitch, at 1.0 the identity; and the run at 1.08 with [1] to [6] and the run at 1.0 pass, as before" "'$W/keylock_test' splice > '$W/kl_splice.out' && [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   duration error' '$W/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   output pitch' '$W/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   identity SNR' '$W/kl_splice.out') = 1 ] && [ \$(grep -c '^  ok' '$W/kl_splice.out') = 33 ] && ! grep -q 'FAIL' '$W/kl_splice.out' && grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/kl_splice.out' && grep -q '^KEYLOCK TEST PASSED\$' '$W/kl_splice.out' && '$W/keylock_test' | grep -q PASSED && '$W/keylock_test' 1.0 | grep -q PASSED"
-chk "the keylock is SoundTouch 2.4.1's TDStretch in integer C, its splice search spread over the audio periods (test player 5, FINDINGS Addendum 76 §1, Sander's choice, DECISIONS Q127; src/mdj_keylock.h; tests/keylock_test.c [1] to [6], 19 checks): [1] 4 s of integer synthetic material (the same samples on every build) at +2, +6 and -6 %, 256-frame blocks in the deck's pattern: the output's hash is the keylock bench's candidate B's (work/keylock_bench/src/cand_b.c, itself bit-identical to the library's own build); [2] the spread search the same as the library's order (the whole search when a sequence is made), bit for bit, in blocks of 64, 1000 and 4096 frames and with the tempo moving across the seek's and the sequence's steps; [3] in 256-frame periods at most a period's share of the candidates (83-86; the library's order makes a whole search, 793-837, in one: 3.3-3.5 M ARM instructions); [4] on a ramp naming its frames, the frame heard next (mdj_kl_heard: the landing of test player 4's fix 9) exactly the frame that comes out, the nominal one near it and moving by exactly the tempo; [5] the KEY SHIFT's extremes (tempo 0.5 and 2.0): the duration and the pitch, and tempo moves (1.0, 1.25, 0.8) followed within 1 %; [6] the integer square root against the bench's: every check passes, on the host" "'$W/keylock_test' > '$W/kl.out'; sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/kl.out' > '$W/kl16.txt'; [ \$(grep -c '^  ok' '$W/kl16.txt') = 19 ] && ! grep -q 'FAIL' '$W/kl16.txt' && grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/kl16.txt'"
-chk "keylock_test under ASan+UBSan with leak checks (test player 5, FINDINGS Addendum 76 §1): at 1.08 the duration and the pitch and the two-tone pins of Sander's decision of 2026-11-21, DECISIONS Q131, at 1.08 (the whole output on the two tones SoundTouch 2.4.1's own, bit for bit, and the splice measure at its measured level; since Build C, FINDINGS Addendum 76 §19: the run printed them, the leg read only the duration and the pitch), the four checks of the tempo, none failing, its [1] to [6] (19 checks) and the identity at 1.0, as on the host; every stretcher freed, no sanitizer report (the port spells its wrapping out in unsigned arithmetic: no -fwrapv here); since release A59 (FINDINGS Addendum 82 §2: test player 5's Build C check planted a wrong pin at a ratio other than 1.08, and this leg passed it) also the splice test's eight ratios (splice), as the host's and the 32-bit legs run them: each ratio's length and hash SoundTouch 2.4.1's own and its measured level, the duration, the pitch, the identity at 1.0" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/keylock_san' tests/keylock_test.c -lm && '$W/keylock_san' > '$W/kl_san.out' 2>&1; sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/kl_san.out' > '$W/kl_san16.txt'; sed -n '1,/^KEYLOCK \[1\] to \[6\] (/p' '$W/kl_san.out' > '$W/kl_san0.txt'; [ \$(grep -c '^  ok' '$W/kl_san16.txt') = 19 ] && ! grep -q 'FAIL' '$W/kl_san16.txt' && grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/kl_san16.txt' && grep -q '^  ok   duration error' '$W/kl_san0.txt' && grep -q '^  ok   output pitch 440' '$W/kl_san0.txt' && grep -q '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl_san0.txt' && grep -q '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl_san0.txt' && [ \$(grep -c '^  ok' '$W/kl_san0.txt') = 4 ] && ! grep -q 'FAIL' '$W/kl_san0.txt' && ! grep -q 'runtime error\|Sanitizer' '$W/kl_san.out' && '$W/keylock_san' 1.0 > '$W/kl_san1.out' 2>&1 && grep -q '^KEYLOCK TEST PASSED' '$W/kl_san1.out' && '$W/keylock_san' splice > '$W/kl_san_splice.out' 2>&1 && [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl_san_splice.out') = 8 ] && [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl_san_splice.out') = 8 ] && [ \$(grep -c '^  ok   duration error' '$W/kl_san_splice.out') = 8 ] && [ \$(grep -c '^  ok   output pitch' '$W/kl_san_splice.out') = 8 ] && [ \$(grep -c '^  ok   identity SNR' '$W/kl_san_splice.out') = 1 ] && [ \$(grep -c '^  ok' '$W/kl_san_splice.out') = 33 ] && ! grep -q 'FAIL' '$W/kl_san_splice.out' && grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/kl_san_splice.out' && grep -q '^KEYLOCK TEST PASSED\$' '$W/kl_san_splice.out' && ! grep -q 'runtime error\|Sanitizer' '$W/kl_san_splice.out'"
-chk "bigfont_test: the big font (MDJ_F_BIG, 16x32) keeps glyphs only for what the player draws in it (gen/mkfonts.py BIG_KEEP: the BPM, the time, DIAGNOSTICS, and '?'), the rest blank for the image's room — each kept character draws, a blanked one does not (host and ASan+UBSan); and the player draws with MDJ_F_BIG at exactly those 3 places (a new use must add its characters to BIG_KEEP)" "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Werror -Isrc -o '$W/bigfont_test' tests/bigfont_test.c && '$W/bigfont_test' | grep -q '^PASSED: 0 failure' && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/bigfont_san' tests/bigfont_test.c && '$W/bigfont_san' | grep -q '^PASSED: 0 failure' && [ \$(grep -o '&MDJ_F_BIG' src/*.h src/*.c | wc -l) = 3 ]"
-chk "ui_test builds" "gcc -O2 -std=gnu11 -Isrc -o '$W/ui_test' tests/ui_test.c"
-chk "ui_test renders deck + browser from the real export" "'$W/ui_test' '$EXT' '$DAT' '$PDB' '$W/deck.ppm' '$W/browse.ppm' | grep -q 'PPTH' && [ -s '$W/deck.ppm' ] && [ -s '$W/browse.ppm' ]"
-chk "ui_test: named memory cues (an active loop drawn as a double marker) and the beat countdown render (MEMDEMO, Addendum 53)" "MEMDEMO=1 '$W/ui_test' '$EXT' '$DAT' '$PDB' '$W/deck_mem.ppm' | grep -q 'MEMDEMO: 2 memory points' && [ -s '$W/deck_mem.ppm' ] && ! cmp -s '$W/deck_mem.ppm' '$W/deck.ppm'"
-chk "mdj_input_test / mdj_output_test compile" "gcc -O2 -std=gnu11 -fsyntax-only -Isrc onbox/mdj_input_test.c && gcc -O2 -std=gnu11 -fsyntax-only -Isrc onbox/mdj_output_test.c"
-chk "mdj_input_test fed a file of records (Addendum 58 review F23; tests/input_tool_check.py), host and under ASan+UBSan: a line per ladder press with its key or the MDJ_KEYMAP.txt line to write, and one at its release with the lowest and highest reading (the driver re-latches a held button's reading every 30 ms: it printed a 'down' line each time), the record only when it changes or carries a jog or browse delta (it printed every read while anything was held: thousands a press), each jog delta (BRINGUP step 4 sums them), each fader step and its resting value, nothing for the bytes the driver never writes or the knobs' jitter; -u 0x15 labels as the MDJ-500; a roll from one button to the next with no idle record between printed as two presses (second review S12), and a press whose first reading is 49 counts off the settled one as one (the third review: the split moved from 49 to 100 counts)" "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/mdj_input_test' onbox/mdj_input_test.c && python3 -I tests/input_tool_check.py '$W' '$W/mdj_input_test' > '$W/input_tool.out' && grep -q '^PASSED' '$W/input_tool.out' && gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/mdj_input_test_san' onbox/mdj_input_test.c && python3 -I tests/input_tool_check.py '$W' '$W/mdj_input_test_san' > '$W/input_tool_san.out' && grep -q '^PASSED' '$W/input_tool_san.out'"
-chk "mdj_output_test takes no device paths (Addendum 58 review G4: an argument can name any node, /dev/mtd0 included): given two writable files as arguments it leaves both untouched and opens only /dev/keyb, which is absent here, so it stops at once" "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/mdj_output_test' onbox/mdj_output_test.c && : > '$W/ot_keyb' && : > '$W/ot_vfd' && ! timeout 60 '$W/mdj_output_test' '$W/ot_keyb' '$W/ot_vfd' > '$W/ot.out' 2>&1 && [ ! -s '$W/ot_keyb' ] && [ ! -s '$W/ot_vfd' ] && grep -q '^open: No such file or directory' '$W/ot.out'"
-chk "ledproto_test (Addendum 38): /dev/keyb 14-byte records are SET/CLEAR masks (not a state bitmap) replayed through a model of the driver's activeLeds; every record carries USB mux = 1 (the stick), MIDI only on request; LED walk; LED_NAME=bit keymap lines, by themselves and through the player's reader; test player C: the MDJ-900's own LED map (unit types 0x0d, measured, and 0x05: PLAY 0, CUE 2, LOOP IN 4, LOOP OUT 5, LINK 6, VINYL 7, HOT CUE 4 8, HOT CUE 1-3 9-11, KEYLOCK 12, USB 13, AUTO LOOP 2-16 16-19, REV 20, SLIP 21; bits 1 and 3 unused), the other unit types' as they were, LED_NAME=bit holding in either order, and the records it makes" "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/ledproto' tests/ledproto_test.c && TMPDIR='$W' '$W/ledproto' | grep -q 'ALL LED PROTOCOL TESTS PASSED'"
-chk "ledproto_test under ASan+UBSan (Addendum 58 review F27: Addendum 58 said its LED defaults ran under the sanitizers, and no leg did; F22: the LED_NAME=bit lines parsed with strtol, what may follow the bit; through the player's reader, each refusal logged by its line number under the keys' cap)" "gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/ledproto_san' tests/ledproto_test.c && TMPDIR='$W' '$W/ledproto_san' > '$W/ledproto_san.out' && grep -q 'ALL LED PROTOCOL TESTS PASSED' '$W/ledproto_san.out'"
-chk "audio_safety_test (Addendum 58), host and under ASan+UBSan: the S/PDIF mirror's writes never block the audio thread (AUD-6: the PCM core takes a write's blocking mode from the substream, which only the open and a PREPARE set, and the mirror set O_NONBLOCK after its PREPARE: blocking until its first xrun; a model of that rule), and a crash mutes the outputs first (AUD-7: the stock app's settle signal is 186 ms of full-scale DC and it never mutes at its start): each fatal signal sends E600 1 and still ends the process by that signal; so does a stack overflow, on the main thread and on a thread mdj_thread_start started (review F30: the handler runs on an alternate signal stack); --pcm and --pcm2 refuse an MTD or memory device before any ioctl (review G4)" "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/audio_safety' tests/audio_safety_test.c && '$W/audio_safety' > '$W/audio_safety.out' && grep -q '^PASSED' '$W/audio_safety.out' && gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/audio_safety_san' tests/audio_safety_test.c && ASAN_OPTIONS=allow_user_segv_handler=1 '$W/audio_safety_san' > '$W/audio_safety_san.out' && grep -q '^PASSED' '$W/audio_safety_san.out'"
-chk "display_safety_test (Addendum 58, SAFETY D1), host and under ASan+UBSan: after a takeover the panel shows fb0 (INIT-5: the killed stock app may have left HW_LCDIF_NEXT_BUF on its own buffer; against a model of the stock fbdev, the open pans nothing, review G1, and mdj_fb_pan0 pans once to page 0; no blank of any kind) and the console's 600 s blank is disarmed as the stock app's init lcd does it (INIT-6: a blank oopses the panel driver and the LCD stays dark until a power-cycle): exactly ESC[?25l ESC[9] reach a pty standing in for tty0; a regular file, a missing path, /dev/null and a character device that is not a terminal in its place are left alone (review G4: a terminal, not only a character device); an MTD device, an mtdblock and a memory device are refused by number as --fb, --tty0, --keyb, --vfd and the jog display, before any ioctl, mmap or write (crafted numbers, model nodes, the real /dev/null, /dev/zero and /dev/full); one page (the stock kernel's, FINDINGS Addendum 60: drawn into, it flickered): frames drawn into a frame of RAM, nothing reaching fb0 before the flip, which copies the frame as drawn or turned 180 degrees (its pixels in reverse order), the frame drawn staying upright for the screenshots, drawn live as before without the RAM; turned by default on unit types 0x0d and 0x05 only, ROTATE=0|180 in MDJ_KEYMAP.txt over it, any other value refused; two pages: the pan as before, the page turned in place first; test player C: one page, only the 16-byte spans that differ from the frame last presented reach fb0 (nothing when nothing changed, one span for one pixel, upright or turned; 400 frames of random edits each checked against what changed), the whole frame at the first flip, after a change of the way round and every 128th; the two buffers (Addendum 74, SAFETY D8; the panel driver's node and the LCDIF modelled, its refresh latching NEXT_BUF): from all 8 states of the driver's record, NEXT_BUF and the panel at 4 refresh phases the normalization (one flip, at least 100 ms, then one mmap of 0x3FC00 at offset 0) leaves the record and the panel on fb0, and each of its steps is needed; 40 frames at 60, 31 and 25 Hz refreshes, upright and turned, drawn whole into the hidden buffer, never into the one the panel scans or is about to latch nor before a refresh has passed, each shown at the next refresh, no pan; every exit (clean with either buffer on show; crashes with fb1 on show, before a latch, inside the normalization; a crash and our next start) followed by a stock app that shows every frame it draws; every refusal (the node missing or held, another number, a memory, MTD or mxs_viim device behind it, the flip or the mapping refused, fb0 not the kernel's) leaves the copy as it was; the node and mxs_viim refused as --fb; since test player 5 (FINDINGS Addendum 76, DECISIONS Q130) the panel's refresh measured at the start (since test player 6e measured again while no track plays when the rule refused it, in the first 5 minutes: refresh_retry_test, below), against a model of the stock kernel's FBIO_WAITFORVSYNC (the VSYNC edge, its status latched since boot, the waiter's wake-up): 12 waits after the mapping, on fb0, a pointer to 0, none in the copy, none once the main loop runs; since test player 5.1 (FINDINGS Addendum 77) judged by Sander's rule of 2026-11-22 (DECISIONS Q136: the ten refreshes after the second wait at most 2 ms apart and all within 15-25 ms, the boot stream's 19.12 ms only a sanity check in the log): taken at the first unit's measured 18.68 ms (refused before), the boot stream's 19.116 ms, 15 and 25 ms, a 60 Hz and a 22 ms panel, with an edge inside the first wait's wake-up and with the waiter 0-0.9 ms late (drawn again the median + 2 ms after each flip, the main loop's gate 33.3 ms), refused with 40 ms and the 40 ms gate as before for a timeout (one wait), a signal, EINVAL, an answer of 0 or 11 (no wait after it), a waiter 0-4 ms late (more than 2 ms apart), 14, 26, 8 and 50 ms panels and the 12.74, 31.86 and 38.23 ms ones the boot stream's dividers took before, and at the rule's edges (2 ms apart in, 2.001 and 3 out; 15 and 25 ms in, 14.999 and 25.001 out, one of the ten too; an edge missed, an early return, a clock in 10 ms ticks); its worst case (a 2 ms spread, the wake-ups 10 ms later at the 2nd wait than at the 12th: the settle 0.2 ms over the true refresh; at 3 ms it would be 0.2 ms short: refused); 4,000 random measurements (wake-ups within 1 ms always taken; every one taken leaves a settle over the true refresh and the slowest measured); the lines fit the player's buffers; the normalization's starts on a 32 ms panel (refused) and the first unit's 18.68 ms (taken); the main loop as it runs, at 53.5 and 52.3 Hz and at 15 and 25 ms, the LCDIF latching NEXT_BUF at the VSYNC edge, 4 lines before or 12 after it: no frame into the buffer on show or about to be latched, at least 28 frames a second (27 at 25 ms; about 20.5 with the old fixed 40 ms); drawing turned == the upright frame turned, and the loop band's tint applied as written == the read-back it replaces, pixel for pixel (random frames, the overview and the detail view with a loop)" "gcc -O2 -std=gnu11 -Wall -Wno-misleading-indentation -Werror -Isrc -o '$W/display_safety' tests/display_safety_test.c && TMPDIR='$W' '$W/display_safety' > '$W/display_safety.out' && grep -q '^PASSED' '$W/display_safety.out' && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/display_safety_san' tests/display_safety_test.c && TMPDIR='$W' '$W/display_safety_san' > '$W/display_safety_san.out' && grep -q '^PASSED' '$W/display_safety_san.out'"
-chk "ladder_test (Addendum 58 and its review), host and under ASan+UBSan: the buttons as the driver reports them, three resistor ladders (0xFFFFFFFF = none, else bank<<16|adc): an idle record presses nothing (the word:bit decode took every mapped key for held: phantom presses, cue writes), each default key (the stock app's positions for the keys its handlers name, UNVERIFIED) down alone within the stock app's |adc - centre| < 40 of its centre (F39: the player took 40 too), the MDJ-900/1000's loop keys only on those units, a word with another bank's tag ignored; MDJ_KEYMAP.txt NAME=Bbank:centre[:window] and NAME=- applied, the old word:bit form ignored and counted; NAME=- holds when the unit type's defaults come after the file, as on the device (F6); a BOM, CRLF or a lone CR, tabs, blanks around the '=', overlong lines, trailing junk and numbers out of range (F22), each refused line logged by its number, LED lines too, at most 20 and then a count, the overlong-line notices under a cap of their own (the loads whose log is checked run in a child, so that a crash or a sanitizer report inside one reaches this log); the jog 1024 on the SSP1 unit types, 2048 elsewhere (F38); the state before the first record idle (F36); two keys one reading presses both logged, exactly when some reading does (|c1 - c2| <= w1 + w2 - 2), at the load and for the keys mdj_keymap_unit fills in after it (the sixth review's input-4, the seventh's input-2); the test player's part B: on the MDJ-900 (0x0d, 0x05) each of its 30 buttons at every reading measured on the first unit gives its key alone, and with SHIFT held the key of its SHIFT label (nothing for TEXT, SEARCH WINDOW, BPM MODE, LOCK, nor for SETTINGS, SOURCE SELECT USB, MIDI, LINK, BPM TAP), no reading of any bank giving two keys; the other unit types' defaults as they were; the first unit's five-line MDJ_KEYMAP.txt applied with nothing logged in either order; the SHIFT line NAME=SHIFT+Bbank:centre[:window] and what it cannot read logged by number; a plain and a shifted key on one button not an overlap, two shifted ones an overlap; BROWSE_DIR= and JOG_DIR=; test player C: on the MDJ-900 (0x0d, 0x05) the jog 3840 counts a platter turn (the stock app's figure; 1024 stays on 0x01/0x09) and BROWSE reversed by default, the file's BROWSE_DIR= and JOG= holding in either order" "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/ladder_test' tests/ladder_test.c && TMPDIR='$W' '$W/ladder_test' > '$W/ladder_test.out' && grep -q '^PASSED' '$W/ladder_test.out' && gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/ladder_test_san' tests/ladder_test.c && TMPDIR='$W' '$W/ladder_test_san' > '$W/ladder_test_san.out' && grep -q '^PASSED' '$W/ladder_test_san.out'"
-chk "cues_test: cue write-back reproduces rekordbox's own bytes, deck MEMORY/DELETE/hot-loop round trip" "gcc -O2 -std=gnu11 -Isrc -o '$W/cues_test' tests/cues_test.c -lm && mkdir -p '$W/cues' && '$W/cues_test' '$W/cues' '$DAT' '$EXT' | grep -q PASSED"
-chk "jog_test: jog center display (HT1621 rings / LED ring) frames + stock segment map" "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/jog_test' tests/jog_test.c && '$W/jog_test' '$W/jog.ppm' | grep -q PASSED"
-chk "resample_test: 16-tap windowed sinc bit-transparent at 0%, >= 55 dB SNR, images < -45 dB" "gcc -O2 -std=gnu11 -Isrc -o '$W/resample_test' tests/resample_test.c -lm && '$W/resample_test' | grep -q PASSED"
-chk "resample_test's anti-aliasing banks (Addendum 52): a tone that folds back at 2x / 4x is attenuated by >= 10 dB, one inside the band keeps its level, up to 1.25x bit-identical" "'$W/resample_test' | grep -q 'ok   a tone that folds back at 2.0x' && '$W/resample_test' | grep -q 'ok   up to 1.25x the output is bit-identical'"
-chk "sinc table regenerates identically (gen/mksinc.py)" "python3 -I gen/mksinc.py > '$W/sinc.h' && cmp -s '$W/sinc.h' src/mdj_sinc_table.h"
-chk "the half sinc table the player carries regenerates identically (gen/mksinc.py --half)" "python3 -I gen/mksinc.py --half > '$W/sinch.h' && cmp -s '$W/sinch.h' src/mdj_sinc_half.h"
-chk "sinc_table_test: the resampler's sinc banks, phases 33..64 made when the program starts as phases 31..0 reversed (src/mdj_sinc.h: half the table the image had no room for), == gen/mksinc.py's tables in src/mdj_sinc_table.h, all 5200 entries bit for bit, read back from the arrays the resampler reads (host, and under ASan+UBSan)" "gcc -O2 -std=gnu11 -fwrapv -Wall -Wextra -Werror -Isrc -o '$W/sinc_table_test' tests/sinc_table_test.c && '$W/sinc_table_test' | grep -q 'ALL SINC TABLE TESTS PASSED' && gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/sinc_table_san' tests/sinc_table_test.c && '$W/sinc_table_san' | grep -q 'ALL SINC TABLE TESTS PASSED'"
-chk "art_test: JPEG decoder vs Pillow (63 files, PSNR >= 38 dB), progressive rejected, scaler" "gcc -O2 -std=gnu11 -Isrc -o '$W/art_test' tests/art_test.c && python3 -I -c 'import PIL' 2>/dev/null && mkdir -p '$W/art' && python3 -I tests/art_check.py '$W/art_test' '$W/art' | grep -q ' 0 failure'"
-chk "art_test: JPEG decoder fuzz under ASan+UBSan (5 files x 300 mutations)" "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/art_san' tests/art_test.c && for f in t_80x80_v2 t_240x240_v3 t_77x51_v1 prog t_8x8_v1_g; do ASAN_OPTIONS=detect_leaks=0 '$W/art_san' fuzz '$W/art/'\$f.jpg 300 | grep -q 'no crash' || exit 1; done"
+chk deck.build "deck_test builds" \
+  "gcc -O2 -std=gnu11 -Wall -Werror=implicit-function-declaration -Isrc -o '$W/deck_test' tests/deck_test.c -lm"
+chk deck.no_export "deck_test passes without the owner's analysis file, as anybody can run it" \
+  "CUE_EXT=/nowhere '$W/deck_test' > '$W/deck_no_export.txt' &&
+   grep -q 'ALL DECK TESTS PASSED' '$W/deck_no_export.txt'"
+chk deck.host "deck_test passes" \
+  "CUE_EXT='$EXT' '$W/deck_test' | kept | grep -q 'ALL DECK TESTS PASSED'"
+chk deck.tempo_rates "deck_test [19]: MASTER TEMPO and KEY SHIFT keep the tempo at every sample rate" \
+  "CUE_EXT='$EXT' '$W/deck_test' > '$W/dall.txt';
+   sed -n '/^\[19\]/,/^\[20\]/p' '$W/dall.txt' > '$W/d19.txt';
+   [ \$(grep -c '^  ok' '$W/d19.txt') = 14 ] &&
+   ! grep -q 'FAIL' '$W/d19.txt'"
+ran deck.tempo_rates && echo "        ($(grep -c '  ok' "$W/dall.txt") checks)"
+chk deck.slip_returns "deck_test [20]: every way into a slip returns to where the track would have been" \
+  "sed -n '/^\[20\]/,/^\$/p' '$W/dall.txt' > '$W/d20.txt';
+   [ \$(grep -c '^  ok' '$W/d20.txt') = 40 ] &&
+   ! grep -q 'FAIL' '$W/d20.txt'"
+chk deck.stretcher_out "deck_test [21]: playback leaving the stretcher goes on from the frame being heard" \
+  "sed -n '/^\[21\]/,/^\$/p' '$W/dall.txt' > '$W/d21.txt';
+   [ \$(grep -c '^  ok' '$W/d21.txt') = 13 ] &&
+   ! grep -q 'FAIL' '$W/d21.txt'"
+chk source.self "the reader of the source takes it as the compiler does, and no fact of source_words.txt can break unseen" \
+  "python3 -I -B tests/csrc.py --selftest '$W/csrc' > '$W/csrc.txt' 2>&1 &&
+   says '$W/csrc.txt' 'CSRC SELFTEST PASSED: 54 of 54' &&
+   python3 -I -B tests/source_words.py --selftest > '$W/source_words.txt' 2>&1 &&
+   says '$W/source_words.txt' 'SOURCE WORDS SELFTEST PASSED: 134 facts, broken in 942 ways; 11 wrong lists refused'"
+chk source.thread_starts "every thread of the player starts through mdj_thread_start, with its explicit stack" \
+  "words 18"
+chk clang.deck_lock "the deck and its pointer are touched and handed on only with the deck lock held, on every path of the source" \
+  "python3 -I -B tests/clang_check.py deck_lock '$W/clang' > '$W/clang_lock.txt' 2>&1 &&
+   says '$W/clang_lock.txt' 'CLANG deck_lock RIGHT: 0 finding(s) accepted, 4 functions not judged'"
+chk clang.audio_thread "the audio thread and all it calls allocate nothing and print nothing, on every path" \
+  "python3 -I -B tests/clang_check.py audio_thread '$W/clang' > '$W/clang_audio.txt' 2>&1 &&
+   says '$W/clang_audio.txt' 'CLANG audio_thread RIGHT: 6 finding(s) accepted, 16 calls allowed'"
+chk clang.warnings "the player compiles with clang's plain warnings, but for a short list with reasons" \
+  "python3 -I -B tests/clang_check.py warnings '$W/clang' > '$W/clang_warnings.txt' 2>&1 &&
+   says '$W/clang_warnings.txt' 'CLANG warnings RIGHT: 7 finding(s) accepted'"
+chk clang.self "the three find every planted mistake, at least one for each flag, in the words of its own rule" \
+  "python3 -I -B tests/clang_check.py --selftest '$W/clang' > '$W/clang_self.txt' 2>&1 &&
+   says '$W/clang_self.txt' 'CLANG SELFTEST PASSED: 43 of 43 planted mistakes found by their own rule, none with other blanks in the marks'"
+chk reach.threads "what the audio thread and the 1 ms reader reach and name of the player's state is on lists, and only the main loop asks for the deck without the lock" \
+  "python3 -I -B tests/reach_check.py '$W/reach' > '$W/reach.txt' 2>&1 &&
+   says '$W/reach.txt' \"REACH RIGHT: 25 functions allowed to the audio thread, 16 to the 1 ms reader, 5 that call through a pointer, 5 that print; 8 and 7 parts of the player's state, 7 to a save's job; 8 threads, none leads to app_has_deck, app_ld_finish, app_unload, which are the main loop's\""
+chk reach.self "a malloc, a print, a message, a file, a setting, a callback and two questions for the deck, planted, are found on their paths" \
+  "python3 -I -B tests/reach_check.py --selftest '$W/reach' > '$W/reach_self.txt' 2>&1 &&
+   says '$W/reach_self.txt' 'REACH SELFTEST PASSED: 23 of 23 planted calls found'"
+if [ -x "${CLANG_FORMAT:-$HOME/.cache/mdj/clang-format-22.1.8/clang-format}" ]; then
+  chk source.format "the player's C and the C of its tests are laid out one step a line, as .clang-format says" \
+    "bash ../tools/format.sh --check > '$W/format.txt' &&
+     says '$W/format.txt' 'FORMAT RIGHT: 33 files are left alone, and 54 lines in the others'"
+  chk format.self "what is not laid out so is told by file and line, and nothing passes that could not be asked" \
+    "bash ../tools/format.sh --selftest '$W/format' > '$W/format_self.txt' &&
+     says '$W/format_self.txt' 'FORMAT SELFTEST PASSED: 14 cases'"
+else pskip "source.format, format.self: the layout of the source (clang-format 22.1.8: setup.sh fetches it)"; fi
+chk source.principles "no new \`long\` for a size, one clock, one way to share a word" \
+  "python3 -I -B tests/principles_check.py --selftest > '$W/principles_self.txt' 2>&1 &&
+   says '$W/principles_self.txt' 'PRINCIPLES SELFTEST PASSED: 10 of 10' &&
+   python3 -I -B tests/principles_check.py > '$W/principles.txt' 2>&1 &&
+   says '$W/principles.txt' 'PRINCIPLES HOLD: 48 long, 2 clock, 21 atomic'"
+chk thread_stack.host "a thread of the player's has mdj_thread.h's stack, measured in the thread itself" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/thread_stack' tests/thread_stack_test.c -lpthread &&
+   '$W/thread_stack' > '$W/thread_stack.txt' &&
+   grep -qx 'THREAD STACK TEST PASSED' '$W/thread_stack.txt'"
+chk scratch.build "scratch_test builds" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/scratch_test' tests/scratch_test.c -lm"
+chk scratch.host "scratch_test: the platter's position tracking neither jitters nor drifts" \
+  "'$W/scratch_test' | kept | grep -q '^PASSED'"
+ran scratch.host && "$W/scratch_test" 2>/dev/null | sed -n '3,12p' | sed 's/^/        /'
+chk sync.host "sync_test: simulated players follow, take over and hand on the tempo" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/sync_test' tests/sync_test.c -lm &&
+   '$W/sync_test' | kept | grep -q '^PASSED'"
+chk link.host "link_test: the beacon and the LINK file service on loopback" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/link_test' tests/link_test.c -lpthread &&
+   rm -rf '$W/lt' &&
+   mkdir -p '$W/lt' &&
+   timeout 120 '$W/link_test' '$W/lt' | kept | grep -q '^PASSED'"
+chk link.peer_tool "tools/mdj_link_peer.py speaks the player's beacon and reads its file service" \
+  "H=\$('$W/link_test' '$W/lt2' 2>/dev/null | kept | sed -n 's/^  wire: //p');
+   [ -n \"\$H\" ] &&
+   python3 -I ../tools/mdj_link_peer.py --decode \$H | kept | grep -qx 'id=305419896 num=3 serving=True has_track=True key=14 key_shift=-2 track_id=522 name=MDJ 2a3f' &&
+   rm -rf '$W/srv' &&
+   mkdir -p '$W/srv/Contents' &&
+   head -c 1048576 /dev/urandom > '$W/srv/Contents/t.bin' &&
+   {
+     '$W/link_test' --serve '$W/srv' 27411 8 > '$W/srv.out' 2>&1 &
+   } &&
+     sleep 1 &&
+     python3 -I ../tools/mdj_link_peer.py --tport 27411 get 127.0.0.1 Contents/t.bin '$W/got.bin' &&
+     cmp '$W/got.bin' '$W/srv/Contents/t.bin' &&
+     ! python3 -I ../tools/mdj_link_peer.py --tport 27411 stat 127.0.0.1 ../etc/passwd >/dev/null"
+chk sync_link.asan "sync_test and link_test under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/sync_san' tests/sync_test.c -lm &&
+   '$W/sync_san' | kept | grep -q '^PASSED' &&
+   gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/link_san' tests/link_test.c -lpthread &&
+   rm -rf '$W/lts' &&
+   mkdir -p '$W/lts' &&
+   timeout 180 '$W/link_san' '$W/lts' | kept | grep -q '^PASSED'"
+chk prolink.host "prolink_test under ASan+UBSan: every Pro DJ Link packet, cut short and random ones too" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/prolink_test' tests/prolink_test.c &&
+   '$W/prolink_test' > '$W/plt0.txt' &&
+   grep -q '^PASSED' '$W/plt0.txt'"
+chk prolink.peer_tool "tools/mdj_prolink_peer.py decodes the player's status and beat packets" \
+  "HS=\$(sed -n 's/^  status wire: //p' '$W/plt0.txt');
+   HB=\$(sed -n 's/^  beat wire: //p' '$W/plt0.txt');
+   [ -n \"\$HS\" ] &&
+   [ -n \"\$HB\" ] &&
+   python3 -I ../tools/mdj_prolink_peer.py --decode-status \$HS | kept | grep -qx 'bb=1 beat=33 bpm100=13201 cue=511 dev=2 flags=228 fw=A.55 kind=10 length=284 mh=255 mm=1 mv=32768 name=MDJ-900 p1=3 p2=250 p3=9 packet=99 pitch1=1016594 pitch2=1016594 pitch3=1016594 pitch4=1016594 port=50002 slot=3 sub=4 sync_n=7 track_dev=2 track_id=200 ttype=1' &&
+   python3 -I ../tools/mdj_prolink_peer.py --decode-beat \$HB | kept | grep -qx 'bb=2 bpm100=13201 dev=3 eighth_beat=3636 fourth_beat=1818 kind=40 name=MDJ-900 next_bar=1363 next_beat=454 pitch=1048576 port=50001 second_bar=2727 second_beat=909 sub=0'"
+chk plnet.host "plnet_test under ASan+UBSan: the three Pro DJ Link sockets and the beat thread" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/plnet_test' tests/plnet_test.c -lpthread &&
+   { '$W/plnet_test' > '$W/plnet_prio.txt'; grep -q '^PASSED' '$W/plnet_prio.txt'; }"
+# beat_priority FILE: what the kernel gave the beat thread, as plnet_test has it from the kernel for that thread: "granted", the
+# SCHED_FIFO 45 it asked for, or "refused", where a run may have no real-time priority (no root, or a container without one)
+beat_priority() {
+  if grep -q "^  ok .*as the kernel reports it: .*(SCHED_FIFO 45, as it asked)" "$1" 2> /dev/null; then echo granted
+  elif grep -q "^  ok .*as the kernel reports it: .*(SCHED_OTHER: this run may have no real-time priority" "$1" 2> /dev/null; then echo refused
+  else echo "not said"
+  fi
+}
+if [ "$(beat_priority "$W/plnet_prio.txt")" != refused ]; then
+  # needs: plnet.host
+  chk plnet.granted "... and this kernel granted the beat thread SCHED_FIFO 45 in that run, on the thread itself (SAFETY D5)" \
+    "[ \"\$(beat_priority '$W/plnet_prio.txt')\" = granted ]"
+else need "plnet.granted: the beat thread at SCHED_FIFO 45, granted by the kernel (SAFETY D5; the review of test player 6l, its L4): this kernel refused it to this run"; fi
+chk beatclaim.host "beatclaim_test under ASan+UBSan: a beat is never sent twice, nor counted as superseded once taken" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/beatclaim_test' tests/beatclaim_test.c -lpthread &&
+   '$W/beatclaim_test' > '$W/beatclaim_test.out' &&
+   grep -q '^PASSED' '$W/beatclaim_test.out'"
+chk beatwait.host "the beat thread sleeps between beats whatever its wait returns" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/beatwait_test' tests/beatwait_test.c -lpthread &&
+   '$W/beatwait_test' > '$W/beatwait_test.out' &&
+   grep -q '^PASSED' '$W/beatwait_test.out'"
+chk beatwait.asan "beatwait_test under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/beatwait_san' tests/beatwait_test.c -lpthread &&
+   '$W/beatwait_san' > '$W/beatwait_san.out' &&
+   grep -q '^PASSED' '$W/beatwait_san.out'"
+chk decprio.host "the decoder thread's priority follows its margins" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/decprio_test' tests/decprio_test.c -lpthread &&
+   '$W/decprio_test' > '$W/decprio_test.out' &&
+   grep -q '^PASSED' '$W/decprio_test.out' &&
+   [ \$(grep -c '^  ok' '$W/decprio_test.out') = 29 ]"
+chk decprio.asan "decprio_test under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/decprio_san' tests/decprio_test.c -lpthread &&
+   '$W/decprio_san' > '$W/decprio_san.out' &&
+   grep -q '^PASSED' '$W/decprio_san.out' &&
+   [ \$(grep -c '^  ok' '$W/decprio_san.out') = 29 ]"
+# decprio_shares PROGRAM ...: the decoder's share of a processor at its two levels, by this build of decprio_test
+decprio_shares() {
+  local said="$W/checks/$CHECK/shares.txt"
+  "$@" --shares > "$said" && grep -q '^PASSED' "$said" && [ "$(grep -c '^  ok' "$said")" = 5 ]
+}
+# nice_room: the two levels stand ten nice values apart, and this run may begin at 9 or less (root may at any)
+nice_room() { [ "$(nice -n -20 nice 2> /dev/null)" -le 9 ]; }
+if nice_room; then
+  # needs: decprio.host decprio.asan
+  chk decprio.shares "... and at its two levels the decoder has its share of a processor beside busy threads" \
+    "decprio_shares '$W/decprio_test' && decprio_shares '$W/decprio_san'"
+else need "decprio.shares: the decoder's share of a processor at its two levels: start the run without nice, or with 9 at most (its two levels stand ten nice values apart); this one has $(nice)"; fi
+chk rotary.host "the BROWSE knob's false counts are dropped" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/rotary_test' tests/rotary_test.c &&
+   '$W/rotary_test' > '$W/rotary_test.out' &&
+   grep -q '^PASSED' '$W/rotary_test.out'"
+chk rotary.asan "rotary_test under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/rotary_san' tests/rotary_test.c &&
+   '$W/rotary_san' > '$W/rotary_san.out' &&
+   grep -q '^PASSED' '$W/rotary_san.out'"
+chk transport.host "transport_test: CUE held then PLAY, and SLIP from a paused deck" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/transport_test' tests/transport_test.c -lm &&
+   '$W/transport_test' > '$W/transport_test.out' &&
+   grep -q '^TRANSPORT TEST PASSED' '$W/transport_test.out'"
+chk transport.asan "transport_test under ASan+UBSan with leak checks" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/transport_san' tests/transport_test.c -lm &&
+   '$W/transport_san' > '$W/transport_san.out' &&
+   grep -q '^TRANSPORT TEST PASSED' '$W/transport_san.out'"
+chk transport.autoloop "transport_test [3]: AUTO LOOP stays in phase with QUANTIZE" \
+  "sed -n '/^\[3\]/,/^\[4\]/p' '$W/transport_test.out' > '$W/tt3.txt';
+   [ \$(grep -c '^  ok' '$W/tt3.txt') = 19 ] &&
+   ! grep -q 'FAIL' '$W/tt3.txt'"
+chk transport.jog_paused "transport_test [4]: the jog moves a paused deck" \
+  "sed -n '/^\[4\]/,/^TRANSPORT TEST/p' '$W/transport_test.out' > '$W/tt4.txt';
+   [ \$(grep -c '^  ok' '$W/tt4.txt') = 22 ] &&
+   ! grep -q 'FAIL' '$W/tt4.txt'"
+chk transport.slip_pause "transport_test [5]: SLIP PAUSE in VINYL mode only" \
+  "sed -n '/^\[5\]/,/^\[6\]/p' '$W/transport_test.out' > '$W/tt5.txt';
+   [ \$(grep -c '^  ok' '$W/tt5.txt') = 10 ] &&
+   ! grep -q 'FAIL' '$W/tt5.txt'"
+chk transport.slip_set_paused "transport_test [6]: a loop or REV set on a plain pause slips from PLAY on" \
+  "sed -n '/^\[6\]/,/^\[7\]/p' '$W/transport_test.out' > '$W/tt6.txt';
+   [ \$(grep -c '^  ok' '$W/tt6.txt') = 14 ] &&
+   ! grep -q 'FAIL' '$W/tt6.txt'"
+chk transport.search_tap "transport_test [7]: SEARCH's tap steps a paused deck half a CD frame" \
+  "sed -n '/^\[7\]/,/^TRANSPORT TEST/p' '$W/transport_test.out' > '$W/tt7.txt';
+   [ \$(grep -c '^  ok' '$W/tt7.txt') = 14 ] &&
+   ! grep -q 'FAIL' '$W/tt7.txt'"
+chk syscall_audit.table "the syscall audit's 2.6.31 table holds none of the stock kernel's empty slots" \
+  "python3 -I tests/syscall_audit.py --selftest > '$W/syscall_audit_table.out' &&
+   grep -qx \"syscall_audit table: none of the stock kernel's 30 empty slots, pinned whole (acct 51, alarm 27, epoll_pwait 346, get_mempolicy 320, getrlimit 76, kexec_load 347, lookup_dcookie 249, mbind 319, move_pages 344, mq_getsetattr 279, mq_notify 278, mq_open 274, mq_timedreceive 277, mq_timedsend 276, mq_unlink 275, pciconfig_iobase 271, pciconfig_read 272, pciconfig_write 273, perf_event_open 364, ppoll 336, pselect6 335, quotactl 131, select 82, set_mempolicy 321, signal 48, swapoff 115, swapon 87, umount 22, utime 30, vserver 313), is in the 2.6.31 table of 296 calls; each of the 14 musl time64 calls allowed falls back to a call in it; 3 planted lists refused (alarm renamed vhangup, alarm misspelt alarmx, alarm renumbered 28)\" '$W/syscall_audit_table.out'"
+chk prolink_interop.self "the network sessions' beat accounting counts right on made-up sessions" \
+  "python3 -I tests/prolink_interop.py --selftest > '$W/prolink_selftest.out' &&
+   grep -q '^prolink_interop selftest: passed (19 sessions and 3 figures changed on the clean one' '$W/prolink_selftest.out'"
+chk replace_order.self "the write-order checker catches each planted bad trace" \
+  "python3 -I tests/replace_order.py --selftest > '$W/replace_order_selftest.out' &&
+   grep -q '^replace_order selftest: caught 84 planted traces$' '$W/replace_order_selftest.out' &&
+   grep -q '^replace_order selftest: passed 14 good traces$' '$W/replace_order_selftest.out'"
+chk syscall_audit.self "the syscall audit catches each planted call and refuses an empty trace" \
+  "python3 -I tests/syscall_audit.py --selftest > '$W/syscall_audit_selftest.out' &&
+   grep -qx 'syscall_audit selftest: passed (34 planted calls caught, 5 harmless passed; 3 planted empty-slot lists refused; 3 --extra traces that add nothing refused (missing, empty, no call), each with its own message, the audit stopping on them with exit 3 before it traced anything; 1 traced one read; 4 usage errors refused with the usage line and exit 2: no argument, three paths, --extra last, --extra without a value)' '$W/syscall_audit_selftest.out'"
+chk stall_check.self "the beat checker catches each planted trace by its own rule" \
+  "python3 -I tests/stall_check.py --selftest > '$W/stall_selftest.out' &&
+   grep -q '^STALL CHECK SELFTEST PASSED (64 plants, 9 clean traces)$' '$W/stall_selftest.out'"
+chk outclock.host "outclock_test under ASan+UBSan: where the DAC is" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/outclock_test' tests/outclock_test.c -lm &&
+   '$W/outclock_test' > '$W/oct.txt' &&
+   grep -q '^PASSED' '$W/oct.txt'"
+chk lib.host "lib_test under ASan+UBSan on the real export: the library's arrays sized to its rows" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/lib_test' tests/lib_test.c &&
+   TMPDIR='$W' '$W/lib_test' '$PDB' > '$W/lib_test_san.out' 2>&1 &&
+   grep -q '^PASSED' '$W/lib_test_san.out'"
+chk keylock.build "keylock_test builds" \
+  "gcc -O2 -std=gnu11 -Isrc -o '$W/keylock_test' tests/keylock_test.c -lm"
+chk keylock.splice "keylock_test: the two tones come out bit for bit as SoundTouch 2.4.1 gives them" \
+  "'$W/keylock_test' splice > '$W/kl_splice.out' &&
+   [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   duration error' '$W/kl_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   output pitch' '$W/kl_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   identity SNR' '$W/kl_splice.out') = 1 ] &&
+   [ \$(grep -c '^  ok' '$W/kl_splice.out') = 33 ] &&
+   ! grep -q 'FAIL' '$W/kl_splice.out' &&
+   grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/kl_splice.out' &&
+   grep -q '^KEYLOCK TEST PASSED\$' '$W/kl_splice.out' &&
+   '$W/keylock_test' | kept | grep -q PASSED &&
+   '$W/keylock_test' 1.0 | kept | grep -q PASSED"
+chk keylock.host "keylock_test: SoundTouch's TDStretch in integer C, its search spread over the periods" \
+  "'$W/keylock_test' > '$W/kl.out';
+   sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/kl.out' > '$W/kl16.txt';
+   [ \$(grep -c '^  ok' '$W/kl16.txt') = 19 ] &&
+   ! grep -q 'FAIL' '$W/kl16.txt' &&
+   grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/kl16.txt'"
+chk keylock.asan "keylock_test under ASan+UBSan with leak checks" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/keylock_san' tests/keylock_test.c -lm &&
+   '$W/keylock_san' > '$W/kl_san.out' 2>&1;
+   sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/kl_san.out' > '$W/kl_san16.txt';
+   sed -n '1,/^KEYLOCK \[1\] to \[6\] (/p' '$W/kl_san.out' > '$W/kl_san0.txt';
+   [ \$(grep -c '^  ok' '$W/kl_san16.txt') = 19 ] &&
+   ! grep -q 'FAIL' '$W/kl_san16.txt' &&
+   grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/kl_san16.txt' &&
+   grep -q '^  ok   duration error' '$W/kl_san0.txt' &&
+   grep -q '^  ok   output pitch 440' '$W/kl_san0.txt' &&
+   grep -q '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl_san0.txt' &&
+   grep -q '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl_san0.txt' &&
+   [ \$(grep -c '^  ok' '$W/kl_san0.txt') = 4 ] &&
+   ! grep -q 'FAIL' '$W/kl_san0.txt' &&
+   ! grep -q 'runtime error\|Sanitizer' '$W/kl_san.out' &&
+   '$W/keylock_san' 1.0 > '$W/kl_san1.out' 2>&1 &&
+   grep -q '^KEYLOCK TEST PASSED' '$W/kl_san1.out' &&
+   '$W/keylock_san' splice > '$W/kl_san_splice.out' 2>&1 &&
+   [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl_san_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl_san_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   duration error' '$W/kl_san_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   output pitch' '$W/kl_san_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   identity SNR' '$W/kl_san_splice.out') = 1 ] &&
+   [ \$(grep -c '^  ok' '$W/kl_san_splice.out') = 33 ] &&
+   ! grep -q 'FAIL' '$W/kl_san_splice.out' &&
+   grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/kl_san_splice.out' &&
+   grep -q '^KEYLOCK TEST PASSED\$' '$W/kl_san_splice.out' &&
+   ! grep -q 'runtime error\|Sanitizer' '$W/kl_san_splice.out'"
+chk bigfont.host "bigfont_test: the big font keeps glyphs only for what the player draws in it" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/bigfont_test' tests/bigfont_test.c &&
+   '$W/bigfont_test' | kept | grep -q '^PASSED: 0 failure' &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/bigfont_san' tests/bigfont_test.c &&
+   '$W/bigfont_san' | kept | grep -q '^PASSED: 0 failure' &&
+   words 1"
+chk ui.build "ui_test builds" \
+  "gcc -O2 -std=gnu11 -Isrc -o '$W/ui_test' tests/ui_test.c"
+chk ui.host "ui_test renders the deck and the browser from the real export" \
+  "'$W/ui_test' '$EXT' '$DAT' '$PDB' '$W/deck.ppm' '$W/browse.ppm' | kept | grep -q 'PPTH' &&
+   [ -s '$W/deck.ppm' ] &&
+   [ -s '$W/browse.ppm' ]"
+chk ui.memory_cues "ui_test: named memory cues and the beat countdown render" \
+  "MEMDEMO=1 '$W/ui_test' '$EXT' '$DAT' '$PDB' '$W/deck_mem.ppm' | kept | grep -q 'MEMDEMO: 2 memory points' &&
+   [ -s '$W/deck_mem.ppm' ] &&
+   ! cmp -s '$W/deck_mem.ppm' '$W/deck.ppm'"
+chk onbox.compile "mdj_input_test and mdj_output_test compile" \
+  "gcc -O2 -std=gnu11 -fsyntax-only -Isrc onbox/mdj_input_test.c &&
+   gcc -O2 -std=gnu11 -fsyntax-only -Isrc onbox/mdj_output_test.c"
+chk input_tool.host "mdj_input_test fed a file of records, host and under ASan+UBSan" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/mdj_input_test' onbox/mdj_input_test.c &&
+   python3 -I tests/input_tool_check.py '$W' '$W/mdj_input_test' > '$W/input_tool.out' &&
+   grep -q '^PASSED' '$W/input_tool.out' &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/mdj_input_test_san' onbox/mdj_input_test.c &&
+   python3 -I tests/input_tool_check.py '$W' '$W/mdj_input_test_san' > '$W/input_tool_san.out' &&
+   grep -q '^PASSED' '$W/input_tool_san.out'"
+chk output_tool.no_paths "mdj_output_test takes no device paths" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/mdj_output_test' onbox/mdj_output_test.c &&
+   : > '$W/ot_keyb' &&
+   : > '$W/ot_vfd' &&
+   ! timeout 60 '$W/mdj_output_test' '$W/ot_keyb' '$W/ot_vfd' > '$W/ot.out' 2>&1 &&
+   [ ! -s '$W/ot_keyb' ] &&
+   [ ! -s '$W/ot_vfd' ] &&
+   grep -q '^open: No such file or directory' '$W/ot.out'"
+chk ledproto.host "ledproto_test: the LED records as the stock driver reads them" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/ledproto' tests/ledproto_test.c &&
+   TMPDIR='$W' '$W/ledproto' | kept | grep -q 'ALL LED PROTOCOL TESTS PASSED'"
+chk ledproto.asan "ledproto_test under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/ledproto_san' tests/ledproto_test.c &&
+   TMPDIR='$W' '$W/ledproto_san' > '$W/ledproto_san.out' &&
+   grep -q 'ALL LED PROTOCOL TESTS PASSED' '$W/ledproto_san.out'"
+chk audio_safety.host "audio_safety_test, host and ASan+UBSan: the mirror never blocks the audio thread, a crash mutes" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/audio_safety' tests/audio_safety_test.c &&
+   '$W/audio_safety' > '$W/audio_safety.out' &&
+   grep -q '^PASSED' '$W/audio_safety.out' &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/audio_safety_san' tests/audio_safety_test.c &&
+   ASAN_OPTIONS=allow_user_segv_handler=1 '$W/audio_safety_san' > '$W/audio_safety_san.out' &&
+   grep -q '^PASSED' '$W/audio_safety_san.out'"
+chk display_safety.host "display_safety_test, host and ASan+UBSan: the panel after a takeover, its two buffers, no blank" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/display_safety' tests/display_safety_test.c &&
+   TMPDIR='$W' '$W/display_safety' > '$W/display_safety.out' &&
+   grep -q '^PASSED' '$W/display_safety.out' &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/display_safety_san' tests/display_safety_test.c &&
+   TMPDIR='$W' '$W/display_safety_san' > '$W/display_safety_san.out' &&
+   grep -q '^PASSED' '$W/display_safety_san.out'"
+chk ladder.host "ladder_test, host and ASan+UBSan: the buttons as resistor ladders" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/ladder_test' tests/ladder_test.c &&
+   TMPDIR='$W' '$W/ladder_test' > '$W/ladder_test.out' &&
+   grep -q '^PASSED' '$W/ladder_test.out' &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/ladder_test_san' tests/ladder_test.c &&
+   TMPDIR='$W' '$W/ladder_test_san' > '$W/ladder_test_san.out' &&
+   grep -q '^PASSED' '$W/ladder_test_san.out'"
+chk cues.host "cues_test: cue write-back reproduces rekordbox's own bytes" \
+  "gcc -O2 -std=gnu11 -Isrc -o '$W/cues_test' tests/cues_test.c -lm &&
+   mkdir -p '$W/cues' &&
+   '$W/cues_test' '$W/cues' '$DAT' '$EXT' | kept | grep -q PASSED"
+chk jog.host "jog_test: the jog display's frames and the stock segment map" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -Isrc -o '$W/jog_test' tests/jog_test.c &&
+   '$W/jog_test' '$W/jog.ppm' | kept | grep -q PASSED"
+chk resample.host "resample_test: the 16-tap sinc's quality" \
+  "gcc -O2 -std=gnu11 -Isrc -o '$W/resample_test' tests/resample_test.c -lm &&
+   '$W/resample_test' | kept | grep -q PASSED"
+chk resample.antialias "resample_test: the anti-aliasing banks" \
+  "'$W/resample_test' | kept | grep -q 'ok   a tone that folds back at 2.0x' &&
+   '$W/resample_test' | kept | grep -q 'ok   up to 1.25x the output is bit-identical'"
+chk sinc_table.regenerates "the sinc table regenerates identically (gen/mksinc.py)" \
+  "python3 -I gen/mksinc.py > '$W/sinc.h' && cmp -s '$W/sinc.h' src/dj/mdj_sinc_table.h"
+chk sinc_table.half_regenerates "the half sinc table the player carries regenerates identically" \
+  "python3 -I gen/mksinc.py --half > '$W/sinch.h' && cmp -s '$W/sinch.h' src/dj/mdj_sinc_half.h"
+chk sinc_table.host "sinc_table_test, host and ASan+UBSan: the banks made at the start are the generator's" \
+  "gcc -O2 -std=gnu11 -fwrapv -Wall -Wextra -Werror -Isrc -o '$W/sinc_table_test' tests/sinc_table_test.c &&
+   '$W/sinc_table_test' | kept | grep -q 'ALL SINC TABLE TESTS PASSED' &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/sinc_table_san' tests/sinc_table_test.c &&
+   '$W/sinc_table_san' | kept | grep -q 'ALL SINC TABLE TESTS PASSED'"
+chk art.host "art_test: the JPEG decoder against Pillow" \
+  "gcc -O2 -std=gnu11 -Isrc -o '$W/art_test' tests/art_test.c &&
+   python3 -I -c 'import PIL' 2>/dev/null &&
+   mkdir -p '$W/art' &&
+   python3 -I tests/art_check.py '$W/art_test' '$W/art' | kept | grep -q ' 0 failure'"
+chk art.fuzz "the JPEG decoder's fuzz under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/art_san' tests/art_test.c &&
+   for f in t_80x80_v2 t_240x240_v3 t_77x51_v1 prog t_8x8_v1_g; do
+     ASAN_OPTIONS=detect_leaks=0 '$W/art_san' fuzz '$W/art/'\$f.jpg 300 | kept | grep -q 'no crash' ||
+     exit 1;
+   done"
 if [ -f "$W/art/scale.jpg" ]; then
-  chk "ui_test with artwork: artwork table parsed (299 rows), JPEG decoded into the deck + browser tiles (renders differ from the no-art ones)" "ART='$W/art/scale.jpg' '$W/ui_test' '$EXT' '$DAT' '$PDB' '$W/deck_art.ppm' '$W/browse_art.ppm' > '$W/uiart.txt' && grep -q '299 artwork rows' '$W/uiart.txt' && grep -q 'artwork .*: decoded' '$W/uiart.txt' && ! cmp -s '$W/deck_art.ppm' '$W/deck.ppm' && ! cmp -s '$W/browse_art.ppm' '$W/browse.ppm'"
-else pskip "ui_test artwork render (no Pillow to make a test JPEG)"; fi
-chk "the independent ANLZ reader builds (tests/anlz_read.c, used by the soak)" "gcc -O2 -std=gnu11 -o '$W/anlz_read' tests/anlz_read.c"
-chk "the export.pdb read by an independent reader (tests/pdb_read.py) has the tracks mdj_library.h reads, the export's pinned count (tests/libpin.py: the library's size is not written in the tree, DECISIONS Q85)" "python3 -I tests/libpin.py '$PDB' tracks > /dev/null && python3 -I tests/pdb_read.py '$PDB' | head -1 | grep -q \"parsed \$LIB_TRACKS tracks\""
-chk "the playlist entries: tests/pdb_read.py and mdj_library.h both read the export's 1,723, the count two readers written from crate-digger's spec give (Addendum 58: the row slots to walk are the low 13 bits of the page header's bytes 0x18-0x1a; the old rule, the u16 at 0x22 when larger than the byte at 0x18, gave 1,609: it read 283 or 175 on 284-slot pages, losing the last slot on five pages and 109 slots on one; index pages hold no rows)" "python3 -I tests/pdb_read.py '$PDB' > '$W/pdb_read.out' && head -1 '$W/pdb_read.out' | grep -q \"^parsed \$LIB_TRACKS tracks, 1723 playlist entries\\\$\" && TMPDIR='$W' '$W/lib_test' '$PDB' > '$W/lib_test_pl.out' && grep -q \"^lib: \$LIB_TRACKS tracks, .*, 9 playlists, 1723 entries, \" '$W/lib_test_pl.out'"
-chk "rewritten ANLZ files parse with pyrekordbox (independent parser)" "python3 -I - '$W/cues' <<'PY2'
-import sys,glob
-from pyrekordbox.anlz import AnlzFile
-n=0
-for p in glob.glob(sys.argv[1]+'/*.DAT')+glob.glob(sys.argv[1]+'/*.EXT'):
-    f=AnlzFile.parse_file(p); tags=[t.type for t in f.tags]; assert 'PCOB' in tags, p
-    for t in f.tags:
-        if t.type in ('PCOB','PCO2'): n+=len(t.content.entries)
-print('entries parsed:',n); sys.exit(0 if n>=6 else 1)
-PY2"
-chk "parser fuzz (ASan+UBSan, 3x300 mutations of the real files); an export that parses to no tracks leaves nothing allocated (LeakSanitizer: the player retries every second — Addendum 53 second review, D)" "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/fuzz' tests/parser_fuzz.c && '$W/fuzz' '$EXT' '$DAT' '$PDB' 300"
-chk "audio-reader fuzz (Addendum 41): 500x WAV/AIFF/FLAC + ID3 + raw-header mutations through mdj_src_open/decode/seek under ASan+UBSan (a corrupt stick file must reject or play garbage, never crash)" "for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/'\$(basename \$f .c).fz.o; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/src_fuzz' tests/src_fuzz.c '$W'/*.fz.o -lm && ASAN_OPTIONS=detect_leaks=0 '$W/src_fuzz' tests/testdata/synth_src.wav tests/testdata/synth_src.flac tests/testdata/synth_src24.aiff 500 | grep -q 'SRC FUZZ OK'"
-chk "TSan (Addendum 41): the lock-free SPSC ring of mdj_audio.h (C11 __atomic acquire/release; since Addendum 51 the device audio thread writes each period straight to ALSA and the ring is kept for the tests/probe) is race-free with NO suppression; the PCM window handoff is suppressed as uniprocessor-correct-by-design (tests/tsan.supp); without the suppression TSan DOES flag the window, so the gate is real" "gcc -O1 -g -std=gnu11 -fsanitize=thread -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/tsan_test' tests/tsan_test.c $MAD -lpthread -lm && '$W/tsan_test' >/dev/null 2>&1 || exit 1; S=''; [ -n \"\${MDJ_REAL:-}\" ] && [ -n \"\$RA\" ] && [ -f \"\$RA.mp3\" ] && S=\"\$RA.mp3\"; TSAN_OPTIONS=\"suppressions=$ROOT/player/tests/tsan.supp\" '$W/tsan_test' \$S >/dev/null 2>&1 && { [ -z \"\$S\" ] || ! '$W/tsan_test' \$S >/dev/null 2>&1; }"
+  chk ui.artwork "ui_test with artwork: the table parsed, the JPEG decoded into the tiles" \
+    "ART='$W/art/scale.jpg' '$W/ui_test' '$EXT' '$DAT' '$PDB' '$W/deck_art.ppm' '$W/browse_art.ppm' > '$W/uiart.txt' &&
+     grep -q '299 artwork rows' '$W/uiart.txt' &&
+     grep -q 'artwork .*: decoded' '$W/uiart.txt' &&
+     ! cmp -s '$W/deck_art.ppm' '$W/deck.ppm' &&
+     ! cmp -s '$W/browse_art.ppm' '$W/browse.ppm'"
+else pskip "ui.artwork: ui_test artwork render (no Pillow to make a test JPEG)"; fi
+chk anlz_read.build "the independent ANLZ reader builds" \
+  "gcc -O2 -std=gnu11 -o '$W/anlz_read' tests/anlz_read.c"
+chk pdb_read.tracks "an independent reader finds the tracks mdj_library.h finds, and opens no file to write" \
+  "python3 -I tests/libpin.py '$PDB' tracks > /dev/null &&
+   nowrite tests/pdb_read.py '$PDB' > '$W/pdb_read219.out' &&
+   head -1 '$W/pdb_read219.out' | grep -q \"parsed \$LIB_TRACKS tracks\""
+chk pdb_read.playlists "both readers find the export's 1,723 playlist entries" \
+  "nowrite tests/pdb_read.py '$PDB' > '$W/pdb_read.out' &&
+   head -1 '$W/pdb_read.out' | grep -q \"^parsed \$LIB_TRACKS tracks, 1723 playlist entries\\\$\" &&
+   TMPDIR='$W' '$W/lib_test' '$PDB' > '$W/lib_test_pl.out' &&
+   grep -q \"^lib: \$LIB_TRACKS tracks, .*, 9 playlists, 1723 entries, \" '$W/lib_test_pl.out'"
+chk cues.pyrekordbox "rewritten ANLZ files parse with pyrekordbox" \
+  "python3 -I -B tests/pyrb_read.py '$W/cues'"
+chk parser.fuzz "the export's and the analysis files' parsers under fuzz (ASan+UBSan)" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/fuzz' tests/parser_fuzz.c &&
+   TMPDIR='$W' '$W/fuzz' '$EXT' '$DAT' '$PDB' 300 &&
+   ! ls '$W' | grep -q '^parserfuzz'"
+chk src.fuzz "the audio readers under fuzz (ASan+UBSan)" \
+  "for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/'\$(basename \$f .c).fz.o;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/src_fuzz' tests/src_fuzz.c '$W'/*.fz.o -lm &&
+   TMPDIR='$W' ASAN_OPTIONS=detect_leaks=0 '$W/src_fuzz' tests/testdata/synth_src.wav tests/testdata/synth_src.flac tests/testdata/synth_src24.aiff 500 | kept | grep -q 'SRC FUZZ OK'"
+chk pcm_window.tsan "the window between decoder and audio thread has no race under ThreadSanitizer but the one that is none on the unit" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=thread -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/tsan_test' tests/tsan_test.c $MAD -lpthread -lm &&
+   for s in tests/testdata/synth_caseD_lame.mp3 \"\${MDJ_REAL:+\$RA.mp3}\"; do
+     [ -f \"\$s\" ] ||
+     continue;
+     TSAN_OPTIONS=\"suppressions=$ROOT/player/tests/tsan.supp\" '$W/tsan_test' \"\$s\" > '$W/tsan_window.txt' 2>&1 ||
+     exit 1;
+     ! '$W/tsan_test' \"\$s\" > '$W/tsan_window.txt' 2>&1 &&
+     grep -q 'ThreadSanitizer: data race' '$W/tsan_window.txt' ||
+     exit 1;
+   done"
 if [ -d "${SPLEEN:-$HOME/.cache/mdj/spleen-2.1.0}" ]; then
-  chk "fonts regenerate identically from Spleen 2.1.0 (gen/mkfonts.py)" "python3 -I gen/mkfonts.py '${SPLEEN:-$HOME/.cache/mdj/spleen-2.1.0}' '$W/fonts.h' >/dev/null && cmp -s '$W/fonts.h' src/mdj_fonts.h"
-else pskip "font regeneration (SPLEEN=dir with the Spleen 2.1.0 BDFs: setup.sh fetches them)"; fi
-chk "mdj_checker.sh + checker_wrapper.sh syntax (host /bin/sh); the MDJ_DRYRUN decision path runs and changes nothing (Addendum 40/42)" "sh -n boot/mdj_checker.sh && sh -n boot/checker_wrapper.sh && MDJ_DRYRUN=1 MDJ_DRIVER='$W/nodrv.ko' MDJ_SYSSND='$W/nosys' MDJ_SYSBLOCK='$W/nosysblock' MDJ_DRVDIR='$W/nodrv' MDJ_PLAYER_BIN='$W/noplayer' MDJ_STOCK_BIN='$W/nostock' MDJ_NETD='$W/nonetd' MDJ_LOG='$W/dry.log' sh boot/mdj_checker.sh | grep -q 'DRY RUN end'"
-chk "TSan (Addendum 53): the LINK file server thread against its caller — link_test (serve_on toggled under it, a restart, the statistics) and the player's LINK session (the library job on its worker thread, twice) — race-free with NO suppression; each leg gates (review finding 6)" "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/link_tsan' tests/link_test.c -lpthread && rm -rf '$W/ltt' && mkdir -p '$W/ltt' && timeout 300 '$W/link_tsan' '$W/ltt' > '$W/ltt.out' 2>&1 && grep -q '^PASSED' '$W/ltt.out' && ! grep -q ThreadSanitizer '$W/ltt.out' || exit 1; S=''; [ -n \"\${MDJ_REAL:-}\" ] && [ -f \"\$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb\" ] && S=\"\$MDJ_REAL/stick\"; [ -z \"\$S\" ] || { gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player_tsan' src/mdj_player.c $MAD -lpthread -lm && rm -rf '$W/emptyT' '$W/lkT' && mkdir -p '$W/emptyT' '$W/lkT' && '$W/player_tsan' --sim '$W/simLinkT.raw' tests/testdata/sim_link.txt --shots '$W/lkT' --stick '$W/emptyT' --link-serve \"\$S\" 27213 --link-peer 27213 > '$W/linkT.out' 2>&1 && grep -q 'from the LINK player: ok' '$W/linkT.out' && [ \$(grep -c 'sim: LINK -> browsing' '$W/linkT.out') = 2 ] && ! grep -q ThreadSanitizer '$W/linkT.out'; }"
-chk "TSan (Addendum 55): the Pro DJ Link beat thread against the main loop's posts (the mailbox, the broadcast address, the statistics, close) — plnet_test race-free with NO suppression" "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/plnet_tsan' tests/plnet_test.c -lpthread && '$W/plnet_tsan' --no-timing > '$W/plt.out' 2>&1 && grep -q '^PASSED' '$W/plt.out' && ! grep -q ThreadSanitizer '$W/plt.out'"
-chk "TSan (Addendum 58 review F17): the claim word between the beat thread and the main loop's posts — beatclaim_test race-free with NO suppression" "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/beatclaim_tsan' tests/beatclaim_test.c -lpthread && '$W/beatclaim_tsan' --no-timing > '$W/bct.out' 2>&1 && grep -q '^PASSED' '$W/bct.out' && ! grep -q ThreadSanitizer '$W/bct.out'"
-chk "mdj_probe (Addendum 40) builds warning-free and runs on the host with 0 failures (CLOCK_MONOTONIC, ring_barrier's 500-round lockstep handshake (Sander's decision, 2026-11-13; 2000 before) with a second thread, each buffer whole, its acquire loads and release stores the player's own (Sander's decision at the ninth review's triage, 2026-11-13; gcc's own in this host build, plain moves on x86-64; in the image's probe src/atomics_mt.c's calls, whose release stores call the kernel's compare-and-swap helper), its line giving the ring's time (the same triage), pthreads, mmap/mprotect; SCHED_FIFO may WARN without privilege; malloc_2mb allocates 2 MiB through a volatile pointer, so the compiler cannot remove it, and writes and reads back a byte in each 4 KiB page: the fix Addendum 44 §1 gave for the 12 MB line, which was vacuous)" "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -o '$W/mdj_probe' onbox/mdj_probe.c -lpthread && '$W/mdj_probe' | grep -q 'done: 0 fail'"
-chk "mdj_probe under a model of the unit's scheduler (tests/probe_tick_test.py; in the unit's first report the probe printed nothing after its nanosleep line until its 30 s watchdog stopped it): built as above and run on ONE CPU with tests/probe_tick_shim.c's model of that kernel's sched_yield (each call spends 10 ms of the caller's CPU: one of the unit's ticks), it prints each check OK once (sched_fifo may WARN) and 'done: 0 fail', no watchdog, and never calls sched_yield (the model logs each call: none), its waits doing without it (Sander's decision, 2026-11-07), which at 500 rounds no timing shows, and its ring_barrier line gives the ring's time (Sander's decision at the ninth review's triage, 2026-11-13): 'OK 500 lockstep acquire/release handshakes, no torn buffer, in N ms', N at least 250 ms (half the 500 rounds' naps of 1 ms: elapsed time, not CPU time) and at most the run's own time; a copy with the unit's ring, 2000 rounds whose two waits yield, runs into the 30 s watchdog, whose line names ring_barrier and 1 to 1999 of 2000 rounds done; the same yielding waits at the probe's own 500 rounds (Sander's decision, 2026-11-13: RING_ROUNDS 2000 -> 500) finish under the watchdog, each check OK (sched_fifo may WARN), 'done: 0 fail', after at least 999 of the model's yields, two a round but the first (main posts round 1 before the ring's thread first runs: 999 is the floor, to which Sander's decision of 2026-11-14 allowed lowering 1000), each a whole 10 ms tick, as tick-bound wake-ups would cost on the unit (about 11 s; 2000 rounds hit the watchdog): the decision's margin, and that copy's ring_barrier line's time covers those yields, at least 9 ms a yield and at most the run's own time: the line measures that margin; a call held in uname, pthread_create or socket (with a shorter alarm) gives the line naming uname, ring_barrier with 0 of 500 rounds done, sockets; each watchdog line starts 'PROBE watchdog', says FAIL, is followed by '== mdj_probe done: watchdog ==' and no 'N fail, M warn' summary (so mdj_report_check.py's G5 fails it), and the probe exits 0; a copy whose producer tears round 50 prints 'PROBE ring_barrier FAIL torn buffer in round 50 of 500' once and then finishes as usual (every other check OK, sched_fifo may WARN, 'done: 1 fail', no watchdog, exit 0), and a copy that also lacks the release of the producer prints that line at once, before the watchdog's (ring_barrier, 49 of 500 rounds done); under the smallest address-space limit (RLIMIT_AS, ulimit -v) the plain probe runs under, its malloc_2mb line FAILs, 'malloc(2097152) failed', and it still ends with its summary, exit 0, and with 3 MiB more the line says OK. Not pinned, as the test's docstring lists word for word: that the ring's waits block, beyond doing without sched_yield (a copy whose waits are empty spins passes every check, --arm's and --arm926's too: [1] counts calls of libc's sched_yield(), the symbol the shim replaces: not sleeps, and not a yield through thrd_yield() or syscall(SYS_sched_yield) (a copy whose producer's wait uses either passes every check, --arm's and --arm926's too), and in the host build only: ARM builds with one yielding wait pass --arm and --arm926); that the ring's loads are the player's acquire loads (atomics_mt.c's compare-and-swap of 0 with 0 calls the kernel's helper only when the word reads 0, so the helper-page counts see the release stores: a copy whose RING_ACQ is a plain load passes every check, --arm's and --arm926's too; the host build's copies want RING_ACQ in both waits, a spelling); the volatile of malloc_2mb; [5] cannot see a compiler removing the allocation (gcc never did), so only --arm guards the shipped binary's, by its filter run (on an x86-64 host) and its helper-page run (the call right after its 2 MiB mmap2 is the allocator's compare-and-swap); the torn path on ARM (run by hand only: Sander decided on 2026-11-13 against an ARM torn-buffer leg); which elapsed clock the ring's line reads (a copy timing the ring on CLOCK_REALTIME passes every check, --arm's too)" "python3 -I tests/probe_tick_test.py onbox/mdj_probe.c '$W/ptick' > '$W/ptick.txt' 2>&1 && grep -qxF 'PROBE TICK TEST PASSED: 24 of 24 checks' '$W/ptick.txt'"
-chk "mdj_netd (Addenda 39, 50) builds warning-free and passes over loopback: file service (PUT/GET/LS byte-exact), log stream (backlog + live), beacon, framebuffer SHOT (exact pixels), RESTART (SIGTERMs mdj_player, arms the override), shell on a pty; and with a token (Addendum 50) the shell/log/files require a correct AUTH line and the beacon stays open" "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -o '$W/mdj_netd' onbox/mdj_netd.c && python3 -I tests/netd_test.py '$W/mdj_netd' | grep -q 'ALL NETD TESTS PASSED'"
-chk "tools/mdj_net.py (the PC client) parses and lists its commands" "python3 -I ../tools/mdj_net.py --help | grep -q 'deploy'"
-chk "tools/mdj_net.py end to end (Addendum 41): find/ls/get/put/deploy+restart/shot(PNG)/dmesg/diag against a loopback mdj_netd; shot --rot 180 turns the picture upright, the plain one's pixels in reverse order (an MDJ-900's fb0 holds the frame turned 180 degrees: the test player's part B), --rot 90 refused" "python3 -I tests/netclient_test.py '$W/mdj_netd' | grep -q 'ALL NET CLIENT TESTS PASSED'"
-chk "the boot emulator under the box's REAL BusyBox 1.15 ash + applets (Addendum 42, tests/checker_test.sh): stock boot parity, the MDJ_STOCK hatch as people write it on FAT/NTFS/superfloppy sticks that appear late, an exFAT stick not waited for in full, rc 42/43, the hand-over note surviving a crash or a watchdog kill, crash loops, the heartbeat watchdog, the takeover's SIGKILL of a cdmp_next deaf to SIGTERM and its update guard before every kill, the SIGKILL included (no kill while kobs-ng runs, or while the kernel log's last FB00 line is FB00(1): a (1) file name kobs-ng never runs for, the 1.5 s after kobs-ng, FB00(1) once the keep-alive is stopped; the guard reads the log's last such line, once, with a plain dmesg: an earlier update's evicted FB00(1) line leaves no false close; a completed update does not block; the update path leaves the stock app's stick mounted and drops the RAM player; a real fork of the stock keep-alive listed first is left alone while the keep-alive lives, so neither a second keep-alive loop nor a second cdmp_next starts, a try counted only when the guard's first read finds that fork alive: Addendum 58 and its reviews, S3 S18 S22, the third and the fourth; a late keep-alive that is no child of init, stopped by the fallback), the add-on scenarios in a PID namespace of their own, the override chain, a stick player over the RAM limit, a foreign 254 major, unwritable logs, nothing left mounted for stock, checker_wrapper.sh reaching stock when the checker dies (parse error, missing, killed with a player running), the sixth review's: the fallback log after a crash left the stick mounted read-only, the takeover at the shipped TERM_GRACE and TAKEOVER_WAIT, the ppid parse of names with blanks, no special-builtin redirection; the seventh's: the fallback log appended, never rewritten (an earlier boot's record kept byte for byte, two give-ups on one stick), nothing at its 1 MiB cap, no read-write mount and nothing written on a stick with MDJ_READONLY* (seen at the boot's peek, swapped in later, or on another stick examined), [38]'s precondition read from the trace and the mount stub's EBUSY model driven directly, the ppid parse of a name holding ') ', the emulator's commands copied, never linked to host binaries; the eighth's: the keep-alive walk never signals pid 1 (a stand-in init with cdmp_next_checker in its argv and handlers that log the signals BusyBox init acts on, listed alone by the walk's fallback before a keep-alive that comes 4 s after the takeover began, and once that is gone beside a decoy whose parent is not init, then alone; the keep-alive, cdmp_next and the decoy each log the TERM the takeover sends them, so pid 1 never counts as the keep-alive seen and the walk goes on past it: the narrow review's boot-1; not pinned: pid 1 during an update, which no scenario lists while one runs (a skip moved after the update guard, or one that also counts pid 1 as the keep-alive killed, passes)), and the fallback log's append claimed only when made: a failed one (the MDJ folder gone at the read-write mount, with no shell error on the console; a full stick, every write failing, the player log empty) logged as 'could not append', never 'appended', and one made before any player log exists logged as appended; not pinned: the player-log half of the append status, a stick that fills during the player log (a status that leaves out the player log's own write passes every check)" "CK_BUSYBOX_ROOT='$BBROOT' bash tests/checker_test.sh > '$W/ck_bb.txt' 2>&1; grep -q '^PASSED: 97 ok, 0 failure' '$W/ck_bb.txt' && ! grep -q 'skipped: no PID namespace' '$W/ck_bb.txt'"
-chk "boot soak under the REAL BusyBox (Addendum 42, tests/boot_soak.py): 24 randomised boots end where an independent model of the policy says" "CK_BUSYBOX_ROOT='$BBROOT' python3 -I tests/boot_soak.py --boots 24 --seed 7 --jobs 4 | grep -q '^BOOT SOAK PASSED: 24/24'"
-chk "the boot emulator under dash with ONLY the stock BusyBox applet set (the same scenarios; the host's applets copied into the emulator's own bin directory, never linked)" "env -u CK_BUSYBOX_ROOT bash tests/checker_test.sh > '$W/ck_dash.txt' 2>&1; grep -q '^PASSED: 97 ok, 0 failure' '$W/ck_dash.txt' && grep -q 'dash + host applets' '$W/ck_dash.txt' && ! grep -q 'skipped: no PID namespace' '$W/ck_dash.txt'"
-chk "libmad + mdj_mp3: stream_test (window 8/3, 12/4, 60/20) passes" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/stream_test' tests/stream_test.c $MAD -lm && for c in '8 3' '12 4' '60 20'; do '$W/stream_test' tests/testdata/synth_caseD_lame.mp3 \$c | grep -q PASSED || exit 1; done"
-chk "rq_table_test (Addendum 55): libmad's Layer III requantization table, computed when the program starts instead of compiled in (32 KB the image had no room for), == the shipped rq_table.dat, all 8207 entries bit for bit, read back from layer3.c's own table" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/rq_table_test' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c && '$W/rq_table_test' | grep -q 'ALL RQ TABLE TESTS PASSED'"
-chk "crc_table_test: dr_flac's CRC-8 and CRC-16 and libmad's CRC-16 lookup tables, computed when the program starts instead of compiled in (the image's room), == the tables both shipped (tests/crc_tables.dat), all 768 entries, read back from the decoders' own arrays" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/crc_table_test' tests/crc_table_test.c && '$W/crc_table_test' | grep -q 'ALL CRC TABLE TESTS PASSED'"
+  chk fonts.regenerate "the fonts regenerate identically from Spleen 2.1.0" \
+    "python3 -I gen/mkfonts.py '${SPLEEN:-$HOME/.cache/mdj/spleen-2.1.0}' '$W/fonts.h' >/dev/null &&
+     cmp -s '$W/fonts.h' src/common/mdj_fonts.h"
+else pskip "fonts.regenerate: font regeneration (SPLEEN=dir with the Spleen 2.1.0 BDFs: setup.sh fetches them)"; fi
+chk checker.dry_run "the checker and its wrapper parse; their dry run changes nothing" \
+  "sh -n boot/mdj_checker.sh &&
+   sh -n boot/checker_wrapper.sh &&
+   MDJ_DRYRUN=1 MDJ_DRIVER='$W/nodrv.ko' MDJ_SYSSND='$W/nosys' MDJ_SYSBLOCK='$W/nosysblock' MDJ_DRVDIR='$W/nodrv' MDJ_PLAYER_BIN='$W/noplayer' MDJ_STOCK_BIN='$W/nostock' MDJ_NETD='$W/nonetd' MDJ_LOG='$W/dry.log' sh boot/mdj_checker.sh | kept | grep -q 'DRY RUN end'"
+chk link.tsan "the LINK file server against its caller, race-free under ThreadSanitizer" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/link_tsan' tests/link_test.c -lpthread &&
+   rm -rf '$W/ltt' &&
+   mkdir -p '$W/ltt' &&
+   timeout 300 '$W/link_tsan' '$W/ltt' > '$W/ltt.out' 2>&1 &&
+   grep -q '^PASSED' '$W/ltt.out' &&
+   ! grep -q ThreadSanitizer '$W/ltt.out' ||
+   exit 1;
+   S='';
+   [ -n \"\${MDJ_REAL:-}\" ] &&
+   [ -f \"\$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb\" ] &&
+   S=\"\$MDJ_REAL/stick\";
+   [ -z \"\$S\" ] ||
+   {
+     gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player_tsan' src/mdj_player.c $MAD -lpthread -lm &&
+     rm -rf '$W/emptyT' '$W/lkT' &&
+     mkdir -p '$W/emptyT' '$W/lkT' &&
+     '$W/player_tsan' --sim '$W/simLinkT.raw' tests/testdata/sim_link.txt --shots '$W/lkT' --stick '$W/emptyT' --link-serve \"\$S\" 27213 --link-peer 27213 > '$W/linkT.out' 2>&1 &&
+     grep -q 'from the LINK player: ok' '$W/linkT.out' &&
+     [ \$(grep -c 'sim: LINK -> browsing' '$W/linkT.out') = 2 ] &&
+     ! grep -q ThreadSanitizer '$W/linkT.out';
+   }"
+chk plnet.tsan "the beat thread against the main loop's posts, race-free under ThreadSanitizer" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/plnet_tsan' tests/plnet_test.c -lpthread &&
+   '$W/plnet_tsan' --no-timing > '$W/plt.out' 2>&1 &&
+   grep -q '^PASSED' '$W/plt.out' &&
+   ! grep -q ThreadSanitizer '$W/plt.out'"
+chk beatclaim.tsan "the beat's claim word, race-free under ThreadSanitizer" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/beatclaim_tsan' tests/beatclaim_test.c -lpthread &&
+   '$W/beatclaim_tsan' > '$W/bct.out' 2>&1 &&
+   grep -q '^PASSED' '$W/bct.out' &&
+   ! grep -q ThreadSanitizer '$W/bct.out'"
+chk probe.host "mdj_probe builds warning-free and runs with 0 failures" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -o '$W/mdj_probe' onbox/mdj_probe.c -lpthread &&
+   '$W/mdj_probe' | kept | grep -q 'done: 0 fail'"
+chk probe.one_cpu "mdj_probe under a model of the unit's scheduler, on one CPU" \
+  "python3 -I tests/probe_tick_test.py onbox/mdj_probe.c '$W/ptick' > '$W/ptick.txt' 2>&1 &&
+   grep -qxF 'PROBE TICK TEST PASSED: 24 of 24 checks' '$W/ptick.txt'"
+chk netd.host "mdj_netd builds warning-free; its files, log, shell and beacon work over loopback" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -o '$W/mdj_netd' onbox/mdj_netd.c &&
+   python3 -I tests/netd_test.py '$W/mdj_netd' | kept | grep -q 'ALL NETD TESTS PASSED'"
+chk net_client.commands "tools/mdj_net.py parses and lists its commands" \
+  "python3 -I ../tools/mdj_net.py --help | kept | grep -q 'deploy'"
+chk net_client.host "tools/mdj_net.py end to end against a loopback mdj_netd" \
+  "python3 -I tests/netclient_test.py '$W/mdj_netd' | kept | grep -q 'ALL NET CLIENT TESTS PASSED'"
+# has to have: root
+chk checker.box "the boot emulator under the box's real BusyBox ash" \
+  "CK_BUSYBOX_ROOT='$BBROOT' bash tests/checker_test.sh > '$W/ck_bb.txt' 2>&1;
+   grep -q '^PASSED: 97 ok, 0 failure' '$W/ck_bb.txt' &&
+   ! grep -q 'skipped: no PID namespace' '$W/ck_bb.txt'"
+# has to have: root
+chk checker.soak "24 randomised boots under the real BusyBox end where the policy says" \
+  "CK_BUSYBOX_ROOT='$BBROOT' python3 -I tests/boot_soak.py --boots 24 --seed 7 --jobs 4 | kept | grep -q '^BOOT SOAK PASSED: 24/24'"
+# has to have: root
+chk checker.dash "the boot emulator under dash with only the stock applets" \
+  "env -u CK_BUSYBOX_ROOT bash tests/checker_test.sh > '$W/ck_dash.txt' 2>&1;
+   grep -q '^PASSED: 97 ok, 0 failure' '$W/ck_dash.txt' &&
+   grep -q 'dash + host applets' '$W/ck_dash.txt' &&
+   ! grep -q 'skipped: no PID namespace' '$W/ck_dash.txt'"
+chk stream.host "stream_test: libmad through mdj_mp3's window" \
+  "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/stream_test' tests/stream_test.c $MAD -lm &&
+   for c in '8 3' '12 4' '60 20'; do
+     '$W/stream_test' tests/testdata/synth_caseD_lame.mp3 \$c | kept | grep -q PASSED ||
+     exit 1;
+   done"
+chk mad_layers.host "mad_layers_test: libmad decodes Layer III alone, and refuses the rest so that playing goes on" \
+  "mkdir -p '$W/mad_layers' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mad_layers_test' tests/mad_layers_test.c $MAD -lm &&
+   '$W/mad_layers_test' '$W/mad_layers' > '$W/mad_layers.txt' &&
+   grep -qx 'ALL MAD LAYER TESTS PASSED' '$W/mad_layers.txt'"
+chk rq_table.host "rq_table_test: libmad's requantization table made at the start is the shipped one" \
+  "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/rq_table_test' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c &&
+   '$W/rq_table_test' | kept | grep -q 'ALL RQ TABLE TESTS PASSED'"
+chk crc_table.host "crc_table_test: the decoders' CRC tables made at the start are the shipped ones" \
+  "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/crc_table_test' tests/crc_table_test.c &&
+   '$W/crc_table_test' | kept | grep -q 'ALL CRC TABLE TESTS PASSED'"
 T3="--track tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT"
-chk "mdj_player builds (host) and the scripted session self-checks against a sequential decode" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/mdj_player' src/mdj_player.c $MAD -lpthread -lm && printf '%s\n' '#include \"mdj_mp3.h\"' 'int main(int c,char**v){(void)c; mdj_mp3_t m; if(mdj_mp3_open(&m,v[1],0))return 1; FILE*o=fopen(v[2],\"wb\"); int16_t b[4096*2]; for(;;){uint32_t n=mdj_mp3_decode(&m,b,4096); if(!n)break; fwrite(b,4,n,o);} fclose(o); return 0;}' > '$W/mp3dump.c' && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mp3dump' '$W/mp3dump.c' $MAD && '$W/mp3dump' tests/testdata/synth_caseD_lame.mp3 '$W/ref.raw' && MDJ_SIM_REF='$W/ref.raw' '$W/mdj_player' --sim '$W/sim.raw' tests/testdata/sim_session.txt --shots '$W' $T3 2>&1 | grep -q 'self-check ok'"
-chk "hatch_test (Addendum 42): EJECT/SHIFT active-low, TOUCH driver-inverted; SHIFT+EJECT held 3 s hands over on the RELEASE (never while held), or at 10 s if never released; armed only after both were seen released; MDJ_STOCK* matched as people write it, ._MDJ_STOCK not" "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/hatch_test' tests/hatch_test.c && '$W/hatch_test' | grep -q 'ALL HATCH TESTS PASSED'"
-chk "stick_test (Addendum 42): the player's walk over the stick's block devices = the checker's: every sd* disk in name order, partitions in number order, the whole disk only without partitions, udev's node only with sysfs' numbers else our own, never mtd/loop/mmc" "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/stick_test' tests/stick_test.c && '$W/stick_test' | grep -qx 'ALL STICK TESTS PASSED: 0 failure(s)'"
-chk "the player hands the unit back through its REAL input path (sim BUTTONS: raw 43-byte records): SHIFT+EJECT 3.2 s then released -> 'RELEASE' prompt, exit 42; held 4.5 s and NOT released -> no hand-over yet; never armed -> none; held 10 s -> exit 42; MDJ_STOCK on the stick -> exit 42" "printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 1 3200\n3700 BUTTONS 0 0 100\n5000 END\n' > '$W/hb1.txt' && { '$W/mdj_player' --shots '$W' --sim '$W/hb1.raw' '$W/hb1.txt' $T3 > '$W/hb1.out' 2>&1; [ \$? = 42 ]; } && grep -q 'toast: RELEASE: STOCK FIRMWARE' '$W/hb1.out' && grep -q 'SHIFT+EJECT held 3 s' '$W/hb1.out' && printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 1 4500\n6000 END\n' > '$W/hb4.txt' && '$W/mdj_player' --shots '$W' --sim '$W/hb4.raw' '$W/hb4.txt' $T3 > '$W/hb4.out' 2>&1 && grep -q 'toast: RELEASE: STOCK FIRMWARE' '$W/hb4.out' && ! grep -q handover '$W/hb4.out' && printf '0 PLAY\n400 BUTTONS 1 1 3200\n3700 BUTTONS 0 0 100\n5000 END\n' > '$W/hb2.txt' && '$W/mdj_player' --shots '$W' --sim '$W/hb2.raw' '$W/hb2.txt' $T3 > '$W/hb2.out' 2>&1 && ! grep -q handover '$W/hb2.out' && printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 1 10500\n12000 END\n' > '$W/hb5.txt' && { '$W/mdj_player' --shots '$W' --sim '$W/hb5.raw' '$W/hb5.txt' $T3 > '$W/hb5.out' 2>&1; [ \$? = 42 ]; } && mkdir -p '$W/hstick' && : > '$W/hstick/mdj_stock.txt' && printf '0 PLAY\n1000 END\n' > '$W/hb3.txt' && { '$W/mdj_player' --shots '$W' --sim '$W/hb3.raw' '$W/hb3.txt' --stick '$W/hstick' > '$W/hb3.out' 2>&1; [ \$? = 42 ]; }"
-chk "hot cue bank vs the hatch (Addendum 51): none of the SHIFT+EJECT sessions above flipped the bank (SHIFT was used), a bare 120 ms SHIFT tap does, a 2 s hold does not, a tap before SHIFT was ever seen released does not (armed like the hatch), a 4 ms glitch does not, and the hatch session run as an MDJ-900 still exits 42 without a flip" "! grep -q 'buttons now drive' '$W/hb1.out' '$W/hb4.out' '$W/hb2.out' '$W/hb5.out' && printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 0 120\n600 BUTTONS 0 0 20\n1000 BUTTONS 1 0 2000\n3100 BUTTONS 0 0 20\n3500 END\n' > '$W/hb6.txt' && '$W/mdj_player' --shots '$W' --sim '$W/hb6.raw' '$W/hb6.txt' --unit 0x05 $T3 > '$W/hb6.out' 2>&1 && [ \$(grep -c 'buttons now drive' '$W/hb6.out') = 1 ] && grep -q 'buttons now drive E-H' '$W/hb6.out' && printf '0 PLAY\n400 BUTTONS 1 0 120\n600 BUTTONS 0 0 20\n1500 END\n' > '$W/hb7.txt' && '$W/mdj_player' --shots '$W' --sim '$W/hb7.raw' '$W/hb7.txt' --unit 0x05 $T3 > '$W/hb7.out' 2>&1 && ! grep -q 'buttons now drive' '$W/hb7.out' && printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 0 4\n404 BUTTONS 0 0 20\n1000 END\n' > '$W/hb8.txt' && '$W/mdj_player' --shots '$W' --sim '$W/hb8.raw' '$W/hb8.txt' --unit 0x05 $T3 > '$W/hb8.out' 2>&1 && ! grep -q 'buttons now drive' '$W/hb8.out' && { '$W/mdj_player' --shots '$W' --sim '$W/hb1u.raw' '$W/hb1.txt' --unit 0x05 $T3 > '$W/hb1u.out' 2>&1; [ \$? = 42 ]; } && grep -q 'SHIFT+EJECT held 3 s' '$W/hb1u.out' && ! grep -q 'buttons now drive' '$W/hb1u.out'"
-chk "SLIP PAUSE (Addendum 52, tests/testdata/sim_slip.txt + tests/slip_check.py): PLAY in slip mode holds the position while the shadow runs on; a hot cue pressed meanwhile plays and its release goes back to silence; PLAY again lands ~2 s further on, playing" "MDJ_SIM_TRACE=1 '$W/mdj_player' --shots '$W' --sim '$W/slip.raw' tests/testdata/sim_slip.txt $T3 > '$W/slip.out' 2>&1 && python3 -I tests/slip_check.py '$W/slip.out'"
-chk "test player 4's deck fixes through the sim (FINDINGS Addendum 75; tests/testdata/sim_transport.txt + tests/transport_check.py, --unit 0x0d, the synthetic track): CUE held then PLAY plays on, by the sim's events and by the panel's ladders (the record that presses PLAY lets CUE go, and PLAY is handled first); SLIP on, a hot cue held 0.5 s on a paused deck plays on from the cue, and a hand 1 s on the paused platter leaves it where it was; KEYLOCK pressed twice logs 'keylock: MASTER TEMPO on', then 'off'; the jog on a paused deck, one record of +384 counts through the real decode and input handler, moves the paused playhead 7939 frames (1.8 s a turn of 3840), +-1, and CUE sets the cue there; AUTO LOOP 4 and 1/8 beat pressed 0.4 beat before their in-point are played into frame for frame, the 1/8 kept and looped; KEYLOCK off while playing lands exactly on the frame being heard (50 ms before, the clock 5 ms or more ahead of it: the stretcher in the path), and the sound goes on from it, the track frame for frame against its sequential decode ('$W/ref.raw', leg 228's) — the landing itself (Sander's decision of 2026-11-21, DECISIONS Q132, FINDINGS Addendum 76 §10) in place of the WSOLA-era bound of 5-70 ms on the clock's lead, which SoundTouch's look-ahead, 73.9 ms there, passed; not pinned here: at 0 % the stretcher's nominal read position is the frame heard, so a landing by it passes (keylock_test [4] and deck_test [21] check the exact landing at other tempos)" "MDJ_SIM_TRACE=1 '$W/mdj_player' --shots '$W' --sim '$W/transport.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transport.out' 2>&1 && python3 -I tests/transport_check.py '$W/transport.out' '$W/transport.raw' '$W/ref.raw' > '$W/transport_check.out' && grep -q '^PASSED' '$W/transport_check.out'"
-chk "transport_check.py ran all its checks on that session (test player 4, FINDINGS Addendum 75): fourteen, every one passed (Build A's five, the jog on a paused deck and its CUE, the two early AUTO LOOPs, KEYLOCK off while playing, the landing on the frame being heard and the sound going on from it since Sander's decision of 2026-11-21, DECISIONS Q132; since test player 5, FINDINGS Addendum 76 §2 and §3, three more, ten before: the plain pause in CDJ mode, the SLIP PAUSE in VINYL mode, the loop set on a plain pause slipping from PLAY; and since §19 a fourth, thirteen before: PLAY in phase with SYNC carrying the slip that PLAY started)" "[ \$(grep -c '^  ok' '$W/transport_check.out') = 14 ] && ! grep -q 'FAIL' '$W/transport_check.out'"
-chk "test player 5's slip changes through the sim (FINDINGS Addendum 76 §2, §3; sim_transport.txt + transport_check.py as the leg above runs them, its four new checks): by the panel's buttons, CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause, standing 1 s with its shadow, PLAY playing on from there frame for frame (DECISIONS Q116); VINYL mode again: the SLIP PAUSE as before, PLAY landing exactly the frames rendered since the pause on; a 1-beat loop set on a plain pause, PLAY, 1.5 s round the loop, LOOP EXIT: exactly the frames rendered since the PLAY on (DECISIONS Q121); and since §19 a fourth: SYNC on to the sim's player 2 (128 BPM, master) on a plain pause, a 1-beat loop set on it, PLAY: app_sync_align moves the playhead into phase (0.23 beat) and the background of the slip that PLAY started with it (mdj_deck_seek_in_phase, mdj_player.c:783), so that LOOP EXIT 1.5 s later lands where the track, started in phase, would have been: in phase with player 2 (the call put back to mdj_deck_seek: the background left on the paused position, the landing 0.28 beat out); Build A's reading of Q121 for a synced deck, which Addendum 76 §3 put to Sander" "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transport_check.out') = 4 ]"
-chk "the device path fails FAST when it cannot drive the hardware (Addendum 42): exit 43 naming what is missing, the heartbeat file gone at exit, and --tty0 (a file this leg owns, never the host's /dev/tty0) untouched, with no console-disarm attempt, because fb0 did not open (sixth review input-2) (MDJ_SYSBLOCK: the host's own disks are never looked at)" "mkdir -p '$W/dstick' '$W/emptysys' && : > '$W/dtty0' && { MDJ_SYSBLOCK='$W/emptysys' MDJ_NODEDIR='$W/dnodes' MDJ_HEARTBEAT='$W/dhb' timeout 20 '$W/mdj_player' --stick '$W/dstick' --keyb '$W/nokeyb' --vfd '$W/novfd' --fb '$W/nofb' --tty0 '$W/dtty0' --pcm '$W/nopcm' > '$W/dev43.out' 2>&1; [ \$? = 43 ]; } && grep -q 'exit 43: cannot drive this hardware: no framebuffer no control/input device ($W/nokeyb: No such file or directory) no audio device' '$W/dev43.out' && [ ! -e '$W/dhb' ] && ! grep -q '^console:' '$W/dev43.out' && [ ! -s '$W/dtty0' ]"
-chk "/dev/keyb and /dev/vfd are opened ONCE each (reviewer finding B1: every cdmp_drv device is single-open); with keyb held elsewhere it exits 43 naming EBUSY; while this device-path run lasts, no open/fopen/creat of a NAND or memory device happens, by any path spelling, symlink or device number, and nothing is opened for writing under /proc or /sys, the kernel's fuse interface included (tests/single_open_test.sh + shim, whose own refusals are tested first; the brick audit covers the code as a whole)" "bash tests/single_open_test.sh '$W/mdj_player' | grep -q '^SINGLE-OPEN TEST PASSED'"
-chk "the device path's start, in order (Addendum 58 review F9, F29, F30, G1, G4; tests/devstart_test.py with devstart_shim.c standing in for /dev/keyb, fb0 and tty0): /dev/keyb opened, the crash handler installed and the outputs muted before anything reads the stick (a crash while the stick is parsed mutes; an MDJ_STOCK start mutes, exits 42 and draws nothing), the console's two escapes before the stick too, the pan to fb0 only after the start hand-over check (G1: neither a crash in the stick's parse nor an MDJ_STOCK start pans); memory devices given as --keyb, --vfd, --tty0, --pcm, --jog, MDJ_HANDOVER or the sim's --sim OUT refused by number, nothing written to them; the sim's screenshots under --shots judged the same way; app_shutdown's own mute after the mount pinned by the exits 42 and 43 (second review S11); the screen's way round (FINDINGS Addendum 60): the refusal screen MDJ_DIAG draws reaches fb0 as drawn on unit type 0x01 and turned 180 degrees on 0x0d, its pixels in reverse order; the two buffers (Addendum 74, SAFETY D8; the shim standing in for the panel driver's node): never opened at an MDJ_STOCK start or a crash in the stick's parse, opened once after the start hand-over check (O_RDWR|O_CLOEXEC), one flip, at least 100 ms, one mapping of 0x3FC00 at offset 0, no pan; the refusal screen drawn into the driver's buffer, turned on 0x0d, the very bytes the copy puts in fb0; at the exit 43 copied into fb0 and flipped, then unmapped and closed; a node of another number refused unflipped and unmapped, the copy and its pan as before; since test player 5 the panel's refresh measured once (DECISIONS Q130; the shim answering FBIO_WAITFORVSYNC as the stock kernel does): no fb ioctl but the two GETs and exactly 12 waits on fb0, each with a pointer to 0, after the mapping and before the first frame's flip, none in the copy, the log's line saying what was measured (taken: every 19.1x ms, drawn again 21.1 ms after each flip; since test player 5.1, FINDINGS Addendum 77, by Sander's rule, DECISIONS Q136: at most 2 ms apart and all within 15-25 ms, the boot stream's figure beside it as a sanity check; or, on a busy host, more than 2 ms apart); the shim's edges every 18,680 us, the first unit's measured refresh, taken (drawn again 20.6-20.7 ms after each flip), and every 31,860 us, which the rule took before, not taken (not within 15-25 ms), 12 waits each; and with every wait timing out exactly one wait, the log saying so, the frames as before (no mount is done, the host's disks never looked at)" "python3 -I tests/devstart_test.py '$W/mdj_player' > '$W/devstart.out' 2>&1 && grep -q '^DEVICE START TEST PASSED: 0 failure' '$W/devstart.out' || { grep '^  FAIL' '$W/devstart.out'; false; }"
-chk "src_test (Addendum 36): WAV/AIFF readers on a written matrix (8/16/24/32-bit, float32, mono, LE/BE, AIFF-C sowt, EXTENSIBLE), exact seeks, offline/reopen; FLAC + 24-bit AIFF decode bit-exactly to the WAV of the same audio, 300 exact seeks without a seek table" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/src_test' tests/src_test.c $MAD -lm && TMPDIR='$W' '$W/src_test' | grep -q 'ALL SRC TESTS PASSED' && '$W/src_test' tests/testdata/synth_src.flac tests/testdata/synth_src.wav tests/testdata/synth_src24.aiff tests/testdata/synth_src.wav tests/testdata/synth_src48.flac tests/testdata/synth_src.wav | grep -q 'SRC PAIR TESTS PASSED'"
-chk "src_test (Addendum 54): the sample-rate cap — 192 and 176.4 kHz play, 384 / 352.8 kHz and a damaged 4 GHz rate field are refused at open, mdj_src_rate_of reads the rate before the player unloads the playing track; the MP3 frame index is sized to the frames (a VBR file grown past its estimate and trimmed, every offset right, a seek to the very end reads nothing past it; a damaged Xing count does not size the first block; the test files carry 1.8 KB of index instead of 49 KB)" "TMPDIR='$W' '$W/src_test' > '$W/src54.txt' && grep -q 'ok   a 384 kHz WAV is refused' '$W/src54.txt' && grep -q 'ok   a WAV whose rate field says 4 GHz' '$W/src54.txt' && grep -q 'ok   a 192 kHz WAV plays' '$W/src54.txt' && grep -q 'ok   VBR without a frame count: grown past the first estimate and trimmed' '$W/src54.txt' && grep -q 'ok   every one of the 9214 offsets is right' '$W/src54.txt' && grep -q 'ok   a seek to the very end (frame index == nframes)' '$W/src54.txt' && grep -q 'ok   a Xing count of 0x7fffffff' '$W/src54.txt' && [ \$(sed -n '/^\[rate cap\]/,/^\$/p' '$W/src54.txt' | grep -c '^  ok') = 19 ]"
-chk "src_test under ASan+UBSan (Addendum 54 review, finding 1: the trimmed MP3 index has no entry past the last frame — a seek to the very end read one; the rate cap and the index growth with every check on)" "for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/'\$(basename \$f .c).s54.o || exit 1; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/src_san' tests/src_test.c '$W/'*.s54.o -lm && TMPDIR='$W' '$W/src_san' > '$W/srcsan.txt' 2>&1 && grep -q 'ALL SRC TESTS PASSED' '$W/srcsan.txt'"
-chk "second session (reverse, beat jump, beat loop sizes, settings persist + reload)" "rm -f '$W/set.txt' && MDJ_SIM_REF='$W/ref.raw' '$W/mdj_player' --sim '$W/simB.raw' tests/testdata/sim_session2.txt --shots '$W' --settings '$W/set.txt' $T3 2>&1 | grep -q 'self-check ok' && grep -q 'zoom=3' '$W/set.txt' && grep -q 'autoloop=2' '$W/set.txt'"
-chk "cue write-back session: MEM/MEMDEL/hot loop written to the ANLZ copies (debounced + on unload)" "cp tests/testdata/synth_caseD.DAT '$W/c.DAT' && cp tests/testdata/synth_caseD.EXT '$W/c.EXT' && '$W/mdj_player' --sim '$W/simC.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/c.DAT' '$W/c.EXT' 2>&1 | grep -q '2 cue write(s), 0 error(s)' && [ \$(grep -ao PCOB '$W/c.DAT' | wc -l) = 2 ] && [ \$(grep -ao PCO2 '$W/c.EXT' | wc -l) = 2 ]"
-chk "a track whose cue list the player holds only in part is not written back (Addendum 58: the deck holds 32 memory cues, and a write-back rebuilt the list from the deck and deleted the rest; cues_test --overcap gives the synthetic track 40): no write, both files byte-identical, the load says why and the edit's toast says so" "cp tests/testdata/synth_caseD.DAT '$W/oc.DAT' && cp tests/testdata/synth_caseD.EXT '$W/oc.EXT' && '$W/cues_test' --overcap '$W/oc.DAT' '$W/oc.EXT' > '$W/oc.out' && grep -q '^written: 40 entries' '$W/oc.out' && cp '$W/oc.DAT' '$W/oc0.DAT' && cp '$W/oc.EXT' '$W/oc0.EXT' && '$W/mdj_player' --sim '$W/simOC.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/oc.DAT' '$W/oc.EXT' > '$W/simOC.txt' 2>&1 && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simOC.txt' && grep -q '^cues: no cue write-back for this track: the player holds its cue list only in part (8 left out)' '$W/simOC.txt' && grep -q 'toast: CUES NOT SAVED: LIST TOO BIG' '$W/simOC.txt' && cmp -s '$W/oc.DAT' '$W/oc0.DAT' && cmp -s '$W/oc.EXT' '$W/oc0.EXT'"
-chk "a track whose ANLZ file does not tile is not written back, and the edit's toast says so: FILE DAMAGED, not LIST TOO BIG (Addendum 58 review finding F15; cues_test --notwhole makes the synthetic EXT's last tag run past the file): no write, both files byte-identical, the load says why" "cp tests/testdata/synth_caseD.DAT '$W/nw.DAT' && cp tests/testdata/synth_caseD.EXT '$W/nw.EXT' && '$W/cues_test' --notwhole '$W/nw.EXT' > '$W/nw.out' && grep -q '^damaged: ' '$W/nw.out' && cp '$W/nw.DAT' '$W/nw0.DAT' && cp '$W/nw.EXT' '$W/nw0.EXT' && '$W/mdj_player' --sim '$W/simNW.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/nw.DAT' '$W/nw.EXT' > '$W/simNW.txt' 2>&1 && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simNW.txt' && grep -q '^cues: no cue write-back for this track: the player holds its cue list only in part (1 left out; an ANLZ file has a tag that does not parse)' '$W/simNW.txt' && grep -q 'toast: CUES NOT SAVED: FILE DAMAGED' '$W/simNW.txt' && ! grep -q 'LIST TOO BIG' '$W/simNW.txt' && cmp -s '$W/nw.DAT' '$W/nw0.DAT' && cmp -s '$W/nw.EXT' '$W/nw0.EXT'"
-chk "a DAT and EXT path that name one file get no write-back (Addendum 58 sixth review stick-5: a pdb ANLZ path not ending in '.DAT' made both pair entries the same file, written twice; counted as damaged at load): the synthetic DAT given as both files, a MEMORY press (sim_cues.txt) — the load says 'the DAT and EXT name one file', write-back off, no write, the file byte-identical" "cp tests/testdata/synth_caseD.DAT '$W/same.dat' && cp '$W/same.dat' '$W/same0.dat' && '$W/mdj_player' --sim '$W/simS5.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/same.dat' '$W/same.dat' > '$W/simS5.txt' 2>&1 && grep -q 'the DAT and EXT name one file' '$W/simS5.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS5.txt' && grep -q 'toast: CUES NOT SAVED: FILE DAMAGED' '$W/simS5.txt' && cmp -s '$W/same.dat' '$W/same0.dat'"
-chk "jog display in the sim: HT1621 frames written, audio identical to the run without it" "'$W/mdj_player' --sim '$W/simJ.raw' tests/testdata/sim_session.txt --shots '$W' --jog '$W/jog_frames.bin' 0x01 $T3 2>&1 | grep -q 'jog display [1-9][0-9]* frame(s) written, 0 error' && cmp -s '$W/simJ.raw' '$W/sim.raw' && [ \$(( \$(stat -c %s '$W/jog_frames.bin') % 8 )) = 0 ]"
-chk "MDJ-500 profile in the sim (--unit 0x15 and 0x11): 4 pads (pad F ignored), no jog-display frames, screen renders" "for u in 0x15 0x11; do '$W/mdj_player' --sim '$W/sim500.raw' tests/testdata/sim_mdj500.txt --shots '$W' --unit \$u --jog '$W/jog500.bin' \$u $T3 2>&1 | grep -q 'HOT 5 ignored, this unit has 4 pads' && [ \$(stat -c %s '$W/jog500.bin') = 0 ] && [ -s '$W/mdj500_deck.ppm' ] || exit 1; done"
-chk "cues_test under ASan+UBSan" "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/cues_san' tests/cues_test.c -lm && '$W/cues_san' '$W/cues' '$DAT' '$EXT' > '$W/cues_san.out' 2>&1 && grep -q '^PASSED' '$W/cues_san.out'"
-chk "deck/stream/player under ASan+UBSan (libmad with -fwrapv)" "for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/'\$(basename \$f .c).o || exit 1; done; gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/deck_san' tests/deck_test.c -lm && CUE_EXT='$EXT' ASAN_OPTIONS=detect_leaks=0 '$W/deck_san' | grep -q PASSED && gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/stream_san' tests/stream_test.c \$(for o in $MADO; do printf '%s ' '$W/'\$o.o; done) -lm && ASAN_OPTIONS=detect_leaks=0 '$W/stream_san' tests/testdata/synth_caseD_lame.mp3 8 3 | grep -q PASSED && gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/player_san' src/mdj_player.c \$(for o in $MADO; do printf '%s ' '$W/'\$o.o; done) -lpthread -lm && MDJ_SIM_REF='$W/ref.raw' ASAN_OPTIONS=detect_leaks=0 '$W/player_san' --sim '$W/sim2.raw' tests/testdata/sim_session.txt --shots '$W' $T3 2>&1 | grep -q 'self-check ok'"
-chk "mysetting_test: rekordbox My Settings files (rekordcrate reference export) parse field-exact, CRC-16/XMODEM rejects corruption, the writer reproduces them byte for byte, key names classic<->alphanumeric" "gcc -O2 -std=gnu11 -Isrc -o '$W/mysetting_test' tests/mysetting_test.c && (cd tests && '$W/mysetting_test') | grep -q '^PASSED'"
+chk player.host "the player builds; its scripted session checks itself against a sequential decode" \
+  "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/mdj_player' src/mdj_player.c $MAD -lpthread -lm &&
+   printf '%s\n' '#include \"dj/mdj_mp3.h\"' 'int main(int c,char**v){(void)c; mdj_mp3_t m; if(mdj_mp3_open(&m,v[1],0))return 1; FILE*o=fopen(v[2],\"wb\"); int16_t b[4096*2]; for(;;){uint32_t n=mdj_mp3_decode(&m,b,4096); if(!n)break; fwrite(b,4,n,o);} fclose(o); return 0;}' > '$W/mp3dump.c' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mp3dump' '$W/mp3dump.c' $MAD &&
+   '$W/mp3dump' tests/testdata/synth_caseD_lame.mp3 '$W/ref.raw' &&
+   MDJ_SIM_REF='$W/ref.raw' '$W/mdj_player' --sim '$W/sim.raw' tests/testdata/sim_session.txt --shots '$W' $T3 2>&1 | kept | grep -q 'self-check ok'"
+chk compare.self "two builds of the player compared, piece by piece and session by session: what differs is named, and nothing else" \
+  "python3 -I -B ../tools/objdiff.py --selftest '$W/objdiff' > '$W/objdiff.txt' 2>&1 &&
+   says '$W/objdiff.txt' 'OBJDIFF SELFTEST PASSED: 6 pieces of two programs differ, and none of one with itself' &&
+   python3 -I -B tests/sessions.py --selftest '$W/sessions' '$W/mdj_player' > '$W/sessions.txt' 2>&1 &&
+   says '$W/sessions.txt' 'SESSIONS SELFTEST PASSED: the same beside itself, another sound and other pictures with one setting changed; a program that plays nothing is told'"
+chk hatch.host "hatch_test: SHIFT+EJECT hands the unit back to stock" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/hatch_test' tests/hatch_test.c &&
+   '$W/hatch_test' | kept | grep -q 'ALL HATCH TESTS PASSED'"
+# has to have: root
+chk stick.host "stick_test: the player walks the stick's devices as the checker does" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Isrc -o '$W/stick_test' tests/stick_test.c &&
+   '$W/stick_test' | kept | grep -qx 'ALL STICK TESTS PASSED: 0 failure(s)'"
+chk player.hands_back "the player hands the unit back through its real input path" \
+  "printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 1 3200\n3700 BUTTONS 0 0 100\n5000 END\n' > '$W/hb1.txt' &&
+   { '$W/mdj_player' --shots '$W' --sim '$W/hb1.raw' '$W/hb1.txt' $T3 > '$W/hb1.out' 2>&1; [ \$? = 42 ]; } &&
+   grep -q 'toast: RELEASE: STOCK FIRMWARE' '$W/hb1.out' &&
+   grep -q 'SHIFT+EJECT held 3 s' '$W/hb1.out' &&
+   printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 1 4500\n6000 END\n' > '$W/hb4.txt' &&
+   '$W/mdj_player' --shots '$W' --sim '$W/hb4.raw' '$W/hb4.txt' $T3 > '$W/hb4.out' 2>&1 &&
+   grep -q 'toast: RELEASE: STOCK FIRMWARE' '$W/hb4.out' &&
+   ! grep -q handover '$W/hb4.out' &&
+   printf '0 PLAY\n400 BUTTONS 1 1 3200\n3700 BUTTONS 0 0 100\n5000 END\n' > '$W/hb2.txt' &&
+   '$W/mdj_player' --shots '$W' --sim '$W/hb2.raw' '$W/hb2.txt' $T3 > '$W/hb2.out' 2>&1 &&
+   ! grep -q handover '$W/hb2.out' &&
+   printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 1 10500\n12000 END\n' > '$W/hb5.txt' &&
+   { '$W/mdj_player' --shots '$W' --sim '$W/hb5.raw' '$W/hb5.txt' $T3 > '$W/hb5.out' 2>&1; [ \$? = 42 ]; } &&
+   mkdir -p '$W/hstick' &&
+   : > '$W/hstick/mdj_stock.txt' &&
+   printf '0 PLAY\n1000 END\n' > '$W/hb3.txt' &&
+   {
+     '$W/mdj_player' --shots '$W' --sim '$W/hb3.raw' '$W/hb3.txt' --stick '$W/hstick' > '$W/hb3.out' 2>&1;
+     [ \$? = 42 ];
+   }"
+chk player.bank_tap "a bare SHIFT tap flips the hot cue bank, the hand-back gesture never does" \
+  "! grep -q 'buttons now drive' '$W/hb1.out' '$W/hb4.out' '$W/hb2.out' '$W/hb5.out' &&
+   printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 0 120\n600 BUTTONS 0 0 20\n1000 BUTTONS 1 0 2000\n3100 BUTTONS 0 0 20\n3500 END\n' > '$W/hb6.txt' &&
+   '$W/mdj_player' --shots '$W' --sim '$W/hb6.raw' '$W/hb6.txt' --unit 0x05 $T3 > '$W/hb6.out' 2>&1 &&
+   [ \$(grep -c 'buttons now drive' '$W/hb6.out') = 1 ] &&
+   grep -q 'buttons now drive E-H' '$W/hb6.out' &&
+   printf '0 PLAY\n400 BUTTONS 1 0 120\n600 BUTTONS 0 0 20\n1500 END\n' > '$W/hb7.txt' &&
+   '$W/mdj_player' --shots '$W' --sim '$W/hb7.raw' '$W/hb7.txt' --unit 0x05 $T3 > '$W/hb7.out' 2>&1 &&
+   ! grep -q 'buttons now drive' '$W/hb7.out' &&
+   printf '0 PLAY\n100 BUTTONS 0 0 200\n400 BUTTONS 1 0 4\n404 BUTTONS 0 0 20\n1000 END\n' > '$W/hb8.txt' &&
+   '$W/mdj_player' --shots '$W' --sim '$W/hb8.raw' '$W/hb8.txt' --unit 0x05 $T3 > '$W/hb8.out' 2>&1 &&
+   ! grep -q 'buttons now drive' '$W/hb8.out' &&
+   {
+     '$W/mdj_player' --shots '$W' --sim '$W/hb1u.raw' '$W/hb1.txt' --unit 0x05 $T3 > '$W/hb1u.out' 2>&1;
+     [ \$? = 42 ];
+   } &&
+   grep -q 'SHIFT+EJECT held 3 s' '$W/hb1u.out' &&
+   ! grep -q 'buttons now drive' '$W/hb1u.out'"
+chk slip.sim "SLIP PAUSE through the player" \
+  "MDJ_SIM_TRACE=1 '$W/mdj_player' --shots '$W' --sim '$W/slip.raw' tests/testdata/sim_slip.txt $T3 > '$W/slip.out' 2>&1 &&
+   python3 -I tests/slip_check.py '$W/slip.out'"
+chk transport.sim "CUE held then PLAY, SLIP, KEYLOCK and early AUTO LOOPs through the player" \
+  "MDJ_SIM_TRACE=1 '$W/mdj_player' --shots '$W' --sim '$W/transport.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transport.out' 2>&1 &&
+   python3 -I tests/transport_check.py '$W/transport.out' '$W/transport.raw' '$W/ref.raw' > '$W/transport_check.out' &&
+   grep -q '^PASSED' '$W/transport_check.out'"
+chk transport.sim_all "transport_check.py ran all its checks on that session" \
+  "[ \$(grep -c '^  ok' '$W/transport_check.out') = 14 ] && ! grep -q 'FAIL' '$W/transport_check.out'"
+chk transport.sim_slip "the slip rules of test player 5 through the player" \
+  "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transport_check.out') = 4 ]"
+chk player.fails_fast "the device path stops at once, exit 43, when it cannot drive the hardware" \
+  "mkdir -p '$W/dstick' '$W/emptysys' &&
+   : > '$W/dtty0' &&
+   {
+     MDJ_SYSBLOCK='$W/emptysys' MDJ_NODEDIR='$W/dnodes' MDJ_HEARTBEAT='$W/dhb' timeout 20 '$W/mdj_player' --stick '$W/dstick' --keyb '$W/nokeyb' --vfd '$W/novfd' --fb '$W/nofb' --tty0 '$W/dtty0' --pcm '$W/nopcm' > '$W/dev43.out' 2>&1;
+     [ \$? = 43 ];
+   } &&
+   grep -q 'exit 43: cannot drive this hardware: no framebuffer no control/input device ($W/nokeyb: No such file or directory) no audio device' '$W/dev43.out' &&
+   [ ! -e '$W/dhb' ] &&
+   ! grep -q '^console:' '$W/dev43.out' &&
+   [ ! -s '$W/dtty0' ]"
+chk player.single_open "the control devices are opened once each, and no NAND or memory device at all" \
+  "bash tests/single_open_test.sh '$W/mdj_player' | kept | grep -q '^SINGLE-OPEN TEST PASSED'"
+chk player.start_order "the device path's start, in order" \
+  "python3 -I tests/devstart_test.py '$W/mdj_player' > '$W/devstart.out' 2>&1 &&
+   grep -q '^DEVICE START TEST PASSED: 0 failure' '$W/devstart.out' ||
+   { grep '^  FAIL' '$W/devstart.out'; false; }"
+chk src.host "src_test: the WAV, AIFF and FLAC readers, exact seeks" \
+  "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/src_test' tests/src_test.c $MAD -lm &&
+   TMPDIR='$W' '$W/src_test' | kept | grep -q 'ALL SRC TESTS PASSED' &&
+   '$W/src_test' tests/testdata/synth_src.flac tests/testdata/synth_src.wav tests/testdata/synth_src24.aiff tests/testdata/synth_src.wav tests/testdata/synth_src48.flac tests/testdata/synth_src.wav | kept | grep -q 'SRC PAIR TESTS PASSED'"
+chk src.rate_cap "src_test: the sample-rate cap, the MP3 index sized to its frames" \
+  "TMPDIR='$W' '$W/src_test' > '$W/src54.txt' &&
+   grep -q 'ok   a 384 kHz WAV is refused' '$W/src54.txt' &&
+   grep -q 'ok   a WAV whose rate field says 4 GHz' '$W/src54.txt' &&
+   grep -q 'ok   a 192 kHz WAV plays' '$W/src54.txt' &&
+   grep -q 'ok   VBR without a frame count: grown past the first estimate and trimmed' '$W/src54.txt' &&
+   grep -q 'ok   every one of the 9214 offsets is right' '$W/src54.txt' &&
+   grep -q 'ok   a seek to the very end (frame index == nframes)' '$W/src54.txt' &&
+   grep -q 'ok   a Xing count of 0x7fffffff' '$W/src54.txt' &&
+   [ \$(sed -n '/^\[rate cap\]/,/^\$/p' '$W/src54.txt' | grep -c '^  ok') = 19 ]"
+chk src.asan "src_test under ASan+UBSan" \
+  "for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/'\$(basename \$f .c).s54.o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/src_san' tests/src_test.c '$W/'*.s54.o -lm &&
+   TMPDIR='$W' '$W/src_san' > '$W/srcsan.txt' 2>&1 &&
+   grep -q 'ALL SRC TESTS PASSED' '$W/srcsan.txt'"
+chk player.session2 "a second session: reverse, beat jump, loop sizes, settings kept" \
+  "rm -f '$W/set.txt' &&
+   MDJ_SIM_REF='$W/ref.raw' '$W/mdj_player' --sim '$W/simB.raw' tests/testdata/sim_session2.txt --shots '$W' --settings '$W/set.txt' $T3 2>&1 | kept | grep -q 'self-check ok' &&
+   grep -q 'zoom=3' '$W/set.txt' &&
+   grep -q 'autoloop=2' '$W/set.txt'"
+chk cuewrite.sim "cue write-back: MEMORY, DELETE and a hot loop reach the analysis files" \
+  "cp tests/testdata/synth_caseD.DAT '$W/c.DAT' &&
+   cp tests/testdata/synth_caseD.EXT '$W/c.EXT' &&
+   '$W/mdj_player' --sim '$W/simC.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/c.DAT' '$W/c.EXT' 2>&1 | kept | grep -q '2 cue write(s), 0 error(s)' &&
+   [ \$(grep -ao PCOB '$W/c.DAT' | wc -l) = 2 ] &&
+   [ \$(grep -ao PCO2 '$W/c.EXT' | wc -l) = 2 ]"
+chk cuewrite.partial_list "a cue list the player holds only in part is not written back" \
+  "cp tests/testdata/synth_caseD.DAT '$W/oc.DAT' &&
+   cp tests/testdata/synth_caseD.EXT '$W/oc.EXT' &&
+   '$W/cues_test' --overcap '$W/oc.DAT' '$W/oc.EXT' > '$W/oc.out' &&
+   grep -q '^written: 40 entries' '$W/oc.out' &&
+   cp '$W/oc.DAT' '$W/oc0.DAT' &&
+   cp '$W/oc.EXT' '$W/oc0.EXT' &&
+   '$W/mdj_player' --sim '$W/simOC.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/oc.DAT' '$W/oc.EXT' > '$W/simOC.txt' 2>&1 &&
+   grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simOC.txt' &&
+   grep -q '^cues: no cue write-back for this track: the player holds its cue list only in part (8 left out)' '$W/simOC.txt' &&
+   grep -q 'toast: CUES NOT SAVED: LIST TOO BIG' '$W/simOC.txt' &&
+   cmp -s '$W/oc.DAT' '$W/oc0.DAT' &&
+   cmp -s '$W/oc.EXT' '$W/oc0.EXT'"
+chk cuewrite.damaged "a damaged analysis file is not written back, and the toast says so" \
+  "cp tests/testdata/synth_caseD.DAT '$W/nw.DAT' &&
+   cp tests/testdata/synth_caseD.EXT '$W/nw.EXT' &&
+   '$W/cues_test' --notwhole '$W/nw.EXT' > '$W/nw.out' &&
+   grep -q '^damaged: ' '$W/nw.out' &&
+   cp '$W/nw.DAT' '$W/nw0.DAT' &&
+   cp '$W/nw.EXT' '$W/nw0.EXT' &&
+   '$W/mdj_player' --sim '$W/simNW.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/nw.DAT' '$W/nw.EXT' > '$W/simNW.txt' 2>&1 &&
+   grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simNW.txt' &&
+   grep -q '^cues: no cue write-back for this track: the player holds its cue list only in part (1 left out; an ANLZ file has a tag that does not parse)' '$W/simNW.txt' &&
+   grep -q 'toast: CUES NOT SAVED: FILE DAMAGED' '$W/simNW.txt' &&
+   ! grep -q 'LIST TOO BIG' '$W/simNW.txt' &&
+   cmp -s '$W/nw.DAT' '$W/nw0.DAT' &&
+   cmp -s '$W/nw.EXT' '$W/nw0.EXT'"
+chk cuewrite.cdj "a point stored beside those of a CDJ, which had saved over the player's own: all are there, and linked" \
+  "'$W/cues_test' --cdj 0 '$W/cj.DAT' '$W/cj.EXT' > '$W/cj.out' &&
+   '$W/mdj_player' --sim '$W/simCJ.raw' tests/testdata/sim_cuewrite_cdj.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/cj.DAT' '$W/cj.EXT' > '$W/simCJ.txt' 2>&1 &&
+   grep -q '^cues: wrote 8 entries (DAT ok, EXT ok)' '$W/simCJ.txt' &&
+   grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simCJ.txt' &&
+   '$W/cues_test' --cdj 6 '$W/cj.DAT' '$W/cj.EXT' > '$W/cj6.out' &&
+   says '$W/cj6.out' 'RIGHT: 6 memory points'"
+chk cuewrite.hot_d_to_h "hot cues D to H that stand where a CDJ does not look for them go where it does, at the next save" \
+  "'$W/cues_test' --hot old '$W/ch.DAT' '$W/ch.EXT' > '$W/ch.out' &&
+   '$W/mdj_player' --sim '$W/simCH.raw' tests/testdata/sim_cuewrite_hot.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/ch.DAT' '$W/ch.EXT' > '$W/simCH.txt' 2>&1 &&
+   grep -q '^cues: wrote 8 entries (DAT ok, EXT ok)' '$W/simCH.txt' &&
+   grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simCH.txt' &&
+   '$W/cues_test' --hot ABC '$W/ch.DAT' '$W/ch.EXT' > '$W/ch3.out' &&
+   says '$W/ch3.out' 'RIGHT: ABC in the .DAT, DEFGH in the .EXT'"
+chk cuewrite.no_ext "a track without an .EXT keeps its hot cues D to H in the .DAT" \
+  "rm -f '$W/cn.EXT' &&
+   '$W/cues_test' --hot alone '$W/cn.DAT' '$W/cn.EXT' > '$W/cn.out' &&
+   '$W/mdj_player' --sim '$W/simCN.raw' tests/testdata/sim_cuewrite_hot.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/cn.DAT' '$W/cn.EXT' > '$W/simCN.txt' 2>&1 &&
+   grep -q '^cues: wrote 8 entries (DAT ok, EXT absent)' '$W/simCN.txt' &&
+   grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simCN.txt' &&
+   [ ! -e '$W/cn.EXT' ] &&
+   '$W/cues_test' --hot ABCDEFGH '$W/cn.DAT' '$W/cn.EXT' > '$W/cn8.out' &&
+   says '$W/cn8.out' 'RIGHT: ABCDEFGH in the .DAT, and no .EXT'"
+chk cuewrite.heals "old cue lists that a CDJ does not read are put right as the track is loaded, once, and not with write-back off" \
+  "'$W/cues_test' --cdj 0 '$W/hc.DAT' '$W/hc.EXT' > '$W/hc.out' &&
+   '$W/cues_test' --hot old '$W/hh.DAT' '$W/hh.EXT' >> '$W/hc.out' &&
+   '$W/cues_test' --cdj gone '$W/hg.DAT' '$W/hg.EXT' >> '$W/hc.out' &&
+   for t in hc hh hg; do
+     for x in DAT EXT; do cp \"$W/\$t.\$x\" \"$W/\$t.0.\$x\"; done;
+     '$W/mdj_player' --sim '$W/simHL.raw' tests/testdata/sim_cuewrite_load.txt --shots '$W' --track tests/testdata/synth_caseD_lame.mp3 \"$W/\$t.DAT\" \"$W/\$t.EXT\" > \"$W/sim_\$t.0\" 2>&1 &&
+     ! grep -q 'to be put right' \"$W/sim_\$t.0\" &&
+     cmp -s \"$W/\$t.DAT\" \"$W/\$t.0.DAT\" &&
+     cmp -s \"$W/\$t.EXT\" \"$W/\$t.0.EXT\" &&
+     '$W/mdj_player' --sim '$W/simHL.raw' tests/testdata/sim_cuewrite_load.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 \"$W/\$t.DAT\" \"$W/\$t.EXT\" > \"$W/sim_\$t.1\" 2>&1 &&
+     grep -q '^cues: .* its lists are to be put right\$' \"$W/sim_\$t.1\" &&
+     grep -q 'sim: 1 cue write(s), 0 error(s)' \"$W/sim_\$t.1\" &&
+     { [ \$t != hc ] || cmp -s '$W/hc.EXT' '$W/hc.0.EXT'; } &&
+     for x in DAT EXT; do cp \"$W/\$t.\$x\" \"$W/\$t.1.\$x\"; done &&
+     '$W/mdj_player' --sim '$W/simHL.raw' tests/testdata/sim_cuewrite_load.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 \"$W/\$t.DAT\" \"$W/\$t.EXT\" > \"$W/sim_\$t.2\" 2>&1 &&
+     ! grep -q 'to be put right' \"$W/sim_\$t.2\" &&
+     grep -q 'sim: 0 cue write(s), 0 error(s)' \"$W/sim_\$t.2\" &&
+     cmp -s \"$W/\$t.DAT\" \"$W/\$t.1.DAT\" &&
+     cmp -s \"$W/\$t.EXT\" \"$W/\$t.1.EXT\" ||
+     exit 1;
+   done;
+   '$W/cues_test' --cdj 5 '$W/hc.DAT' '$W/hc.EXT' > '$W/hc5.out' &&
+   says '$W/hc5.out' 'RIGHT: 5 memory points' &&
+   '$W/cues_test' --cdj 5 '$W/hg.DAT' '$W/hg.EXT' > '$W/hg5.out' &&
+   says '$W/hg5.out' 'RIGHT: 5 memory points' &&
+   '$W/cues_test' --hot ABC '$W/hh.DAT' '$W/hh.EXT' > '$W/hh3.out' &&
+   says '$W/hh3.out' 'RIGHT: ABC in the .DAT, DEFGH in the .EXT' &&
+   '$W/cues_test' --hot old500 '$W/hl.DAT' '$W/hl.EXT' > '$W/hl.out' &&
+   for x in DAT EXT; do cp \"$W/hl.\$x\" \"$W/hl.0.\$x\"; done &&
+   '$W/mdj_player' --sim '$W/simHL.raw' tests/testdata/sim_cuewrite_load.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/hl.DAT' '$W/hl.EXT' > '$W/sim_hl' 2>&1 &&
+   ! grep -q 'to be put right' '$W/sim_hl' &&
+   cmp -s '$W/hl.DAT' '$W/hl.0.DAT' &&
+   cmp -s '$W/hl.EXT' '$W/hl.0.EXT'"
+chk cuewrite.heals_quietly "where that fails nothing of it is on the screen; that a cue of the DJ's is not saved then is" \
+  "rm -rf '$W/hf.DAT.tmp' &&
+   '$W/cues_test' --cdj 0 '$W/hf.DAT' '$W/hf.EXT' > '$W/hf.out' &&
+   cp '$W/hf.DAT' '$W/hf.0.DAT' &&
+   cp '$W/hf.EXT' '$W/hf.0.EXT' &&
+   mkdir '$W/hf.DAT.tmp' &&
+   '$W/mdj_player' --sim '$W/simHL.raw' tests/testdata/sim_cuewrite_load_fails.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/hf.DAT' '$W/hf.EXT' > '$W/simHF.txt' 2>&1 &&
+   grep -q '^cues: .* its lists are to be put right\$' '$W/simHF.txt' &&
+   [ \"\$(sed -n 's/^cues: write failed 3 times in a row .*: \([a-z -]*\) until the stick is re-inserted\$/\1/p' '$W/simHF.txt' | tr '\n' ';')\" = 'old lists stay as they are;cue write-back off;' ] &&
+   grep -q 'sim: 0 cue write(s), 6 error(s)' '$W/simHF.txt' &&
+   grep '^toast: ' '$W/simHF.txt' > '$W/hf.toasts' &&
+   [ \$(wc -l < '$W/hf.toasts') = 1 ] &&
+   says '$W/hf.toasts' 'toast: USB WRITE ERROR: CUES NOT SAVED' &&
+   cmp -s '$W/hf.DAT' '$W/hf.0.DAT' &&
+   cmp -s '$W/hf.EXT' '$W/hf.0.EXT' &&
+   rm -rf '$W/hq' &&
+   python3 -I tests/synth_stick.py '$W/hq' > /dev/null &&
+   for d in '$W/hq/PIONEER/USBANLZ'/*/*; do
+     cp '$W/hf.0.DAT' \"\$d/ANLZ0000.DAT\" &&
+     cp '$W/hf.0.EXT' \"\$d/ANLZ0000.EXT\" ||
+     exit 1;
+   done;
+   '$W/mdj_player' --sim /dev/null tests/testdata/sim_cuewrite_load_readonly.txt --shots '$W/hq' --save-cues --stick '$W/hq' > '$W/simHQ.txt' 2>&1 &&
+   grep -q '^cues: .* its lists are to be put right\$' '$W/simHQ.txt' &&
+   [ \$(grep -c '^cues: not written: cue write-back is off\$' '$W/simHQ.txt') = 3 ] &&
+   [ \$(grep -c '^toast: CUES NOT SAVED' '$W/simHQ.txt') = 1 ] &&
+   grep -q '^toast: CUES NOT SAVED: WRITE-BACK OFF\$' '$W/simHQ.txt' &&
+   grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simHQ.txt' &&
+   for d in '$W/hq/PIONEER/USBANLZ'/*/*; do
+     cmp -s '$W/hf.0.DAT' \"\$d/ANLZ0000.DAT\" &&
+     cmp -s '$W/hf.0.EXT' \"\$d/ANLZ0000.EXT\" ||
+     exit 1;
+   done"
+chk cuewrite.heals_alone "a stick that has no room for it: the DJ's own cue on the next track is saved all the same" \
+  "rm -rf '$W/ha' &&
+   python3 -I tests/synth_stick.py '$W/ha' > /dev/null &&
+   '$W/cues_test' --hot old '$W/ha0.DAT' '$W/ha0.EXT' > '$W/ha.out' &&
+   for d in '$W/ha/PIONEER/USBANLZ'/*/*; do
+     cp '$W/ha0.DAT' \"\$d/ANLZ0000.DAT\" &&
+     cp '$W/ha0.EXT' \"\$d/ANLZ0000.EXT\" ||
+     exit 1;
+   done;
+   for d in '$W/ha/PIONEER/USBANLZ'/*/*00C; do '$W/cues_test' --hot old100 \"\$d/ANLZ0000.DAT\" \"\$d/ANLZ0000.EXT\"; done >> '$W/ha.out' &&
+   cp -a '$W/ha/PIONEER' '$W/ha.was' &&
+   (
+     trap '' XFSZ;
+     ulimit -f 64;
+     exec '$W/mdj_player' --sim /dev/null tests/testdata/sim_cuewrite_load_alone.txt --shots '$W' --save-cues --stick '$W/ha' ) > '$W/simHA.txt' 2>&1 &&
+   grep -q '^cues: write failed 3 times in a row (DAT 0, EXT -1: File too large; neither file written): old lists stay as they are until the stick is re-inserted\$' '$W/simHA.txt' &&
+   [ \"\$(grep -E '^(sim: (LOAD|USB|hot cue) |cues: wrote 8 entries .DAT ok, EXT ok.\$)' '$W/simHA.txt' | sed -E 's/^sim: LOAD.*: ok/L/;s/^sim: hot.*/H/;s/^sim: USB.*/U/;s/^cues: wrote.*/W/' | tr -d '\n')\" = LLHHWUULW ] &&
+   grep -q 'sim: 2 cue write(s), 3 error(s)' '$W/simHA.txt' &&
+   ! grep -q '^toast: .*NOT SAVED' '$W/simHA.txt' &&
+   [ \"\$(diff -rq '$W/ha.was' '$W/ha/PIONEER' | grep -c 'A00[34]/ANLZ0000[.]... and .* differ\$')\" = 4 ] &&
+   [ \$(diff -rq '$W/ha.was' '$W/ha/PIONEER' | wc -l) = 4 ]"
+chk cuewrite.heals_waits "that waits until the decoder has filled its window, and is left out as the track leaves the deck" \
+  "rm -rf '$W/hw' &&
+   python3 -I tests/synth_stick.py '$W/hw' --long 90 > /dev/null &&
+   '$W/cues_test' --cdj 0 '$W/hw0.DAT' '$W/hw0.EXT' > '$W/hw.out' &&
+   for d in '$W/hw/PIONEER/USBANLZ'/*/*; do
+     cp '$W/hw0.DAT' \"\$d/ANLZ0000.DAT\" &&
+     cp '$W/hw0.EXT' \"\$d/ANLZ0000.EXT\" ||
+     exit 1;
+   done;
+   '$W/mdj_player' --sim '$W/simHW.raw' tests/testdata/sim_cuewrite_load_waits.txt --shots '$W' --save-cues --stick '$W/hw' > '$W/simHW.txt' 2>&1 &&
+   [ \"\$(grep -E '^(sim: LOAD|sim: leds|cues: wrote) ' '$W/simHW.txt' | sed -E 's/^sim: LOAD.*: ok/L/;s/^sim: leds.*/M/;s/^cues: wrote.*/W/' | tr -d '\n')\" = LLMWLWM ] &&
+   grep -q 'sim: 2 cue write(s), 0 error(s)' '$W/simHW.txt' &&
+   n=0 &&
+   for d in '$W/hw/PIONEER/USBANLZ'/*/*; do cmp -s '$W/hw0.DAT' \"\$d/ANLZ0000.DAT\" || n=\$((n + 1)); done &&
+   [ \$n = 1 ]"
+chk cuewrite.same_file "a DAT and an EXT path that name one file get no write-back" \
+  "cp tests/testdata/synth_caseD.DAT '$W/same.dat' &&
+   cp '$W/same.dat' '$W/same0.dat' &&
+   '$W/mdj_player' --sim '$W/simS5.raw' tests/testdata/sim_cues.txt --shots '$W' --save-cues --track tests/testdata/synth_caseD_lame.mp3 '$W/same.dat' '$W/same.dat' > '$W/simS5.txt' 2>&1 &&
+   grep -q 'the DAT and EXT name one file' '$W/simS5.txt' &&
+   grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS5.txt' &&
+   grep -q 'toast: CUES NOT SAVED: FILE DAMAGED' '$W/simS5.txt' &&
+   cmp -s '$W/same.dat' '$W/same0.dat'"
+chk jog.sim "the jog display in the player: frames written, the audio unchanged" \
+  "'$W/mdj_player' --sim '$W/simJ.raw' tests/testdata/sim_session.txt --shots '$W' --jog '$W/jog_frames.bin' 0x01 $T3 2>&1 | kept | grep -q 'jog display [1-9][0-9]* frame(s) written, 0 error' &&
+   cmp -s '$W/simJ.raw' '$W/sim.raw' &&
+   [ \$(( \$(stat -c %s '$W/jog_frames.bin') % 8 )) = 0 ]"
+chk mdj500.sim "the MDJ-500 profile in the player" \
+  "for u in 0x15 0x11; do
+     '$W/mdj_player' --sim '$W/sim500.raw' tests/testdata/sim_mdj500.txt --shots '$W' --unit \$u --jog '$W/jog500.bin' \$u $T3 2>&1 | kept | grep -q 'HOT 5 ignored, this unit has 4 pads' &&
+     [ \$(stat -c %s '$W/jog500.bin') = 0 ] &&
+     [ -s '$W/mdj500_deck.ppm' ] ||
+     exit 1;
+   done"
+chk cues.asan "cues_test under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/cues_san' tests/cues_test.c -lm &&
+   '$W/cues_san' '$W/cues' '$DAT' '$EXT' > '$W/cues_san.out' 2>&1 &&
+   grep -q '^PASSED' '$W/cues_san.out'"
+# needs: player.host
+chk player.asan "the player under ASan+UBSan" \
+  "for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/'\$(basename \$f .c).o ||
+     exit 1;
+   done;
+   gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/player_san' src/mdj_player.c \$(for o in $MADO; do printf '%s ' '$W/'\$o.o; done) -lpthread -lm &&
+   MDJ_SIM_REF='$W/ref.raw' ASAN_OPTIONS=detect_leaks=0 '$W/player_san' --sim '$W/sim2.raw' tests/testdata/sim_session.txt --shots '$W' $T3 2>&1 | kept | grep -q 'self-check ok'"
+# needs: player.asan
+chk deck.asan "the deck and the stream under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc -o '$W/deck_san' tests/deck_test.c -lm &&
+   CUE_EXT='$EXT' ASAN_OPTIONS=detect_leaks=0 '$W/deck_san' | kept | grep -q PASSED &&
+   gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/stream_san' tests/stream_test.c \$(for o in $MADO; do printf '%s ' '$W/'\$o.o; done) -lm &&
+   ASAN_OPTIONS=detect_leaks=0 '$W/stream_san' tests/testdata/synth_caseD_lame.mp3 8 3 | kept | grep -q PASSED"
+chk mysetting.host "mysetting_test: rekordbox's My Settings files read and written byte for byte" \
+  "gcc -O2 -std=gnu11 -Isrc -o '$W/mysetting_test' tests/mysetting_test.c &&
+   (cd tests &&
+   '$W/mysetting_test') | kept | grep -q '^PASSED'"
 cd "$ROOT"
 
-echo "== 6. real rekordbox export (MDJ_REAL=dir with the three tracks' .mp3/.DAT/.EXT/.2EX as tests/real_dir.py lays them out, found by tests/real_tracks.py: A, B and C, the export's rows 134, 522 and 78; a46[_m].jpg, a179[_m].jpg, stick/) =="
+section "6. real rekordbox export (MDJ_REAL=dir with the three tracks' .mp3/.DAT/.EXT/.2EX as tests/real_dir.py lays them out, \
+found by tests/real_tracks.py: A, B and C, the export's rows 134, 522 and 78; a46[_m].jpg, a179[_m].jpg, stick/)"
 if [ -n "${MDJ_REAL:-}" ] && [ -n "$RB" ]; then
-  RL="$(readlink -f "$MDJ_REAL")"; cd player
-  chk "axis_test: the player's MP3 time axis == rekordbox's on cases A, B and D (|lag| <= 2 ms, r >= 0.8)" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/axis_test' tests/axis_test.c $MAD -lm && '$W/axis_test' '$RA.mp3' '$RA.EXT' '$RC.mp3' '$RC.EXT' '$RB.mp3' '$RB.EXT' | grep -q PASSED"
-  chk "mp3seek_test: 300 random seeks bit-exact on the 3 real files (VBR with tiny silent frames included)" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mp3seek_test' tests/mp3seek_test.c $MAD -lm && '$W/mp3seek_test' '$RB.mp3' '$RC.mp3' '$RA.mp3' | grep -q PASSED"
-  chk "stream_test on the real VBR file (window 12/4)" "'$W/stream_test' '$RB.mp3' 12 4 | grep -q PASSED"
-  chk "real session (cue, hot loop, 3-band, far seek, scratch, master tempo) self-checks on the real VBR track; <= 2 underruns (and since test player 6f2 no silent stop's hold, DECISIONS Q215)" "'$W/mp3dump' '$RB.mp3' '$W/tb.ref.raw' && MDJ_SIM_REF='$W/tb.ref.raw' '$W/mdj_player' --sim '$W/simR.raw' tests/testdata/sim_real.txt --shots '$W' --track '$RB.mp3' '$RB.DAT' '$RB.EXT' > '$W/simR.txt' 2>&1 && grep -q 'self-check ok' '$W/simR.txt' && [ \$(grep -o '[0-9]* window underruns' '$W/simR.txt' | cut -d' ' -f1) -le 2 ] && grep -q ', 0 held by the silent stop' '$W/simR.txt'"
-  chk "ui_test: 3-band waveform (PWV7/PWV6/PWVC) from the real .2EX renders" "X2EX='$RA.2EX' WAVE=1 '$W/ui_test' '$RA.EXT' '$RA.DAT' '$PDB' '$W/deck3.ppm' '$W/b3.ppm' | grep -q '3-band waveform .*loaded (62671 entries, PWVC 100/102/100)' && ! cmp -s '$W/deck3.ppm' '$W/deck.ppm'"
-  chk "cues_test on the three real tracks: every cue run rewritten byte for byte, track B's PCPT tails included (Addendum 58: rekordbox writes the cue and loop-end frames and MP3 byte offsets there for a VBR file, and the rewrite zeroed them)" "mkdir -p '$W/cues3' && '$W/cues_test' '$W/cues3' '$RA.DAT' '$RA.EXT' '$RC.DAT' '$RC.EXT' '$RB.DAT' '$RB.EXT' > '$W/cues3.txt' && grep -q '^PASSED' '$W/cues3.txt' && [ \$(grep -c '^  ok   cue run byte-identical' '$W/cues3.txt') = 6 ]"
+  RL="$(readlink -f "$MDJ_REAL")"
+  cd player
+  chk axis.real "the player's MP3 time axis is rekordbox's on the three real tracks" \
+    "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/axis_test' tests/axis_test.c $MAD -lm &&
+     '$W/axis_test' '$RA.mp3' '$RA.EXT' '$RC.mp3' '$RC.EXT' '$RB.mp3' '$RB.EXT' | kept | grep -q PASSED"
+  chk mp3seek.real "random seeks are bit-exact on the three real tracks" \
+    "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mp3seek_test' tests/mp3seek_test.c $MAD -lm &&
+     '$W/mp3seek_test' '$RB.mp3' '$RC.mp3' '$RA.mp3' | kept | grep -q PASSED"
+  chk stream.real "stream_test on the real VBR track" \
+    "'$W/stream_test' '$RB.mp3' 12 4 | kept | grep -q PASSED"
+  chk player.real "a real session checks itself on the real VBR track" \
+    "'$W/mp3dump' '$RB.mp3' '$W/tb.ref.raw' &&
+     MDJ_SIM_REF='$W/tb.ref.raw' '$W/mdj_player' --sim '$W/simR.raw' tests/testdata/sim_real.txt --shots '$W' --track '$RB.mp3' '$RB.DAT' '$RB.EXT' > '$W/simR.txt' 2>&1 &&
+     grep -q 'self-check ok' '$W/simR.txt' &&
+     [ \$(grep -o '[0-9]* window underruns' '$W/simR.txt' | cut -d' ' -f1) -le 2 ] &&
+     grep -q ', 0 held by the silent stop' '$W/simR.txt'"
+  chk ui.three_band "ui_test: the 3-band waveform from the real .2EX" \
+    "X2EX='$RA.2EX' WAVE=1 '$W/ui_test' '$RA.EXT' '$RA.DAT' '$PDB' '$W/deck3.ppm' '$W/b3.ppm' | kept | grep -q '3-band waveform .*loaded (62671 entries, PWVC 100/102/100)' &&
+     ! cmp -s '$W/deck3.ppm' '$W/deck.ppm'"
+  chk cues.real "cues_test on the three real tracks: every cue run rewritten byte for byte" \
+    "mkdir -p '$W/cues3' &&
+     '$W/cues_test' '$W/cues3' '$RA.DAT' '$RA.EXT' '$RC.DAT' '$RC.EXT' '$RB.DAT' '$RB.EXT' > '$W/cues3.txt' &&
+     grep -q '^PASSED' '$W/cues3.txt' &&
+     [ \$(grep -c '^  ok   cue run byte-identical' '$W/cues3.txt') = 6 ]"
   if [ -f "$RL/stick/PIONEER/rekordbox/export.pdb" ]; then
-    chk "library session on the stick layout: LOAD 522 / LOAD 134 resolve title, artist, artwork and ANLZ+.2EX from the pdb rows (the title and artist of each the export's, pinned: tests/libpin.py) (at most the far SEEK's one underrun over both tracks; since test player 6f2 no silent stop's hold)" "cp -a '$RL/stick' '$W/stick' && '$W/mdj_player' --sim '$W/simLib.raw' tests/testdata/sim_library.txt --shots '$W' --stick '$W/stick' > '$W/simLib.txt' 2>&1 && grep -q \"LOAD 522 -> '\$B_TITLE' / '\$B_ARTIST' (artwork yes): ok\" '$W/simLib.txt' && grep -q \"LOAD 134 -> '\$A_TITLE' / '\$A_ARTIST' (artwork yes): ok\" '$W/simLib.txt' && grep -q '[01] window underruns' '$W/simLib.txt' && grep -q ', 0 held by the silent stop' '$W/simLib.txt'"
-    chk "an export with tracks and no playlists (Addendum 55 review finding 1; lib_test --no-playlists writes the stick's export with its playlist tables hidden; tests/testdata/sim_noplaylists.txt) under ASan+UBSan: the playlist view is empty, BROWSE there opens nothing at any row (it read the freed playlist table through NULL: a crash on the unit), track A then loads and plays" "rm -rf '$W/stickNP' && cp -a '$RL/stick' '$W/stickNP' && TMPDIR='$W' '$W/lib_test' '$RL/stick/PIONEER/rekordbox/export.pdb' --no-playlists '$W/stickNP/PIONEER/rekordbox/export.pdb' | grep -q '^PASSED' && '$W/player_san' --sim '$W/simNP.raw' tests/testdata/sim_noplaylists.txt --shots '$W' --stick '$W/stickNP' > '$W/simNP.out' 2>&1 && grep -q \"^library: \$LIB_TRACKS tracks, 0 playlists\" '$W/simNP.out' && [ \$(grep -c '^sim: OPEN -> no playlist there' '$W/simNP.out') = 2 ] && grep -q \"^sim: LOAD 134 -> '\$A_TITLE' / '\$A_ARTIST' (artwork yes): ok\" '$W/simNP.out'"
-    chk "settings persist on the stick (MDJ/mdj_settings.txt, 40 keys: prolink, player_number and sync_trim_us since Addendum 55): the library session's WAVE toggles end at wave=0 and a second run loads the file; MDJ_READONLY blocks the write" "grep -q '^wave=0' '$W/stick/MDJ/mdj_settings.txt' && grep -q 'settings: .*(40 keys)' <('$W/mdj_player' --shots '$W' --sim '$W/simLib2.raw' tests/testdata/sim_library.txt --stick '$W/stick' 2>&1) && touch '$W/stick/MDJ_READONLY' && rm -f '$W/stick/MDJ/mdj_settings.txt' && '$W/mdj_player' --shots '$W' --sim '$W/simLib3.raw' tests/testdata/sim_library.txt --stick '$W/stick' >/dev/null 2>&1 && [ ! -e '$W/stick/MDJ/mdj_settings.txt' ]"
-    chk "hot cue bank (Addendum 51) as an MDJ-900 (--unit 0x05) on the stick layout: a bare SHIFT tap -> the four buttons drive E-H, SHIFT+EJECT does not flip, BANK flips back; E and F set in the second bank; button 5 does not exist; three screens" "'$W/mdj_player' --sim '$W/simBank.raw' tests/testdata/sim_bank.txt --shots '$W' --stick '$W/stick' --unit 0x05 --settings '$W/bank.txt' > '$W/bank.log' 2>&1 && grep -q 'HOT 5 ignored, this unit has 4 pads' '$W/bank.log' && [ \$(grep -c 'buttons now drive' '$W/bank.log') = 2 ] && [ \"\$(grep 'buttons now drive' '$W/bank.log' | head -1 | grep -o '[AE]-[DH]')\" = E-H ] && [ \"\$(grep 'buttons now drive' '$W/bank.log' | tail -1 | grep -o '[AE]-[DH]')\" = A-D ] && grep -q 'hot cue E set (button 1, bank E-H)' '$W/bank.log' && grep -q 'hot cue F set (button 2, bank E-H)' '$W/bank.log' && [ -s '$W/bank_ad.ppm' ] && [ -s '$W/bank_eh.ppm' ] && [ -s '$W/bank_back.ppm' ] && ! cmp -s '$W/bank_ad.ppm' '$W/bank_eh.ppm'"
-    chk "My Settings sim: PIONEER/MYSETTING*.DAT on the stick load at mount, AUTO CUE parks at the first sound, SHIFT+MENU/MYSETTINGS reloads, MYSETTINGS_SAVE writes rekordbox's files back byte-identical (no window underrun, and since test player 6f2 no silent stop's hold)" "rm -rf '$W/stick/MDJ' '$W/stick/MDJ_READONLY' && mkdir -p '$W/stick/PIONEER' && cp tests/testdata/mysetting/PIONEER/*.DAT '$W/stick/PIONEER/' && '$W/mdj_player' --sim '$W/simMS.raw' tests/testdata/sim_mysettings.txt --shots '$W' --stick '$W/stick' > '$W/simMS.txt' 2>&1 && grep -q 'my settings: loaded rekordbox 0.001 (files 3/3) (newer' '$W/simMS.txt' && grep -q 'auto cue: first sound at 0.208 s (level MEMORY)' '$W/simMS.txt' && grep -q '(requested)' '$W/simMS.txt' && grep -q 'wrote PIONEER/MYSETTING\*.DAT (3/3)' '$W/simMS.txt' && cmp -s '$W/stick/PIONEER/MYSETTING.DAT' tests/testdata/mysetting/PIONEER/MYSETTING.DAT && cmp -s '$W/stick/PIONEER/MYSETTING2.DAT' tests/testdata/mysetting/PIONEER/MYSETTING2.DAT && cmp -s -i 104 '$W/stick/PIONEER/DEVSETTING.DAT' tests/testdata/mysetting/PIONEER/DEVSETTING.DAT && grep -q '^wave=2' '$W/stick/MDJ/mdj_settings.txt' && grep -q '0 window underruns' '$W/simMS.txt' && grep -q ', 0 held by the silent stop' '$W/simMS.txt'"
-    chk "BEAT SYNC session over Pro DJ Link (Addenda 53, 55; tests/testdata/sim_sync.txt + tests/sync_check.py) on the stick layout: track A (row 134: 122 BPM, Fm) SYNCs to the sim's player 2 (a CDJ as far as the sync goes: its status, a beat packet at each of its beats, the handoff answers) playing 128 BPM — locked inside the catch band within 4 s, PLAY after a pause in phase (also with the key shift on: from the HEARD position, as far ahead as the output buffer takes to play it out), KEY SYNC +4 from player 2's key, the fader parked while synced and taken over after SYNC off, MASTER by request (its yield, our takeover, it lets go), MASTER released and SYNC asking player 2 to be master, the handover at its track's end at exactly the matched tempo (not the fader's) until the fader passes through it, MASTER released with SYNC lit, the master's half-beat jump kept to the hold band, SYNC off then MASTER keeping the parked tempo exactly, player 2 asking for master (we yield, free at our tempo), a mixer's sync controls 10/01/20, a silent master still followed after 7 s and replaced after 8; our beat packets on our grid, every one sent (none lost while playing: second review), all of it with the sim's output buffer (the output clock, mdj_outclock.h: each period heard behind a full buffer of the device's 4 x 256); our status decoding to itself" "rm -rf '$W/stickS' && cp -a '$RL/stick' '$W/stickS' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simSync.raw' tests/testdata/sim_sync.txt --shots '$W' --stick '$W/stickS' > '$W/sync.out' 2>&1 && python3 -I tests/sync_check.py '$W/sync.out'"
-    chk "our beat packets inside loops (Addendum 55 review finding 5; tests/testdata/sim_loopbeats.txt + tests/loopbeat_check.py) on the stick layout: a 2-beat loop sends its two beats in turn (not the grid beat past its end, never reached), a 1-beat loop pressed before its beat sends its beat from when the playhead reaches it (played into since test player 4, FINDINGS Addendum 75 §12, which re-timed the session's later events: pulled onto before), a half-, quarter-, eighth-, sixteenth- and thirty-second-beat loop its beat a whole beat apart (second review: the shorter ones sent it 3/4 of a beat apart), a 2-beat loop held 30 s no beat twice, every beat sent from inside the loop, judged on the beats that went out; straight playing one beat apart, counting" "rm -rf '$W/stickLB' && cp -a '$RL/stick' '$W/stickLB' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simLB.raw' tests/testdata/sim_loopbeats.txt --shots '$W' --stick '$W/stickLB' > '$W/loopbeats.out' 2>&1 && python3 -I tests/loopbeat_check.py '$W/loopbeats.out'"
-    chk "a loop pulling the playhead onto its in-point inside a render, and the beat there sent (Addendum 55's second review, finding 1: the device recorded that period from where the playhead had been, and the in-point's beat never went out; test player 4, FINDINGS Addendum 75 §17: tests/testdata/sim_looppull.txt + tests/looppull_check.py, MDJ_SIM_BLOCKS) on the stick layout: in a 4-beat and then a 1-beat loop on track A's first beat, BEAT JUMP -1 leaves the playhead at the track's start, which the loop cannot follow, and the render pulls it 9260 frames onto the in-point — the session must reach that pull (the playhead on the in-point from the first period after the jump: the loop-beat session no longer pulls since test player 4, §12, and its re-timing lost the pull unnoticed), the output clock must record that period from the in-point, and the in-point's beat must go out as the period is heard (from 1.05 ms before to 1.55 ms after), then the loop's beats a beat apart from inside it; with the record's fix reverted the in-point's beat is lost at both jumps (a phantom beat 0 goes out instead)" "rm -rf '$W/stickLP' && cp -a '$RL/stick' '$W/stickLP' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simLP.raw' tests/testdata/sim_looppull.txt --shots '$W' --stick '$W/stickLP' > '$W/looppull.out' 2>&1 && { python3 -I tests/looppull_check.py '$W/looppull.out' > '$W/looppull_check.out' || { cat '$W/looppull_check.out'; false; }; } && grep -q '^loop pull check: 2 pulls ' '$W/looppull_check.out'"
-    chk "the skipped beat (Addendum 56 §5; Addendum 58 and its review, F5 F17 F35; tests/testdata/sim_stalls.txt + tests/stall_check.py) on the stick layout, each beat held to when the sim's own model hears it (the output clock's records, MDJ_SIM_BLOCKS: not a beat's own send time), the sim's beat thread taking the player's posts from the mailbox by the thread's own claim: the estimate pushed past pending beats — STALL (the player's main loop and audio stop, then the audio catches up, the estimate jumping a block, 11.6 ms, a write: run #11's session) and JITTER (one estimate 1.1 to 4.5 ms ahead), seven STALLs and nine JITTERs (six of each at least: Addendum 58's check wanted 3 sent at once and 6 superseded, its session had 5 and 8) — each aimed at a beat by tests/stall_gen.py: a beat the estimate moved past by at most 5 ms is held and goes at its time (Addendum 58 sent it at once, 1.8 ms early, or dropped it from 2 ms on), one it jumped past by more is dropped and counted (superseded); none sent more than 1.05 ms early (the sim's millisecond clock) or 1.55 ms late, none lost uncounted (before Addendum 58: lost uncounted, or held to its stale time and sent up to 35 ms late)" "rm -rf '$W/stickST' && cp -a '$RL/stick' '$W/stickST' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simST.raw' tests/testdata/sim_stalls.txt --shots '$W' --stick '$W/stickST' > '$W/stalls.out' 2>&1 && python3 -I tests/stall_check.py '$W/stalls.out' tests/testdata/sim_stalls.txt"
-    chk "each superseded beat says why (FINDINGS Addendum 60: the first unit superseded 20 beats, alone on the network): in that session every 'superseded unsent' line is followed at once by its own beat's line — how long before the pass that dropped it it was last posted, the pass before that one, and the clock that timed it (the output clock: the sim always publishes one) — six at least" "awk '/^sim: beat -?[0-9]+ superseded unsent: /{ if(want!=\"\") bad=1; want=\$3; next } want!=\"\"{ if(index(\$0,\"sim: superseded beat \" want \": last posted \")==1 && \$0 ~ / us before this pass, the pass before -?[0-9]+ us before; timed by the output clock\$/) n++; else bad=1; want=\"\" } END{ print n+0; exit (bad||want!=\"\"||n<6) }' '$W/stalls.out'"
-    chk "the skipped beat in loops (Addendum 58 review F18, F34; tests/testdata/sim_stalls_loop.txt + tests/stall_check.py) on the stick layout, against the model's truth: in a 2-beat loop the wrap overtakes its last beat, whose successor is the loop's first, and in a half-beat loop the beat follows itself half a beat on (not the nominal beat on) — six STALLs aimed at them are dropped and counted, six JITTERs up to 4.5 ms held and sent on time (Addendum 58 lost beat 7 uncounted, sent it 11 ms late, and sent the half-beat loop's beat 34 ms late)" "rm -rf '$W/stickSL' && cp -a '$RL/stick' '$W/stickSL' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simSL.raw' tests/testdata/sim_stalls_loop.txt --shots '$W' --stick '$W/stickSL' > '$W/stalls_loop.out' 2>&1 && python3 -I tests/stall_check.py '$W/stalls_loop.out' tests/testdata/sim_stalls_loop.txt"
-    chk "a stall with a rate change inside its window (Addendum 58 fourth review player4-1; tests/testdata/sim_stalls_rate1.txt, a fader step, and sim_stalls_rate2.txt, a jog nudge, master tempo off; tests/stall_check.py --rate) on the stick layout: the beat the stall overtook is superseded and counted, as without the change (the third review's stretch-0 rate check took the step or the nudge for the stretcher's transient, left the beat unjudged and sent it as late as the stall); and the rate does change in that window: since release A59 (FINDINGS Addendum 82 §2: the independent check of test player 6b's fix ran the leg with a nudge that bent nothing, and it passed, as stall_check.py counts the script's lines) the trace's blocks between the stall's start (2728 ms) and its beat (2785 ms) show the rate at least 1 % off 1x" "for r in 1 2; do rm -rf '$W/stickRT' && cp -a '$RL/stick' '$W/stickRT' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simRT.raw' tests/testdata/sim_stalls_rate\$r.txt --shots '$W' --stick '$W/stickRT' > '$W'/rate\$r.out 2>&1 && python3 -I tests/stall_check.py --rate '$W'/rate\$r.out tests/testdata/sim_stalls_rate\$r.txt && awk '/^sim: block / { t=\$3*1000/44100; if (t>=2728 && t<=2786 && (\$9<64880 || \$9>66192)) n++ } END { exit n>0?0:1 }' '$W'/rate\$r.out || exit 1; done"
-    chk "a sync_trim_us of 3000 (Addendum 58 review F4; tests/testdata/sim_trim.txt + tests/stall_check.py --trim, the settings key BRINGUP §6b sets): each beat held to when it is heard, the trim included — the walk goes by the DAC and passes a beat the trim's time before it is heard: the beat is kept and goes at its time, never at once (Addendum 58 sent it up to 3.5 ms early) — and so is one the estimate moved 6.5 ms past, more than the hold, before it is heard (eight jitters); the tempo stepping between +16 and -16 % while beats are pending; none lost, none superseded" "printf 'sync_trim_us=3000\n' > '$W/trim3.txt' && rm -rf '$W/stickTR' && cp -a '$RL/stick' '$W/stickTR' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simTR.raw' tests/testdata/sim_trim.txt --shots '$W' --stick '$W/stickTR' --settings '$W/trim3.txt' > '$W/trim3.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trim3.out' tests/testdata/sim_trim.txt"
-    chk "the same at sync_trim_us=8000 (Addendum 58 review F4): Addendum 58 sent most beats at once, up to 8 ms early, and Addendum 57's rule lost about a quarter of them uncounted (15 of the 58 beats it posted on this session; it ignores the session's JITTER lines); and 5 or more beats posted again as the tempo stepped, then passed by the walk before they were heard (TSan run #12's beat 14), each kept and sent as it is heard" "printf 'sync_trim_us=8000\n' > '$W/trim8.txt' && rm -rf '$W/stickTR' && cp -a '$RL/stick' '$W/stickTR' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simTR8.raw' tests/testdata/sim_trim.txt --shots '$W' --stick '$W/stickTR' --settings '$W/trim8.txt' > '$W/trim8.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trim8.out' tests/testdata/sim_trim.txt --moved 5"
-    chk "a sync_trim_us of 3000 with key blips aimed at beats, at the device's pass rate (Addendum 58 second review S2: a beat whose successor showed past a stretcher seam was judged at that stretch's transient rate and dropped as superseded although it was on time; test player 5's scenario, Sander's decision of 2026-11-21, DECISIONS Q133, FINDINGS Addendum 76 §11: with the SoundTouch keylock a key step leaves no seam, and the session before, the key stepped every 300 ms with master tempo on, reached the rule no more; now KEYSHIFT +7 switched on with master tempo off and back to 0 70 ms later, inside the stretcher's first sequence, lands the clock on the frame heard 34.7 ms ahead of the output clock's estimate, a seam, placed by tests/stall_gen.py kssteps so that the first pass after the DAC passes a beat sees it queued; all 15 aimed beats must be left unjudged, the trace's 'not judged' lines (2 before, beats 39 and 50; the third review: the leg counted none of them); tests/testdata/sim_kssteps.txt, MDJ_SIM_PERIOD=96, stall_check.py --trim): none superseded, every beat at its trimmed heard time" "printf 'sync_trim_us=3000\n' > '$W/trimKS.txt' && rm -rf '$W/stickKS' && cp -a '$RL/stick' '$W/stickKS' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKS.raw' tests/testdata/sim_kssteps.txt --shots '$W' --stick '$W/stickKS' --settings '$W/trimKS.txt' > '$W/trimKS.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trimKS.out' tests/testdata/sim_kssteps.txt --seams 0 --unjudged 15"
-    chk "the same at sync_trim_us=20000, at the device's pass rate and at the gate's (Addendum 58 third review rest-2: once the seam's transient period reached the DAC, stretch 0 had that rate, the pending beat was judged at it, and from about 18 ms of trim beat 50 was dropped as superseded although on time; the check now leaves a beat unjudged when stretch 0's rate is 1/16 or more off the tempo with the stretcher in the render path; test player 5's scenario, DECISIONS Q133, FINDINGS Addendum 76 §11: the blips' seams move the estimate 34.7 ms, past this trim too, and last MASTER TEMPO on at key 0 with KEYSHIFT +6 before the stretcher's first splice, from which the input rendered before the step plays at 0.71 of the track's rate, a period 1/16 or more off the tempo reaching the DAC 715 frames after beat 50: judged at it, beat 50 is dropped as superseded although on time): none superseded, every beat at its trimmed heard time, the 15 aimed beats not judged at 2.2 ms passes (the seam kind: the trace says a beat's first keep only, so rest-2's keep of beat 50 is not counted; 2 before), and at the gate's 11.6 ms passes none superseded, every beat on time" "printf 'sync_trim_us=20000\n' > '$W/trimKS2.txt' && rm -rf '$W/stickKS2' && cp -a '$RL/stick' '$W/stickKS2' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKS2.raw' tests/testdata/sim_kssteps.txt --shots '$W' --stick '$W/stickKS2' --settings '$W/trimKS2.txt' > '$W/trimKS2.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trimKS2.out' tests/testdata/sim_kssteps.txt --seams 0 --unjudged 15 && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simKS3.raw' tests/testdata/sim_kssteps.txt --shots '$W' --stick '$W/stickKS2' --settings '$W/trimKS2.txt' > '$W/trimKS3.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trimKS3.out' tests/testdata/sim_kssteps.txt --seams 0"
-    chk "master tempo on, key shift 0, the fader stepping 0/+8 % every 300 ms, at the device's pass rate (Addendum 58 fifth review player5-4: the stretch-0 band's two arms (master tempo, key shift) were each unpinned — a build keeping only key_shift passed every beat leg; this pins the master-tempo arm): tests/testdata/sim_mtpitch8.txt, MDJ_SIM_PERIOD=96, sync_trim_us=20000, stall_check.py --trim: none superseded, every beat at its trimmed heard time (a build whose band reads key_shift alone supersedes beat 10, on time)" "printf 'sync_trim_us=20000\n' > '$W/trimMP.txt' && rm -rf '$W/stickMP' && cp -a '$RL/stick' '$W/stickMP' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simMP.raw' tests/testdata/sim_mtpitch8.txt --shots '$W' --stick '$W/stickMP' --settings '$W/trimMP.txt' > '$W/trimMP.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trimMP.out' tests/testdata/sim_mtpitch8.txt --seams 0"
-    chk "master tempo off, the key shifted ±1/±2 every 300 ms, at the gate's pass rate (Addendum 58 review whole-4: the stretch-0 band's key_shift arm was unpinned by a clean leg; this pins it): tests/testdata/sim_ksmtoff.txt, sync_trim_us=20000, stall_check.py --trim --seams 0 --early 1: none superseded, none lost, every beat at its trimmed heard time but one, sent early by at most 2 ms (beat 55, 1.2 ms early, the older §1.7 residual: --early 1 counts only a beat sent 1.05-2 ms early; one sent late or earlier fails as without it, Addendum 58 seventh review gate-5) — a build whose band reads master_tempo alone supersedes 5 on-time beats (3, 14, 25, 36, 47)" "printf 'sync_trim_us=20000\n' > '$W/trimKM.txt' && rm -rf '$W/stickKM' && cp -a '$RL/stick' '$W/stickKM' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simKM.raw' tests/testdata/sim_ksmtoff.txt --shots '$W' --stick '$W/stickKM' --settings '$W/trimKM.txt' > '$W/ksmtoff.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/ksmtoff.out' tests/testdata/sim_ksmtoff.txt --seams 0 --early 1"
-    chk "seams of the output clock with the trim at its limit (the check of Addendum 58 review's fixes, F4; test player 5's scenario, Sander's decision of 2026-11-21, DECISIONS Q133, FINDINGS Addendum 76 §11; tests/testdata/sim_seams.txt, placed by tests/stall_gen.py seams, + tests/stall_check.py --trim --seams): sync_trim_us=20000, master tempo off, a blip of KEYSHIFT -3 for 46 ms before each beat it can be aimed at — the stretcher afresh, its first sequence played frame for frame, KEYSHIFT 0 landing the clock on the frame heard 7.4 ms behind the output clock's estimate: a seam (the period after it more than 2 frames off the one before, no jump), a stretch of the output clock of its own, queued when the first pass after the DAC passes the beat: a beat the walk passes before it is heard, whose successor shows past a seam, is judged as in the first stretch, kept and sent as it is heard, all 55 aimed (15 or more before, with the session before test player 5, KEYSHIFT -3 with the fader stepping every 36 ms, whose seams were the WSOLA-era book-keeping's: the rule looked in the first stretch only and cancelled them uncounted, 23 of 59 lost)" "printf 'sync_trim_us=20000\n' > '$W/trim20.txt' && rm -rf '$W/stickSM' && cp -a '$RL/stick' '$W/stickSM' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simSM.raw' tests/testdata/sim_seams.txt --shots '$W' --stick '$W/stickSM' --settings '$W/trim20.txt' > '$W/seams.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/seams.out' tests/testdata/sim_seams.txt --seams 55"
-    chk "the BEAT SYNC session with sync_trim_us=20000, the setting's limit (the check of Addendum 58 review's fixes, F4; tests/testdata/sim_sync.txt + tests/sync_check.py): with KEY SYNC's and KEY SHIFT's seams, every beat sent while playing, each once, every packet's next beat the grid's — the first stretch's rule lost beat 49 (its successor past a seam), and a jump onto a beat at a seam took mdj_grid_prev_beat's phantom 9 frames before beat 22 (the beat extrapolated at the entry's tempo) and sent it as beat 21 again, next beat 0 ms, beat 22 never" "printf 'sync_trim_us=20000\n' > '$W/sync20.txt' && rm -rf '$W/stickS20' && cp -a '$RL/stick' '$W/stickS20' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simSync20.raw' tests/testdata/sim_sync.txt --shots '$W' --stick '$W/stickS20' --settings '$W/sync20.txt' > '$W/sync20.out' 2>&1 && python3 -I tests/sync_check.py '$W/sync20.out'"
-    chk "the beat thread between the main loop's decision and its post (Addendum 58 review F17 and the check of its fixes; tests/testdata/sim_claim.txt + tests/stall_check.py --claim) on the stick layout, with MDJ_SIM_PERIOD=96 (the main loop every 2.2 ms, as on the device): the sim's beat thread takes the player's posts from the mailbox by the thread's own claim, and POSTLATE lands the pass's post after the thread sent the pending beat — a beat dropped then is not counted as superseded (it was), one held on the pass before stays counted as held (its count was taken back), one posted again is not posted again (posted then cancelled, a copy due at once went too: the order is now a cancel first, the copy only if the beat had not gone); SLOWPASS puts the pass's decision after the beat went — the clock read again, it is not judged (on the pass's start it was, held); every beat once, on time, four of each" "rm -rf '$W/stickCL' && cp -a '$RL/stick' '$W/stickCL' && MDJ_SIM_PERIOD=96 MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simCL.raw' tests/testdata/sim_claim.txt --shots '$W' --stick '$W/stickCL' > '$W/claim.out' 2>&1 && python3 -I tests/stall_check.py --claim '$W/claim.out' tests/testdata/sim_claim.txt"
-    chk "the phase control under the same stalls, a characterisation (Addendum 58; its review, F35: no fix changes the phase control, and the leg passes on the posting rules before them; tests/testdata/sim_stalls_sync.txt, stall_check.py --sync): following the sim's player 2, stalls of 58 to 139 ms: the error the catch-up shows (it is not in the audio) unlocks the deck for at most 250 ms, the pitch stays inside the 1.6 % band" "rm -rf '$W/stickSS' && cp -a '$RL/stick' '$W/stickSS' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simSS.raw' tests/testdata/sim_stalls_sync.txt --shots '$W' --stick '$W/stickSS' > '$W/stalls_sync.out' 2>&1 && python3 -I tests/stall_check.py --sync '$W/stalls_sync.out'"
-    chk "the buttons as ladders in the player (Addendum 58; tests/testdata/sim_ladder.txt, --unit 0x05 --save-cues, raw records through the real decode and input handler): 3 s of idle records with a track playing press nothing, HOT1 (bank 0 at 1835) calls track A's hot cue A, HOT4 (bank 0 at 1065) stores hot cue D: one cue write; a button the defaults do not name does nothing — exactly 4 key edges (review F25: the new defaults decoded as bits give 16, Addendum 57's own word:bit map 32 and no cue write; from Addendum 58's zeroed start state, as reviewed, 26 and 70, ten and 38 keys held from the first idle record: F36)" "rm -rf '$W/stickLD' && cp -a '$RL/stick' '$W/stickLD' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simLD.raw' tests/testdata/sim_ladder.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stickLD' > '$W/ladder.out' 2>&1 && [ \"\$(grep '^sim: key ' '$W/ladder.out' | tr '\n' '|')\" = 'sim: key HOT1 down|sim: key HOT1 up|sim: key HOT4 down|sim: key HOT4 up|' ] && grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/ladder.out'"
-    chk "MDJ_KEYMAP.txt in the player (Addendum 58 review F6, F22, F36; tests/testdata/sim_keymap.txt, --unit 0x05: the unit type's defaults applied after the stick's file, as the device does): a file as Notepad saves it (a UTF-8 BOM, CRLF) maps CUE=B0:0 on its line 1 and unmaps LOOP_IN with a tab and a comment after the '-' — LOOP IN's position presses nothing (the MDJ-900's default came back after the file), the first idle record gives CUE no edge (the state before it was zeroed: bank 0 at ADC 0, CUE's position); a value with trailing junk and an LED bit out of range are logged with their line numbers, the LED line in range applied — exactly CUE and HOT1 down and up" "rm -rf '$W/stickKM' && cp -a '$RL/stick' '$W/stickKM' && printf '\357\273\277CUE=B0:0\r\nLOOP_IN=-\t# not on this unit\r\nHOT2=B0:0x72b\r\nLED_SLIP=29\r\nLED_SYNC=99\r\n' > '$W/stickKM/MDJ_KEYMAP.txt' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simKM.raw' tests/testdata/sim_keymap.txt --shots '$W' --unit 0x05 --stick '$W/stickKM' > '$W/keymap.out' 2>&1 && [ \"\$(grep '^sim: key ' '$W/keymap.out' | tr '\n' '|')\" = 'sim: key CUE down|sim: key CUE up|sim: key HOT1 down|sim: key HOT1 up|' ] && grep -q 'keymap overrides: 3;' '$W/keymap.out' && grep -qx 'keymap: MDJ_KEYMAP.txt line 3 ignored (a value the player does not read): HOT2=B0:0x72b' '$W/keymap.out' && grep -qx 'keymap: MDJ_KEYMAP.txt line 5 ignored (a value the player does not read): LED_SYNC=99' '$W/keymap.out' && [ \$(grep -c 'MDJ_KEYMAP.txt line' '$W/keymap.out') = 2 ]"
-    chk "ROTATE= in MDJ_KEYMAP.txt (FINDINGS Addendum 60: the screen's way round over the unit type's default, mdj_fb.h), read and logged like the other lines: ROTATE = 180 with blanks round the '=' applied, ROTATE=90 and ROTATE=180x refused with their line numbers, 1 override" "rm -rf '$W/stickRT' && cp -a '$RL/stick' '$W/stickRT' && printf 'ROTATE = 180\r\nROTATE=90\r\nROTATE=180x\r\n' > '$W/stickRT/MDJ_KEYMAP.txt' && '$W/mdj_player' --sim '$W/simRT.raw' tests/testdata/sim_keymap.txt --shots '$W' --unit 0x0d --stick '$W/stickRT' > '$W/rotate.out' 2>&1 && grep -q 'keymap overrides: 1;' '$W/rotate.out' && grep -qx 'keymap: MDJ_KEYMAP.txt line 2 ignored (a value the player does not read): ROTATE=90' '$W/rotate.out' && grep -qx 'keymap: MDJ_KEYMAP.txt line 3 ignored (a value the player does not read): ROTATE=180x' '$W/rotate.out' && [ \$(grep -c 'MDJ_KEYMAP.txt line' '$W/rotate.out') = 2 ]"
-    chk "the MDJ-900's buttons in the player (test player part B; tests/testdata/sim_900.txt + tests/mdj900_check.py, --unit 0x05 --save-cues on the stick layout with no MDJ_KEYMAP.txt, raw ladder records through the real decode and input handler; two files linked into the stick's copy by the checker's --prepare: row 683's audio, the title before track A, to track C's MP3, and row 523's, a playlist's, to tests/testdata/synth_src.flac): every key edge as the scenario says — the panel's buttons plain, the SHIFT layer taken when a button goes down and kept while it is held, nothing for SETTINGS, SOURCE SELECT USB, MIDI, LINK, BPM TAP or the SHIFT labels without a function (TEXT, SEARCH WINDOW, BPM MODE, LOCK); SEARCH 4x while held, back and forward, paused too (on a paused deck from 300 ms held since test player 5, FINDINGS Addendum 76 §4, DECISIONS Q118, and a tap there one step of 294 frames, 1/150 s, forward and back, the step at a held press and the scan from the first block 300 ms on: on purpose, as the decision said; since test player 6g's fix round, DECISIONS Q249, the first tap, on the cue point the back cue left (the track's first frame there), starts the pause loop there with P unchanged, the held press forward a step on and the scan, then, since its second fix round (its fresh check's L3), the tap back one step back from where the scan left P: before, the tap back came first, at the track's first frame, where the step is clamped, so a back tap that did nothing passed); PITCH BEND 4 % while held; REV a switch (test player 4, FINDINGS Addendum 75: until then while held), one press backwards, the next forwards, and with SLIP on (its button) the second landing where the track would have been; AUTO LOOP 2/4/8/16 and with SHIFT 1/8 to 1 beat, exactly that many beats from a beat of the grid, the same button again exiting; /2, X2; LOOP ROLL a loop of the BEAT LOOP size with slip, landing where the track would have been; SYNC, MASTER, TIME, WAVE, QUANTIZE, AUTO CUE (a toast), RANGE in the trace and the settings file; TRACK SEARCH: the track's start beyond 3 s, the title before within 3 s (loaded, playing on), the next (an .m4a refused, the playing track kept), a playlist's own order twice, while the browser shows another list; SHIFT+HOT CUE deleting the cue as before (one cue write); the hot cue bank flipped by a bare SHIFT tap only, never after SHIFT with a button; test player C: RANGE says so (toast TEMPO RANGE ±16%)" "rm -rf '$W/stick900' && cp -a '$RL/stick' '$W/stick900' && python3 -I tests/mdj900_check.py --prepare '$W/stick900' '$RL/stick' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/sim900.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick900' > '$W/sim900.out' 2>&1 && python3 -I tests/mdj900_check.py '$W/sim900.out' '$W/stick900/MDJ/mdj_settings.txt'"
-    chk "the same session with the MDJ_KEYMAP.txt of the first unit (FINDINGS Addendum 60 §4: PLAY=B2:2, CUE=B0:8, BROWSE_PUSH=B1:531, BACK=B1:1308, DIR_REVERSE=B0:815), as an MDJ-900 of type 0x0d: 5 overrides, no keymap line logged (no overlap, no refusal), and the same checks (the file's keys where it says, the SHIFT layer the panel's, SHIFT+BACK nothing)" "rm -rf '$W/stick900k' && cp -a '$RL/stick' '$W/stick900k' && python3 -I tests/mdj900_check.py --prepare '$W/stick900k' '$RL/stick' && printf 'PLAY=B2:2\r\nCUE=B0:8\r\nBROWSE_PUSH=B1:531\r\nBACK=B1:1308\r\nDIR_REVERSE=B0:815\r\n' > '$W/stick900k/MDJ_KEYMAP.txt' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/sim900k.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x0d --stick '$W/stick900k' > '$W/sim900k.out' 2>&1 && grep -q 'keymap overrides: 5;' '$W/sim900k.out' && ! grep -q '^keymap:' '$W/sim900k.out' && python3 -I tests/mdj900_check.py '$W/sim900k.out' '$W/stick900k/MDJ/mdj_settings.txt'"
-    chk "BROWSE_DIR= and JOG_DIR= in MDJ_KEYMAP.txt (test player part B; tests/testdata/sim_dirs.txt and sim_dirs_rev.txt, --unit 0x0d, DELTAS records — and since test player 6b the jog's PUSH, read every 1 ms, a turn the new nudge bends — through the real decode and input handler): with BROWSE_DIR=1 and JOG_DIR=-1 (2 overrides; test player C: on the MDJ-900 BROWSE is reversed by default, so BROWSE_DIR=1 is the line that turns it the other way, where part B's file had -1) the session sounds and looks (the browser's shot) exactly as the same session with every turn the other way does without the file, and differs from its own run without it" "rm -rf '$W/stickD0' '$W/stickD1' && mkdir -p '$W/dirs0' '$W/dirs1' '$W/dirs2' && cp -a '$RL/stick' '$W/stickD0' && cp -a '$RL/stick' '$W/stickD1' && printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickD1/MDJ_KEYMAP.txt' && '$W/mdj_player' --sim '$W/dirs0/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirs0' --unit 0x0d --stick '$W/stickD0' > '$W/dirs0/log' 2>&1 && '$W/mdj_player' --sim '$W/dirs1/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirs1' --unit 0x0d --stick '$W/stickD1' > '$W/dirs1/log' 2>&1 && '$W/mdj_player' --sim '$W/dirs2/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirs2' --unit 0x0d --stick '$W/stickD0' > '$W/dirs2/log' 2>&1 && grep -q 'keymap overrides: 2;' '$W/dirs1/log' && cmp '$W/dirs1/a.raw' '$W/dirs2/a.raw' && cmp '$W/dirs1/dirs.ppm' '$W/dirs2/dirs.ppm' && ! cmp -s '$W/dirs0/a.raw' '$W/dirs1/a.raw' && ! cmp -s '$W/dirs0/dirs.ppm' '$W/dirs1/dirs.ppm'"
-    chk "the BROWSE knob's false counts dropped through the real input path (test player 4, FINDINGS Addendum 75; tests/testdata/sim_rotary.txt and sim_rotary_clean.txt, --unit 0x0d, DELTAS records through the real decode and input handler, the MDJ-900's BROWSE_DIR -1): a fast right turn of 25 counts with bursts of +5 the other way after every third (1 ms after it, the first 20 ms after it) leaves the browser exactly where the same turn without them does, which the turn moved" "rm -rf '$W/stickR0' '$W/stickR1' && mkdir -p '$W/rot0' '$W/rot1' && cp -a '$RL/stick' '$W/stickR0' && cp -a '$RL/stick' '$W/stickR1' && '$W/mdj_player' --sim '$W/rot0/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rot0' --unit 0x0d --stick '$W/stickR0' > '$W/rot0/log' 2>&1 && '$W/mdj_player' --sim '$W/rot1/a.raw' tests/testdata/sim_rotary_clean.txt --shots '$W/rot1' --unit 0x0d --stick '$W/stickR1' > '$W/rot1/log' 2>&1 && cmp '$W/rot0/rot_b.ppm' '$W/rot1/rot_b.ppm' && cmp '$W/rot0/rot_a.ppm' '$W/rot1/rot_a.ppm' && ! cmp -s '$W/rot1/rot_a.ppm' '$W/rot1/rot_b.ppm'"
-    chk "the MDJ-900's buttons and the direction lines under ASan+UBSan with leak checks (test player part B: tests/testdata/sim_900.txt + tests/mdj900_check.py, sim_dirs.txt and sim_dirs_rev.txt): the same checks, the same audio and shots as the host build" "rm -rf '$W/stick900S' && cp -a '$RL/stick' '$W/stick900S' && python3 -I tests/mdj900_check.py --prepare '$W/stick900S' '$RL/stick' && MDJ_SIM_TRACE=1 '$W/player_san' --sim '$W/sim900S.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick900S' > '$W/sim900S.out' 2>&1 && python3 -I tests/mdj900_check.py '$W/sim900S.out' '$W/stick900S/MDJ/mdj_settings.txt' && cmp '$W/sim900S.raw' '$W/sim900.raw' && rm -rf '$W/stickDS' && mkdir -p '$W/dirsS1' '$W/dirsS2' && cp -a '$RL/stick' '$W/stickDS' && printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickDS/MDJ_KEYMAP.txt' && '$W/player_san' --sim '$W/dirsS1/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirsS1' --unit 0x0d --stick '$W/stickDS' > '$W/dirsS1/log' 2>&1 && '$W/player_san' --sim '$W/dirsS2/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirsS2' --unit 0x0d --stick '$W/stickD0' > '$W/dirsS2/log' 2>&1 && cmp '$W/dirsS1/a.raw' '$W/dirs1/a.raw' && cmp '$W/dirsS2/a.raw' '$W/dirs2/a.raw' && cmp '$W/dirsS1/dirs.ppm' '$W/dirs1/dirs.ppm' && cmp '$W/dirsS2/dirs.ppm' '$W/dirs2/dirs.ppm'"
-    chk "test player 4's sims under ASan+UBSan with leak checks (FINDINGS Addendum 75): sim_transport.txt + transport_check.py (CUE held then PLAY, SLIP from a paused deck, KEYLOCK logged, the jog on a paused deck, the early AUTO LOOPs, KEYLOCK off while playing: the landing on the frame being heard and the sound going on from it, DECISIONS Q132), the same audio as the host build, and the BROWSE knob's two sims, the same shots" "MDJ_SIM_TRACE=1 '$W/player_san' --shots '$W' --sim '$W/transportS.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transportS.out' 2>&1 && python3 -I tests/transport_check.py '$W/transportS.out' '$W/transportS.raw' '$W/ref.raw' > '$W/transportS_check.out' && grep -q '^PASSED' '$W/transportS_check.out' && cmp '$W/transportS.raw' '$W/transport.raw' && rm -rf '$W/stickRS' && mkdir -p '$W/rotS' && cp -a '$RL/stick' '$W/stickRS' && '$W/player_san' --sim '$W/rotS/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rotS' --unit 0x0d --stick '$W/stickRS' > '$W/rotS/log' 2>&1 && cmp '$W/rotS/rot_b.ppm' '$W/rot1/rot_b.ppm' && cmp '$W/rotS/rot_a.ppm' '$W/rot1/rot_a.ppm'"
-    chk "test player 5's slip changes through the sim under ASan+UBSan with leak checks (FINDINGS Addendum 76 §2, §3; sim_transport.txt + transport_check.py as the leg above runs them): its four new checks (the fourth since §19: PLAY in phase with SYNC carrying the slip that PLAY started)" "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transportS_check.out') = 4 ]"
-    chk "the screen copied to the panel only where it changed (test player C; tests/testdata/sim_frames.txt + tests/frames_check.py, MDJ_SIM_FPS=25 --unit 0x0d on the stick layout: a frame every 40 ms of the sim's time, drawn by the player and presented through mdj_fb_flip to a model of fb0, turned 180 degrees as on the MDJ-900): after every flip the model holds the frame; 25 flips a second; the whole frame at the first flip and every 128th; track A playing 10 s 30-65 % of the rows and 4-35 % of the 16-byte spans written (the first unit's whole copy: every one), paused and the browser idle almost nothing, the browser turned a row every 100 ms at most 40 % of the rows" "rm -rf '$W/stickFR' && cp -a '$RL/stick' '$W/stickFR' && MDJ_SIM_FPS=25 '$W/mdj_player' --sim '$W/simFR.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFR' > '$W/frames.out' 2>&1 && python3 -I tests/frames_check.py '$W/frames.out' > '$W/frames_check.out' && grep -q '^PASSED' '$W/frames_check.out'"
+    chk library.sim "tracks loaded by their rows on the stick's layout" \
+      "cp -a '$RL/stick' '$W/stick' &&
+       '$W/mdj_player' --sim '$W/simLib.raw' tests/testdata/sim_library.txt --shots '$W' --stick '$W/stick' > '$W/simLib.txt' 2>&1 &&
+       grep -q \"LOAD 522 -> '\$B_TITLE' / '\$B_ARTIST' (artwork yes): ok\" '$W/simLib.txt' &&
+       grep -q \"LOAD 134 -> '\$A_TITLE' / '\$A_ARTIST' (artwork yes): ok\" '$W/simLib.txt' &&
+       grep -q '[01] window underruns' '$W/simLib.txt' &&
+       grep -q ', 0 held by the silent stop' '$W/simLib.txt'"
+    chk library.no_playlists "an export with tracks and no playlists, under ASan+UBSan" \
+      "rm -rf '$W/stickNP' &&
+       cp -a '$RL/stick' '$W/stickNP' &&
+       TMPDIR='$W' '$W/lib_test' '$RL/stick/PIONEER/rekordbox/export.pdb' --no-playlists '$W/stickNP/PIONEER/rekordbox/export.pdb' | kept | grep -q '^PASSED' &&
+       '$W/player_san' --sim '$W/simNP.raw' tests/testdata/sim_noplaylists.txt --shots '$W' --stick '$W/stickNP' > '$W/simNP.out' 2>&1 &&
+       grep -q \"^library: \$LIB_TRACKS tracks, 0 playlists\" '$W/simNP.out' &&
+       [ \$(grep -c '^sim: OPEN -> no playlist there' '$W/simNP.out') = 2 ] &&
+       grep -q \"^sim: LOAD 134 -> '\$A_TITLE' / '\$A_ARTIST' (artwork yes): ok\" '$W/simNP.out'"
+    chk settings.stick "the settings persist on the stick, and MDJ_READONLY blocks their write" \
+      "grep -q '^wave=0' '$W/stick/MDJ/mdj_settings.txt' &&
+       grep -q 'settings: .*(40 keys)' <('$W/mdj_player' --shots '$W' --sim '$W/simLib2.raw' tests/testdata/sim_library.txt --stick '$W/stick' 2>&1) &&
+       touch '$W/stick/MDJ_READONLY' &&
+       rm -f '$W/stick/MDJ/mdj_settings.txt' &&
+       '$W/mdj_player' --shots '$W' --sim '$W/simLib3.raw' tests/testdata/sim_library.txt --stick '$W/stick' >/dev/null 2>&1 &&
+       [ ! -e '$W/stick/MDJ/mdj_settings.txt' ]"
+    chk bank.sim "the hot cue bank as an MDJ-900 on the stick's layout" \
+      "'$W/mdj_player' --sim '$W/simBank.raw' tests/testdata/sim_bank.txt --shots '$W' --stick '$W/stick' --unit 0x05 --settings '$W/bank.txt' > '$W/bank.log' 2>&1 &&
+       grep -q 'HOT 5 ignored, this unit has 4 pads' '$W/bank.log' &&
+       [ \$(grep -c 'buttons now drive' '$W/bank.log') = 2 ] &&
+       [ \"\$(grep 'buttons now drive' '$W/bank.log' | head -1 | grep -o '[AE]-[DH]')\" = E-H ] &&
+       [ \"\$(grep 'buttons now drive' '$W/bank.log' | tail -1 | grep -o '[AE]-[DH]')\" = A-D ] &&
+       grep -q 'hot cue E set (button 1, bank E-H)' '$W/bank.log' &&
+       grep -q 'hot cue F set (button 2, bank E-H)' '$W/bank.log' &&
+       [ -s '$W/bank_ad.ppm' ] &&
+       [ -s '$W/bank_eh.ppm' ] &&
+       [ -s '$W/bank_back.ppm' ] &&
+       ! cmp -s '$W/bank_ad.ppm' '$W/bank_eh.ppm'"
+    chk mysettings.sim "rekordbox's My Settings load from the stick, and the player's settings are what they say" \
+      "rm -rf '$W/stick/MDJ' '$W/stick/MDJ_READONLY' &&
+       mkdir -p '$W/stick/PIONEER' &&
+       cp tests/testdata/mysetting/PIONEER/*.DAT '$W/stick/PIONEER/' &&
+       '$W/mdj_player' --sim '$W/simMS.raw' tests/testdata/sim_mysettings.txt --shots '$W' --stick '$W/stick' > '$W/simMS.txt' 2>&1 &&
+       grep -q 'my settings: loaded rekordbox 0.001 (files 3/3) (not known before)' '$W/simMS.txt' &&
+       grep -q 'auto cue: first sound at 0.208 s (level MEMORY)' '$W/simMS.txt' &&
+       grep -q '(requested)' '$W/simMS.txt' &&
+       cmp -s '$W/stick/PIONEER/MYSETTING.DAT' tests/testdata/mysetting/PIONEER/MYSETTING.DAT &&
+       cmp -s '$W/stick/PIONEER/MYSETTING2.DAT' tests/testdata/mysetting/PIONEER/MYSETTING2.DAT &&
+       cmp -s '$W/stick/PIONEER/DEVSETTING.DAT' tests/testdata/mysetting/PIONEER/DEVSETTING.DAT &&
+       cmp -s '$W/stick/MDJ/mdj_settings.txt' tests/testdata/settings/mysettings.txt &&
+       grep -q '0 window underruns' '$W/simMS.txt' &&
+       grep -q ', 0 held by the silent stop' '$W/simMS.txt'"
+    chk beatsync.sim "a BEAT SYNC session over Pro DJ Link" \
+      "rm -rf '$W/stickS' &&
+       cp -a '$RL/stick' '$W/stickS' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simSync.raw' tests/testdata/sim_sync.txt --shots '$W' --stick '$W/stickS' > '$W/sync.out' 2>&1 &&
+       python3 -I tests/sync_check.py '$W/sync.out'"
+    chk beats.in_loops "our beat packets inside loops" \
+      "rm -rf '$W/stickLB' &&
+       cp -a '$RL/stick' '$W/stickLB' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simLB.raw' tests/testdata/sim_loopbeats.txt --shots '$W' --stick '$W/stickLB' > '$W/loopbeats.out' 2>&1 &&
+       python3 -I tests/loopbeat_check.py '$W/loopbeats.out'"
+    chk beats.loop_pull "a loop pulls the playhead onto its in-point, and the beat there is sent" \
+      "rm -rf '$W/stickLP' &&
+       cp -a '$RL/stick' '$W/stickLP' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simLP.raw' tests/testdata/sim_looppull.txt --shots '$W' --stick '$W/stickLP' > '$W/looppull.out' 2>&1 &&
+       {
+         python3 -I tests/looppull_check.py '$W/looppull.out' > '$W/looppull_check.out' ||
+         { cat '$W/looppull_check.out'; false; };
+       } &&
+       grep -q '^loop pull check: 2 pulls ' '$W/looppull_check.out'"
+    chk beats.stalls "a main loop that stalls loses no beat unsaid" \
+      "rm -rf '$W/stickST' &&
+       cp -a '$RL/stick' '$W/stickST' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simST.raw' tests/testdata/sim_stalls.txt --shots '$W' --stick '$W/stickST' > '$W/stalls.out' 2>&1 &&
+       python3 -I tests/stall_check.py '$W/stalls.out' tests/testdata/sim_stalls.txt"
+    chk beats.stalls_say "each superseded beat says why" \
+      "awk '/^sim: beat -?[0-9]+ superseded unsent: /{ if(want!=\"\") bad=1; want=\$3; next } want!=\"\"{ if(index(\$0,\"sim: superseded beat \" want \": last posted \")==1 && \$0 ~ / us before this pass, the pass before -?[0-9]+ us before; timed by the output clock\$/) n++; else bad=1; want=\"\" } END{ print n+0; exit (bad||want!=\"\"||n<6) }' '$W/stalls.out'"
+    chk beats.stalls_loops "the same stalls inside loops" \
+      "rm -rf '$W/stickSL' &&
+       cp -a '$RL/stick' '$W/stickSL' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simSL.raw' tests/testdata/sim_stalls_loop.txt --shots '$W' --stick '$W/stickSL' > '$W/stalls_loop.out' 2>&1 &&
+       python3 -I tests/stall_check.py '$W/stalls_loop.out' tests/testdata/sim_stalls_loop.txt"
+    chk beats.stall_rate "a stall with a rate change inside its window" \
+      "for r in 1 2; do
+         rm -rf '$W/stickRT' &&
+         cp -a '$RL/stick' '$W/stickRT' &&
+         MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simRT.raw' tests/testdata/sim_stalls_rate\$r.txt --shots '$W' --stick '$W/stickRT' > '$W'/rate\$r.out 2>&1 &&
+         python3 -I tests/stall_check.py --rate '$W'/rate\$r.out tests/testdata/sim_stalls_rate\$r.txt &&
+         awk '/^sim: block / { t=\$3*1000/44100; if (t>=2728 && t<=2786 && (\$9<64880 || \$9>66192)) n++ } END { exit n>0?0:1 }' '$W'/rate\$r.out ||
+         exit 1;
+       done"
+    chk beats.trim_3000 "a sync_trim_us of 3000: each beat goes when it is heard, the trim included" \
+      "printf 'sync_trim_us=3000\n' > '$W/trim3.txt' &&
+       rm -rf '$W/stickTR' &&
+       cp -a '$RL/stick' '$W/stickTR' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simTR.raw' tests/testdata/sim_trim.txt --shots '$W' --stick '$W/stickTR' --settings '$W/trim3.txt' > '$W/trim3.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/trim3.out' tests/testdata/sim_trim.txt"
+    chk beats.trim_8000 "the same at a sync_trim_us of 8000" \
+      "printf 'sync_trim_us=8000\n' > '$W/trim8.txt' &&
+       rm -rf '$W/stickTR' &&
+       cp -a '$RL/stick' '$W/stickTR' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simTR8.raw' tests/testdata/sim_trim.txt --shots '$W' --stick '$W/stickTR' --settings '$W/trim8.txt' > '$W/trim8.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/trim8.out' tests/testdata/sim_trim.txt --moved 5"
+    chk beats.key_steps_3000 "key steps aimed at beats, sync_trim_us 3000" \
+      "printf 'sync_trim_us=3000\n' > '$W/trimKS.txt' &&
+       rm -rf '$W/stickKS' &&
+       cp -a '$RL/stick' '$W/stickKS' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKS.raw' tests/testdata/sim_kssteps.txt --shots '$W' --stick '$W/stickKS' --settings '$W/trimKS.txt' > '$W/trimKS.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/trimKS.out' tests/testdata/sim_kssteps.txt --seams 0 --unjudged 15"
+    chk beats.key_steps_20000 "key steps aimed at beats, sync_trim_us 20000" \
+      "printf 'sync_trim_us=20000\n' > '$W/trimKS2.txt' &&
+       rm -rf '$W/stickKS2' &&
+       cp -a '$RL/stick' '$W/stickKS2' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKS2.raw' tests/testdata/sim_kssteps.txt --shots '$W' --stick '$W/stickKS2' --settings '$W/trimKS2.txt' > '$W/trimKS2.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/trimKS2.out' tests/testdata/sim_kssteps.txt --seams 0 --unjudged 15 &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simKS3.raw' tests/testdata/sim_kssteps.txt --shots '$W' --stick '$W/stickKS2' --settings '$W/trimKS2.txt' > '$W/trimKS3.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/trimKS3.out' tests/testdata/sim_kssteps.txt --seams 0"
+    chk beats.tempo_steps "master tempo on, the fader stepping 0 and +8 %" \
+      "printf 'sync_trim_us=20000\n' > '$W/trimMP.txt' &&
+       rm -rf '$W/stickMP' &&
+       cp -a '$RL/stick' '$W/stickMP' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simMP.raw' tests/testdata/sim_mtpitch8.txt --shots '$W' --stick '$W/stickMP' --settings '$W/trimMP.txt' > '$W/trimMP.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/trimMP.out' tests/testdata/sim_mtpitch8.txt --seams 0"
+    chk beats.key_steps_mt_off "master tempo off, the key shifted" \
+      "printf 'sync_trim_us=20000\n' > '$W/trimKM.txt' &&
+       rm -rf '$W/stickKM' &&
+       cp -a '$RL/stick' '$W/stickKM' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simKM.raw' tests/testdata/sim_ksmtoff.txt --shots '$W' --stick '$W/stickKM' --settings '$W/trimKM.txt' > '$W/ksmtoff.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/ksmtoff.out' tests/testdata/sim_ksmtoff.txt --seams 0 --early 1"
+    chk beats.seams "seams of the output clock with the trim at its limit" \
+      "printf 'sync_trim_us=20000\n' > '$W/trim20.txt' &&
+       rm -rf '$W/stickSM' &&
+       cp -a '$RL/stick' '$W/stickSM' &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simSM.raw' tests/testdata/sim_seams.txt --shots '$W' --stick '$W/stickSM' --settings '$W/trim20.txt' > '$W/seams.out' 2>&1 &&
+       python3 -I tests/stall_check.py --trim '$W/seams.out' tests/testdata/sim_seams.txt --seams 55"
+    chk beatsync.trim_limit "the BEAT SYNC session with the trim at its limit" \
+      "printf 'sync_trim_us=20000\n' > '$W/sync20.txt' &&
+       rm -rf '$W/stickS20' &&
+       cp -a '$RL/stick' '$W/stickS20' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simSync20.raw' tests/testdata/sim_sync.txt --shots '$W' --stick '$W/stickS20' --settings '$W/sync20.txt' > '$W/sync20.out' 2>&1 &&
+       python3 -I tests/sync_check.py '$W/sync20.out'"
+    chk beats.claim "the beat thread between the main loop's decision and its post" \
+      "rm -rf '$W/stickCL' &&
+       cp -a '$RL/stick' '$W/stickCL' &&
+       MDJ_SIM_PERIOD=96 MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simCL.raw' tests/testdata/sim_claim.txt --shots '$W' --stick '$W/stickCL' > '$W/claim.out' 2>&1 &&
+       python3 -I tests/stall_check.py --claim '$W/claim.out' tests/testdata/sim_claim.txt"
+    chk beatsync.stalls "the phase control under the same stalls" \
+      "rm -rf '$W/stickSS' &&
+       cp -a '$RL/stick' '$W/stickSS' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simSS.raw' tests/testdata/sim_stalls_sync.txt --shots '$W' --stick '$W/stickSS' > '$W/stalls_sync.out' 2>&1 &&
+       python3 -I tests/stall_check.py --sync '$W/stalls_sync.out'"
+    chk ladder.sim "the buttons as ladders in the player" \
+      "rm -rf '$W/stickLD' &&
+       cp -a '$RL/stick' '$W/stickLD' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simLD.raw' tests/testdata/sim_ladder.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stickLD' > '$W/ladder.out' 2>&1 &&
+       [ \"\$(grep '^sim: key ' '$W/ladder.out' | tr '\n' '|')\" = 'sim: key HOT1 down|sim: key HOT1 up|sim: key HOT4 down|sim: key HOT4 up|' ] &&
+       grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/ladder.out'"
+    chk keymap.sim "MDJ_KEYMAP.txt in the player" \
+      "rm -rf '$W/stickKM' &&
+       cp -a '$RL/stick' '$W/stickKM' &&
+       printf '\357\273\277CUE=B0:0\r\nLOOP_IN=-\t# not on this unit\r\nHOT2=B0:0x72b\r\nLED_SLIP=29\r\nLED_SYNC=99\r\n' > '$W/stickKM/MDJ_KEYMAP.txt' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simKM.raw' tests/testdata/sim_keymap.txt --shots '$W' --unit 0x05 --stick '$W/stickKM' > '$W/keymap.out' 2>&1 &&
+       [ \"\$(grep '^sim: key ' '$W/keymap.out' | tr '\n' '|')\" = 'sim: key CUE down|sim: key CUE up|sim: key HOT1 down|sim: key HOT1 up|' ] &&
+       grep -qx 'keymap overrides: 3' '$W/keymap.out' &&
+       grep -qx 'keymap: MDJ_KEYMAP.txt line 3 ignored (a value the player does not read): HOT2=B0:0x72b' '$W/keymap.out' &&
+       grep -qx 'keymap: MDJ_KEYMAP.txt line 5 ignored (a value the player does not read): LED_SYNC=99' '$W/keymap.out' &&
+       [ \$(grep -c 'MDJ_KEYMAP.txt line' '$W/keymap.out') = 2 ]"
+    chk keymap.rotate "ROTATE= in MDJ_KEYMAP.txt" \
+      "rm -rf '$W/stickRT' &&
+       cp -a '$RL/stick' '$W/stickRT' &&
+       printf 'ROTATE = 180\r\nROTATE=90\r\nROTATE=180x\r\n' > '$W/stickRT/MDJ_KEYMAP.txt' &&
+       '$W/mdj_player' --sim '$W/simRT.raw' tests/testdata/sim_keymap.txt --shots '$W' --unit 0x0d --stick '$W/stickRT' > '$W/rotate.out' 2>&1 &&
+       grep -qx 'keymap overrides: 1' '$W/rotate.out' &&
+       grep -qx 'keymap: MDJ_KEYMAP.txt line 2 ignored (a value the player does not read): ROTATE=90' '$W/rotate.out' &&
+       grep -qx 'keymap: MDJ_KEYMAP.txt line 3 ignored (a value the player does not read): ROTATE=180x' '$W/rotate.out' &&
+       [ \$(grep -c 'MDJ_KEYMAP.txt line' '$W/rotate.out') = 2 ]"
+    chk mdj900.sim "the MDJ-900's buttons in the player" \
+      "rm -rf '$W/stick900' &&
+       cp -a '$RL/stick' '$W/stick900' &&
+       python3 -I tests/mdj900_check.py --prepare '$W/stick900' '$RL/stick' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/sim900.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick900' > '$W/sim900.out' 2>&1 &&
+       python3 -I tests/mdj900_check.py '$W/sim900.out' '$W/stick900/MDJ/mdj_settings.txt'"
+    chk mdj900.first_unit "the same with the first unit's MDJ_KEYMAP.txt" \
+      "rm -rf '$W/stick900k' &&
+       cp -a '$RL/stick' '$W/stick900k' &&
+       python3 -I tests/mdj900_check.py --prepare '$W/stick900k' '$RL/stick' &&
+       printf 'PLAY=B2:2\r\nCUE=B0:8\r\nBROWSE_PUSH=B1:531\r\nBACK=B1:1308\r\nDIR_REVERSE=B0:815\r\n' > '$W/stick900k/MDJ_KEYMAP.txt' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/sim900k.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x0d --stick '$W/stick900k' > '$W/sim900k.out' 2>&1 &&
+       grep -qx 'keymap overrides: 5' '$W/sim900k.out' &&
+       ! grep -q '^keymap:' '$W/sim900k.out' &&
+       python3 -I tests/mdj900_check.py '$W/sim900k.out' '$W/stick900k/MDJ/mdj_settings.txt'"
+    chk mdj900.directions "BROWSE_DIR= and JOG_DIR= in MDJ_KEYMAP.txt" \
+      "rm -rf '$W/stickD0' '$W/stickD1' &&
+       mkdir -p '$W/dirs0' '$W/dirs1' '$W/dirs2' &&
+       cp -a '$RL/stick' '$W/stickD0' &&
+       cp -a '$RL/stick' '$W/stickD1' &&
+       printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickD1/MDJ_KEYMAP.txt' &&
+       '$W/mdj_player' --sim '$W/dirs0/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirs0' --unit 0x0d --stick '$W/stickD0' > '$W/dirs0/log' 2>&1 &&
+       '$W/mdj_player' --sim '$W/dirs1/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirs1' --unit 0x0d --stick '$W/stickD1' > '$W/dirs1/log' 2>&1 &&
+       '$W/mdj_player' --sim '$W/dirs2/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirs2' --unit 0x0d --stick '$W/stickD0' > '$W/dirs2/log' 2>&1 &&
+       grep -qx 'keymap overrides: 2' '$W/dirs1/log' &&
+       cmp '$W/dirs1/a.raw' '$W/dirs2/a.raw' &&
+       cmp '$W/dirs1/dirs.ppm' '$W/dirs2/dirs.ppm' &&
+       ! cmp -s '$W/dirs0/a.raw' '$W/dirs1/a.raw' &&
+       ! cmp -s '$W/dirs0/dirs.ppm' '$W/dirs1/dirs.ppm'"
+    chk rotary.sim "the BROWSE knob's false counts through the real input path" \
+      "rm -rf '$W/stickR0' '$W/stickR1' &&
+       mkdir -p '$W/rot0' '$W/rot1' &&
+       cp -a '$RL/stick' '$W/stickR0' &&
+       cp -a '$RL/stick' '$W/stickR1' &&
+       '$W/mdj_player' --sim '$W/rot0/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rot0' --unit 0x0d --stick '$W/stickR0' > '$W/rot0/log' 2>&1 &&
+       '$W/mdj_player' --sim '$W/rot1/a.raw' tests/testdata/sim_rotary_clean.txt --shots '$W/rot1' --unit 0x0d --stick '$W/stickR1' > '$W/rot1/log' 2>&1 &&
+       cmp '$W/rot0/rot_b.ppm' '$W/rot1/rot_b.ppm' &&
+       cmp '$W/rot0/rot_a.ppm' '$W/rot1/rot_a.ppm' &&
+       ! cmp -s '$W/rot1/rot_a.ppm' '$W/rot1/rot_b.ppm'"
+    chk mdj900.asan "the MDJ-900's buttons and the directions under ASan+UBSan" \
+      "rm -rf '$W/stick900S' &&
+       cp -a '$RL/stick' '$W/stick900S' &&
+       python3 -I tests/mdj900_check.py --prepare '$W/stick900S' '$RL/stick' &&
+       MDJ_SIM_TRACE=1 '$W/player_san' --sim '$W/sim900S.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick900S' > '$W/sim900S.out' 2>&1 &&
+       python3 -I tests/mdj900_check.py '$W/sim900S.out' '$W/stick900S/MDJ/mdj_settings.txt' &&
+       cmp '$W/sim900S.raw' '$W/sim900.raw' &&
+       rm -rf '$W/stickDS' &&
+       mkdir -p '$W/dirsS1' '$W/dirsS2' &&
+       cp -a '$RL/stick' '$W/stickDS' &&
+       printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickDS/MDJ_KEYMAP.txt' &&
+       '$W/player_san' --sim '$W/dirsS1/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirsS1' --unit 0x0d --stick '$W/stickDS' > '$W/dirsS1/log' 2>&1 &&
+       '$W/player_san' --sim '$W/dirsS2/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirsS2' --unit 0x0d --stick '$W/stickD0' > '$W/dirsS2/log' 2>&1 &&
+       cmp '$W/dirsS1/a.raw' '$W/dirs1/a.raw' &&
+       cmp '$W/dirsS2/a.raw' '$W/dirs2/a.raw' &&
+       cmp '$W/dirsS1/dirs.ppm' '$W/dirs1/dirs.ppm' &&
+       cmp '$W/dirsS2/dirs.ppm' '$W/dirs2/dirs.ppm'"
+    chk transport.sim_asan "test player 4's sessions under ASan+UBSan" \
+      "MDJ_SIM_TRACE=1 '$W/player_san' --shots '$W' --sim '$W/transportS.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transportS.out' 2>&1 &&
+       python3 -I tests/transport_check.py '$W/transportS.out' '$W/transportS.raw' '$W/ref.raw' > '$W/transportS_check.out' &&
+       grep -q '^PASSED' '$W/transportS_check.out' &&
+       cmp '$W/transportS.raw' '$W/transport.raw' &&
+       rm -rf '$W/stickRS' &&
+       mkdir -p '$W/rotS' &&
+       cp -a '$RL/stick' '$W/stickRS' &&
+       '$W/player_san' --sim '$W/rotS/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rotS' --unit 0x0d --stick '$W/stickRS' > '$W/rotS/log' 2>&1 &&
+       cmp '$W/rotS/rot_b.ppm' '$W/rot1/rot_b.ppm' &&
+       cmp '$W/rotS/rot_a.ppm' '$W/rot1/rot_a.ppm'"
+    chk transport.sim_slip_asan "the slip rules of test player 5 under ASan+UBSan" \
+      "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transportS_check.out') = 4 ]"
+    chk frames.sim "the screen is copied to the panel only where it changed" \
+      "rm -rf '$W/stickFR' &&
+       cp -a '$RL/stick' '$W/stickFR' &&
+       MDJ_SIM_FPS=25 '$W/mdj_player' --sim '$W/simFR.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFR' > '$W/frames.out' 2>&1 &&
+       python3 -I tests/frames_check.py '$W/frames.out' > '$W/frames_check.out' &&
+       grep -q '^PASSED' '$W/frames_check.out'"
     sed -n 's/^        /        frames: /p' "$W/frames_check.out" 2>/dev/null
-    chk "the MDJ-900's LEDs from the player's state (test player C; tests/testdata/sim_leds.txt + tests/leds_check.py, --unit 0x0d on the stick layout, the same stick served as the other player's on loopback): USB while the browser shows the stick's library, LINK the other player's; with track A CUE/PLAY, VINYL (jog mode), KEYLOCK (master tempo), REV pressed and pressed again (a switch since test player 4, FINDINGS Addendum 75: held and let go before), the AUTO LOOP button of the loop it set (SHIFT's 1 beat on AUTO LOOP 16's), LOOP IN/OUT, the hot cues; never bits 1, 3, 14, 15 or 22 up" "rm -rf '$W/stickLE' '$W/servedLE' && cp -a '$RL/stick' '$W/stickLE' && cp -a '$RL/stick' '$W/servedLE' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simLE.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLE' --link-serve '$W/servedLE' 27221 --link-peer 27221 > '$W/leds.out' 2>&1 && python3 -I tests/leds_check.py '$W/leds.out' | grep -q '^PASSED'"
-    chk "the screen's copy and the MDJ-900's LEDs under ASan+UBSan with leak checks (test player C: sim_frames.txt + frames_check.py, sim_leds.txt + leds_check.py): the same checks, the same LEDs" "rm -rf '$W/stickFRS' && cp -a '$RL/stick' '$W/stickFRS' && MDJ_SIM_FPS=25 '$W/player_san' --sim '$W/simFRS.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFRS' > '$W/framesS.out' 2>&1 && python3 -I tests/frames_check.py '$W/framesS.out' | grep -q '^PASSED' && rm -rf '$W/stickLES' '$W/servedLES' && cp -a '$RL/stick' '$W/stickLES' && cp -a '$RL/stick' '$W/servedLES' && MDJ_SIM_TRACE=1 '$W/player_san' --sim '$W/simLES.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLES' --link-serve '$W/servedLES' 27222 --link-peer 27222 > '$W/ledsS.out' 2>&1 && python3 -I tests/leds_check.py '$W/ledsS.out' | grep -q '^PASSED' && [ \"\$(grep '^sim: leds ' '$W/ledsS.out')\" = \"\$(grep '^sim: leds ' '$W/leds.out')\" ]"
-    chk "LINK session (Addendum 53, tests/testdata/sim_link.txt): the other player's stick served on loopback — its export.pdb fetched and browsed (the library job on its worker thread), track B streamed from it (a loop, a far seek) — renders BYTE-IDENTICAL audio to the same session on a local stick; LINK again: the unchanged library is not fetched a second time" "rm -rf '$W/served' '$W/stickL' '$W/emptyS' '$W/lk' && cp -a '$RL/stick' '$W/served' && cp -a '$RL/stick' '$W/stickL' && mkdir -p '$W/emptyS' '$W/lk' && '$W/mdj_player' --sim '$W/simLinkR.raw' tests/testdata/sim_link.txt --shots '$W/lk' --stick '$W/emptyS' --link-serve '$W/served' 27211 --link-peer 27211 > '$W/linkR.out' 2>&1 && grep -q \"link: library of .*\$LIB_TRACKS tracks\" '$W/linkR.out' && grep -q 'sim: LOAD 522 .* from the LINK player: ok' '$W/linkR.out' && [ \$(grep -c \"bytes in .* \$LIB_TRACKS tracks\" '$W/linkR.out') = 1 ] && grep -q \"unchanged since our copy (\$LIB_TRACKS tracks): not fetched again\" '$W/linkR.out' && [ \$(grep -c 'sim: LINK -> browsing' '$W/linkR.out') = 2 ] && '$W/mdj_player' --sim '$W/simLinkL.raw' tests/testdata/sim_link.txt --shots '$W' --stick '$W/stickL' > '$W/linkL.out' 2>&1 && grep -q 'sim: LOAD 522 .*: ok' '$W/linkL.out' && cmp '$W/simLinkR.raw' '$W/simLinkL.raw'"
-    chk "the LINK and BEAT SYNC sessions under ASan+UBSan with leak checks (the player's file server thread, the remote library, the FILE* cookie, the sync; same audio, same checks)" "'$W/player_san' --sim '$W/simLinkS.raw' tests/testdata/sim_link.txt --shots '$W/lk' --stick '$W/emptyS' --link-serve '$W/served' 27212 --link-peer 27212 > '$W/linkS.out' 2>&1 && cmp '$W/simLinkS.raw' '$W/simLinkL.raw' && rm -rf '$W/stickS2' && cp -a '$RL/stick' '$W/stickS2' && MDJ_SIM_TRACE=1 '$W/player_san' --sim '$W/simSyncS.raw' tests/testdata/sim_sync.txt --shots '$W' --stick '$W/stickS2' > '$W/syncS.out' 2>&1 && python3 -I tests/sync_check.py '$W/syncS.out' && cmp '$W/simSyncS.raw' '$W/simSync.raw'"
+    chk leds.sim "the MDJ-900's LEDs from the player's state" \
+      "rm -rf '$W/stickLE' '$W/servedLE' &&
+       cp -a '$RL/stick' '$W/stickLE' &&
+       cp -a '$RL/stick' '$W/servedLE' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simLE.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLE' --link-serve '$W/servedLE' 27221 --link-peer 27221 > '$W/leds.out' 2>&1 &&
+       python3 -I tests/leds_check.py '$W/leds.out' | kept | grep -q '^PASSED'"
+    chk frames.asan "the screen's copy and the LEDs under ASan+UBSan" \
+      "rm -rf '$W/stickFRS' &&
+       cp -a '$RL/stick' '$W/stickFRS' &&
+       MDJ_SIM_FPS=25 '$W/player_san' --sim '$W/simFRS.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFRS' > '$W/framesS.out' 2>&1 &&
+       python3 -I tests/frames_check.py '$W/framesS.out' | kept | grep -q '^PASSED' &&
+       rm -rf '$W/stickLES' '$W/servedLES' &&
+       cp -a '$RL/stick' '$W/stickLES' &&
+       cp -a '$RL/stick' '$W/servedLES' &&
+       MDJ_SIM_TRACE=1 '$W/player_san' --sim '$W/simLES.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLES' --link-serve '$W/servedLES' 27222 --link-peer 27222 > '$W/ledsS.out' 2>&1 &&
+       python3 -I tests/leds_check.py '$W/ledsS.out' | kept | grep -q '^PASSED' &&
+       [ \"\$(grep '^sim: leds ' '$W/ledsS.out')\" = \"\$(grep '^sim: leds ' '$W/leds.out')\" ]"
+    chk link.sim "a LINK session: the other player's stick browsed and played" \
+      "rm -rf '$W/served' '$W/stickL' '$W/emptyS' '$W/lk' &&
+       cp -a '$RL/stick' '$W/served' &&
+       cp -a '$RL/stick' '$W/stickL' &&
+       mkdir -p '$W/emptyS' '$W/lk' &&
+       '$W/mdj_player' --sim '$W/simLinkR.raw' tests/testdata/sim_link.txt --shots '$W/lk' --stick '$W/emptyS' --link-serve '$W/served' 27211 --link-peer 27211 > '$W/linkR.out' 2>&1 &&
+       grep -q \"link: library of .*\$LIB_TRACKS tracks\" '$W/linkR.out' &&
+       grep -q 'sim: LOAD 522 .* from the LINK player: ok' '$W/linkR.out' &&
+       [ \$(grep -c \"bytes in .* \$LIB_TRACKS tracks\" '$W/linkR.out') = 1 ] &&
+       grep -q \"unchanged since our copy (\$LIB_TRACKS tracks): not fetched again\" '$W/linkR.out' &&
+       [ \$(grep -c 'sim: LINK -> browsing' '$W/linkR.out') = 2 ] &&
+       grep -vE '^[0-9]+ +(UN)?LINK *\$' tests/testdata/sim_link.txt > '$W/sim_link_local.txt' &&
+       '$W/mdj_player' --sim '$W/simLinkL.raw' '$W/sim_link_local.txt' --shots '$W' --stick '$W/stickL' > '$W/linkL.out' 2>&1 &&
+       grep -q 'sim: LOAD 522 .*: ok' '$W/linkL.out' &&
+       cmp '$W/simLinkR.raw' '$W/simLinkL.raw'"
+    chk link.sim_asan "the LINK and BEAT SYNC sessions under ASan+UBSan" \
+      "'$W/player_san' --sim '$W/simLinkS.raw' tests/testdata/sim_link.txt --shots '$W/lk' --stick '$W/emptyS' --link-serve '$W/served' 27212 --link-peer 27212 > '$W/linkS.out' 2>&1 &&
+       cmp '$W/simLinkS.raw' '$W/simLinkL.raw' &&
+       rm -rf '$W/stickS2' &&
+       cp -a '$RL/stick' '$W/stickS2' &&
+       MDJ_SIM_TRACE=1 '$W/player_san' --sim '$W/simSyncS.raw' tests/testdata/sim_sync.txt --shots '$W' --stick '$W/stickS2' > '$W/syncS.out' 2>&1 &&
+       python3 -I tests/sync_check.py '$W/syncS.out' &&
+       cmp '$W/simSyncS.raw' '$W/simSync.raw'"
     if [ -d "$RL/prolink" ]; then
-      chk "the real Pro DJ Link captures (MDJ_REAL/prolink: Deep Symmetry's hardware captures from the dysentery project, EPL-1.0, laid out by tests/real_dir.py --prolink; Addendum 55): 23948 datagrams of 18 captures, all from CDJ-2000nexus players (0xd4 and 0x11c statuses), DJM-2000nexus mixers and 5 from a Beat Link virtual CDJ (no NXS2, XDJ, CDJ-3000 or rekordbox: what we read of those comes from the protocol analysis alone — Addendum 55 review finding 7) — every one of a known kind decodes; every keep-alive, claim, beat, takeover packet and 0x11c status our encoder rebuilds byte for byte except the announce structure byte 0x21 and the keep-alive's 0x35, where we send the CDJ-3000-compatible values on purpose, and the status's browse-context, media-slot and display-settings blocks (listed in prolink_test.c); the A and P2 our status sends are the hardware's (A 0, P2 fa moving, fe stopped); sync_test replays the Sync-Master capture as player 2: every request and yield the real CDJ made, and in all 224 of its statuses the same MASTER, Mh, Sync_n and SYNC" "python3 -I tests/pcap_extract.py \$(ls '$RL'/prolink/*.pcap '$RL'/prolink/*.pcapng | sort) > '$W/pl_packets.txt' && [ \$(wc -l < '$W/pl_packets.txt') = 23948 ] && '$W/prolink_test' '$W/pl_packets.txt' | grep -q '^PASSED' && '$W/sync_test' '$W/pl_packets.txt' > '$W/syncrep.txt' && grep -q '^PASSED' '$W/syncrep.txt' && grep -q '^  ok   in every status the real player 2 sent, our MASTER and Mh were the same (224 statuses)' '$W/syncrep.txt' && grep -q '^  ok   and our Sync_n: one more than any other player.s each time master left us (224 of 224)' '$W/syncrep.txt'"
-    else pskip "the real Pro DJ Link captures (Addendum 55): MDJ_REAL/prolink (tests/real_dir.py --prolink DYSENTERY_CHECKOUT)"; fi
+      chk prolink.captures "the real Pro DJ Link captures decode and rebuild" \
+        "python3 -I tests/pcap_extract.py \$(ls '$RL'/prolink/*.pcap '$RL'/prolink/*.pcapng | sort) > '$W/pl_packets.txt' &&
+         [ \$(wc -l < '$W/pl_packets.txt') = 23948 ] &&
+         '$W/prolink_test' '$W/pl_packets.txt' | kept | grep -q '^PASSED' &&
+         '$W/sync_test' '$W/pl_packets.txt' > '$W/syncrep.txt' &&
+         grep -q '^PASSED' '$W/syncrep.txt' &&
+         grep -q '^  ok   in every status the real player 2 sent, our MASTER and Mh were the same (224 statuses)' '$W/syncrep.txt' &&
+         grep -q '^  ok   and our Sync_n: one more than any other player.s each time master left us (224 of 224)' '$W/syncrep.txt'"
+    else pskip "prolink.captures: the real Pro DJ Link captures (Addendum 55): MDJ_REAL/prolink (tests/real_dir.py --prolink DYSENTERY_CHECKOUT)"; fi
     if [ "$(id -u)" = 0 ] && command -v unshare >/dev/null 2>&1 && command -v nsenter >/dev/null 2>&1; then
-      chk "Pro DJ Link on a real network (Addendum 55, tests/prolink_interop.py): the player's sim with --net in one network namespace (the claim, kernel receive times, the beat thread, paced to the wall clock), tools/mdj_prolink_peer.py as player 2 — a CDJ at 128 BPM, MASTER — in another, joined by a veth cable (tests/netns_pair.py): number 1 claimed; SYNC locks (phase within 0.01 beat) and player 2 times our beat packets within 2.5 ms of its own beats (median, by kernel receive time); MASTER by request (it yields, names us, drops), our beats stay on its clock at the matched tempo; its request back yielded and followed again; the beat thread on time; every beat arriving (each beat a gap over 1.5 beats at player 2 lacks is one the player superseded unsent, by its posting's time inside that gap, or one the thread dropped as late; a beat counted as superseded that player 2 received fails, and a count without its log line — at most one superseded, counted, in every mode: second review, Addendum 58 and its review F8, F21 and the check of its fixes); the statistics line's 'superseded unsent N, held N'" "python3 -I tests/prolink_interop.py '$W/mdj_player' '$RL/stick' '$W/pni' > '$W/pni.txt' 2>&1; grep -q '^prolink interop: ' '$W/pni.txt'"
+      chk prolink_net.host "Pro DJ Link on a real network, against a CDJ stand-in" \
+        "python3 -I tests/prolink_interop.py '$W/mdj_player' '$RL/stick' '$W/pni' > '$W/pni.txt' 2>&1;
+         grep -q '^prolink interop: ' '$W/pni.txt'"
       sed -n 's/^prolink interop: \(.*\)/        \1/p' "$W/pni.txt" 2>/dev/null | cut -c1-400
-      chk "the beat thread's waits in that session (test player 4, FINDINGS Addendum 75): its last line counts waits ended by a post and at their time, none early and none failed (the box's kernel aside, a wait that slept as it should)" "grep -Eq '^sim: beat thread: .*its waits ended: [1-9][0-9]* by a post, [1-9][0-9]* at their time, 0 early, 0 failed\$' '$W/pni/net.out'"
-      chk "the same network session with the ThreadSanitizer build of the player: the beat thread against the main loop, race-free with NO suppression; the same beat accounting (at most one beat superseded, as natively: Addendum 58 review F8; each lost beat set against the superseded and dropped ones)" "{ [ -x '$W/player_tsan' ] || gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player_tsan' src/mdj_player.c $MAD -lpthread -lm; } && python3 -I tests/prolink_interop.py --tsan '$W/player_tsan' '$RL/stick' '$W/pniT' > '$W/pniT.txt' 2>&1; grep -q '^prolink interop (ThreadSanitizer build: no race): ' '$W/pniT.txt'"
-      chk "Pro DJ Link with more than one address on the player's interface (FINDINGS Addendum 60, tests/prolink_twoaddr.py, tests/testdata/sim_twoaddr.txt): the sim with --net in a namespace whose eth0 has a DHCP-style address, tools/mdj_prolink_peer.py listening as player 4 on that subnet; at 6 s zcip's 169.254/16 address (scope link, which the kernel lists first) and another one; at 9-11 s the player's own keep-alive from that other address, three times: one claim, at the first address, no number lost, player 4 hears player 1 there throughout, and the three counted as ours from another of our addresses (the player before the fix announced again on the link-local address, logged its number gone to another device, took number 2 and fell silent for player 4)" "python3 -I tests/prolink_twoaddr.py '$W/mdj_player' '$RL/stick' '$W/pn2' > '$W/pn2.txt' 2>&1; grep -q '^prolink two addresses: ' '$W/pn2.txt'"
-      chk "the same with the ThreadSanitizer build of the player: race-free with NO suppression, the same checks" "{ [ -x '$W/player_tsan' ] || gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player_tsan' src/mdj_player.c $MAD -lpthread -lm; } && python3 -I tests/prolink_twoaddr.py --tsan '$W/player_tsan' '$RL/stick' '$W/pn2T' > '$W/pn2T.txt' 2>&1; grep -q '^prolink two addresses: ' '$W/pn2T.txt'"
-    else pskip "the Pro DJ Link network legs (Addendum 55): two network namespaces need root, unshare and nsenter"; fi
-    chk "AUTO CUE at a dB level: the -36 dB cue is at or after the -78 dB one; auto cue off / rb_settings=0 logs nothing" "printf 'auto_cue=1\nauto_cue_level=0\nrb_settings=0\n' > '$W/ac.txt' && T36=\$('$W/mdj_player' --shots '$W' --sim '$W/simAC.raw' tests/testdata/sim_library.txt --stick '$W/stick' --settings '$W/ac.txt' 2>&1 | grep -m1 'auto cue' | sed 's/.*at \([0-9.]*\) s.*/\1/') && printf 'auto_cue=1\nauto_cue_level=7\nrb_settings=0\n' > '$W/ac7.txt' && T78=\$('$W/mdj_player' --shots '$W' --sim '$W/simAC7.raw' tests/testdata/sim_library.txt --stick '$W/stick' --settings '$W/ac7.txt' 2>&1 | grep -m1 'auto cue' | sed 's/.*at \([0-9.]*\) s.*/\1/') && awk -v a=\"\$T36\" -v b=\"\$T78\" 'BEGIN{exit !(a>0 && b>0 && a>=b)}' && printf 'auto_cue=0\nrb_settings=0\n' > '$W/ac0.txt' && ! '$W/mdj_player' --shots '$W' --sim '$W/simAC0.raw' tests/testdata/sim_library.txt --stick '$W/stick' --settings '$W/ac0.txt' 2>&1 | grep -q 'auto cue\|my settings'"
-    chk "USB hot-plug sim (Addendum 35): a 5 s pull inside the buffered audio is inaudible (bit-exact across it); a long pull plays the window out then the deck pauses itself once; the stick back -> the track reopens, PLAY resumes at the same frame, far jumps and LOADs work" "cp '$RA.DAT' '$W/usb.DAT' && cp '$RA.EXT' '$W/usb.EXT' && '$W/mp3dump' '$RA.mp3' '$W/ta.ref.raw' && MDJ_SIM_REF='$W/ta.ref.raw' MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simUSB.raw' tests/testdata/sim_usb.txt --track '$RA.mp3' '$W/usb.DAT' '$W/usb.EXT' --shots '$W' > '$W/simUSB.txt' 2>&1 && grep -q 'self-check ok' '$W/simUSB.txt' && [ \$(grep -c 'usb: track reopened' '$W/simUSB.txt') = 2 ] && [ \$(grep -c 'USB REMOVED: PAUSED' '$W/simUSB.txt') = 1 ] && P=\$(grep -m1 'underrun #' '$W/simUSB.txt' | sed 's/.* pos \([0-9]*\) window.*/\1/') && grep -q \"ev 61000 PLAY 0 0 -> pos \$P playing 1\" '$W/simUSB.txt' && grep -q 'ev 12000 USB 0 0 -> pos [0-9]* playing 1' '$W/simUSB.txt' && grep -q 'ev 60000 USB 1 0 -> pos [0-9]* playing 0' '$W/simUSB.txt' && rm -rf '$W/stick/MDJ' && '$W/mdj_player' --sim '$W/simUSBL.raw' tests/testdata/sim_usb.txt --stick '$W/stick' --shots '$W' > '$W/simUSBL.txt' 2>&1 && grep -q 'sim: LOAD 522 .*: ok' '$W/simUSBL.txt' && [ \$(grep -c 'library reloaded' '$W/simUSBL.txt') = 2 ]"
-    chk "cue_write=0 in the stick's MDJ/mdj_settings.txt holds from the first mount (Addendum 58: the flag was set before the stick's settings were read, so at power-on write-back was on; tests/testdata/sim_cuewrite.txt with --save-cues): write-back off, no write, PIONEER/ byte-identical — and the edit was made (the track loaded, the dropped edit's toast: Addendum 58 review findings F7, F16)" "rm -rf '$W/stickCW' && cp -a '$RL/stick' '$W/stickCW' && rm -rf '$W/stickCW/MDJ' && mkdir -p '$W/stickCW/MDJ' && printf 'cue_write=0\n' > '$W/stickCW/MDJ/mdj_settings.txt' && '$W/mdj_player' --sim '$W/simCW.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickCW' > '$W/simCW.txt' 2>&1 && grep -q 'cue write-back off\$' '$W/simCW.txt' && ! grep -q 'cue write-back on' '$W/simCW.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simCW.txt' && diff -rq '$RL/stick/PIONEER' '$W/stickCW/PIONEER' && grep -q '^sim: LOAD 134 -> .*: ok\$' '$W/simCW.txt' && grep -q 'toast: CUES NOT SAVED: WRITE-BACK OFF' '$W/simCW.txt'"
-    chk "a cue edit pending while the stick is pulled and put back (tests/testdata/sim_cuewrite_usb.txt, Addendum 58): the files are still the ones the track was loaded from (their fingerprints), so the write lands once: track A's DAT and EXT change and nothing else, and no temp file is left, beside rekordbox's files or in MDJ/ — where two stale ones, as a cut write leaves them, are taken over; the write lands after the debounce that follows the re-insert, before the unload, and the sim says the stick mounted (Addendum 58 review findings F7, F15)" "rm -rf '$W/stickCU' && cp -a '$RL/stick' '$W/stickCU' && rm -rf '$W/stickCU/MDJ' && mkdir -p '$W/stickCU/MDJ' && printf stale > '$W/stickCU/MDJ/mdj_cues_dat.tmp' && printf stale > '$W/stickCU/MDJ/mdj_cues_ext.tmp' && '$W/mdj_player' --sim '$W/simCU.raw' tests/testdata/sim_cuewrite_usb.txt --shots '$W' --save-cues --stick '$W/stickCU' > '$W/simCU.txt' 2>&1 && grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simCU.txt' && { diff -rq '$RL/stick/PIONEER' '$W/stickCU/PIONEER' > '$W/simCU.diff' || true; } && [ \$(wc -l < '$W/simCU.diff') = 2 ] && grep -q 'ANLZ0000.DAT differ' '$W/simCU.diff' && grep -q 'ANLZ0000.EXT differ' '$W/simCU.diff' && [ -z \"\$(find '$W/stickCU' -name '*.tmp')\" ] && [ \"\$(grep -E '^(sim: USB 1 |cues: wrote |sim: [0-9]+ frames)' '$W/simCU.txt' | sed -E 's/^sim: USB.*/U/;s/^cues.*/W/;s/^sim.*/R/' | tr -d '\n')\" = UWR ] && grep -q \"^sim: USB 1 -> mounted (library \$LIB_TRACKS tracks\" '$W/simCU.txt'"
-    chk "MDJ_READONLY in the stick root turns cue write-back off (Addendum 58 review G2; BRINGUP §6a step 3a relies on it while the button map is tested): tests/testdata/sim_cuewrite.txt with --save-cues on a stick with an empty MDJ_READONLY and no settings file — the track loaded and the edit made (its toast), write-back off, no write, no MDJ folder, PIONEER/ byte-identical" "rm -rf '$W/stickRO1' && cp -a '$RL/stick' '$W/stickRO1' && rm -rf '$W/stickRO1/MDJ' && : > '$W/stickRO1/MDJ_READONLY' && '$W/mdj_player' --sim '$W/simRO1.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickRO1' > '$W/simRO1.txt' 2>&1 && grep -q '^sim: LOAD 134 -> .*: ok\$' '$W/simRO1.txt' && grep -q 'cue write-back off\$' '$W/simRO1.txt' && ! grep -q 'cue write-back on' '$W/simRO1.txt' && grep -q 'toast: CUES NOT SAVED: WRITE-BACK OFF' '$W/simRO1.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simRO1.txt' && diff -rq '$RL/stick/PIONEER' '$W/stickRO1/PIONEER' && [ ! -e '$W/stickRO1/MDJ' ]"
-    chk "MDJ_READONLY and cue_write as people write them (Addendum 58 review finding F13): Notepad's 'mdj_readonly.TXT' (any case, any extension, as MDJ_STOCK*) turns write-back off, and so does an MDJ/mdj_settings.txt holding 'Cue_Write = 0' after a UTF-8 BOM, with CRLF (tests/testdata/sim_cuewrite.txt, --save-cues): no write either time, PIONEER/ byte-identical" "rm -rf '$W/stickRO2' && cp -a '$RL/stick' '$W/stickRO2' && rm -rf '$W/stickRO2/MDJ' && : > '$W/stickRO2/mdj_readonly.TXT' && '$W/mdj_player' --sim '$W/simRO2.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickRO2' > '$W/simRO2.txt' 2>&1 && grep -q 'cue write-back off\$' '$W/simRO2.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simRO2.txt' && rm -f '$W/stickRO2/mdj_readonly.TXT' && mkdir -p '$W/stickRO2/MDJ' && printf '\357\273\277Cue_Write = 0\r\n' > '$W/stickRO2/MDJ/mdj_settings.txt' && '$W/mdj_player' --sim '$W/simRO3.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickRO2' > '$W/simRO3.txt' 2>&1 && grep -q '^settings: .*(1 keys)' '$W/simRO3.txt' && grep -q 'cue write-back off\$' '$W/simRO3.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simRO3.txt' && diff -rq '$RL/stick/PIONEER' '$W/stickRO2/PIONEER'"
-    chk "cue_write fails safe (Addendum 58 second review S5): 'cue_write=off' in MDJ/mdj_settings.txt turns write-back off and says so; a settings file saved as UTF-16 (Notepad's 'Unicode') is named in the log, turns write-back off, and is left byte for byte as it was though the session changes a setting (tests/testdata/sim_cuewrite.txt, then sim_replace.txt with its MEM and ZOOM, --save-cues; the third review: the UTF-16 run changed no setting, so no save was tried): no write either time, PIONEER/ byte-identical" "rm -rf '$W/stickS5' && cp -a '$RL/stick' '$W/stickS5' && rm -rf '$W/stickS5/MDJ' && mkdir -p '$W/stickS5/MDJ' && printf 'cue_write=off\n' > '$W/stickS5/MDJ/mdj_settings.txt' && '$W/mdj_player' --sim '$W/simS5a.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS5' > '$W/simS5a.txt' 2>&1 && grep -q 'cue_write is not 0 or 1: cue write-back off\$' '$W/simS5a.txt' && grep -q '^library: .*; cue write-back off\$' '$W/simS5a.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS5a.txt' && printf '\377\376c\000u\000e\000_\000w\000r\000i\000t\000e\000=\0001\000\r\000\n\000' > '$W/stickS5/MDJ/mdj_settings.txt' && cp '$W/stickS5/MDJ/mdj_settings.txt' '$W/settingsS5.u16' && '$W/mdj_player' --sim '$W/simS5b.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickS5' > '$W/simS5b.txt' 2>&1 && grep -q 'mdj_settings.txt is not plain text (UTF-16, RTF or a NUL byte)' '$W/simS5b.txt' && grep -q '^library: .*; cue write-back off\$' '$W/simS5b.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS5b.txt' && grep -q 'mdj_settings.txt not overwritten: it is not text the player reads\$' '$W/simS5b.txt' && cmp '$W/settingsS5.u16' '$W/stickS5/MDJ/mdj_settings.txt' && diff -rq '$RL/stick/PIONEER' '$W/stickS5/PIONEER'"
-    chk "a pair file that is there but cannot be read at load means no write-back for the track (Addendum 58 second review S7: it was taken for absent, and the other file was written alone): track A's DAT a folder at the LOAD (tests/testdata/sim_cuewrite.txt, --save-cues): named in the log, no write, the EXT byte-identical" "rm -rf '$W/stickS7' && cp -a '$RL/stick' '$W/stickS7' && rm -rf '$W/stickS7/MDJ' && rm -f '$W/stickS7/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' && mkdir '$W/stickS7/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' && '$W/mdj_player' --sim '$W/simS7.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS7' > '$W/simS7.txt' 2>&1 && grep -q 'ANLZ0000.DAT is there but cannot be read' '$W/simS7.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS7.txt' && cmp '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' '$W/stickS7/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT'"
-    chk "a pair whose files would not come back byte for byte from the writer is left alone (Addendum 58 second review S6: each file rewritten with the list as loaded must come back the same; the per-entry counts missed tags the writer always rebuilds): track A's DAT with the EXT's PCO2 tag appended (tests/anlz_odd.py; tests/testdata/sim_cuewrite.txt, --save-cues): named in the log, no write, both files byte-identical" "rm -rf '$W/stickS6' && cp -a '$RL/stick' '$W/stickS6' && rm -rf '$W/stickS6/MDJ' && A='$W/stickS6/PIONEER/USBANLZ/P000/00000D32' && python3 -I tests/anlz_odd.py \$A/ANLZ0000.DAT \$A/ANLZ0000.EXT '$W/oddS6.DAT' > /dev/null && cp '$W/oddS6.DAT' \$A/ANLZ0000.DAT && '$W/mdj_player' --sim '$W/simS6.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS6' > '$W/simS6.txt' 2>&1 && grep -q 'ANLZ0000.DAT: a write-back would change bytes the player does not model' '$W/simS6.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS6.txt' && cmp '$W/oddS6.DAT' \$A/ANLZ0000.DAT && cmp '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' \$A/ANLZ0000.EXT"
-    chk "the S6 check's 'may add' (on>bn) branch is pinned (Addendum 58 review finding stick-4): a pair whose write-back would GROW the DAT and change its bytes is refused (tests/anlz_odd.py --s6grow drops track A's DAT PCOB(0) and appends a PCO2, beside an EXT with four extra memory cues, so a write-back rebuilds the DAT's PCOB(0) and drops the PCO2 -- so the rewrite grows and its bytes change): named in the log, no write, both files byte-identical" "rm -rf '$W/stickS4' && cp -a '$RL/stick' '$W/stickS4' && rm -rf '$W/stickS4/MDJ' && A='$W/stickS4/PIONEER/USBANLZ/P000/00000D32' && python3 -I tests/anlz_odd.py --s6grow \$A/ANLZ0000.DAT \$A/ANLZ0000.EXT '$W/s4.DAT' '$W/s4.EXT' > /dev/null && cp '$W/s4.DAT' \$A/ANLZ0000.DAT && cp '$W/s4.EXT' \$A/ANLZ0000.EXT && '$W/mdj_player' --sim '$W/simS4.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS4' > '$W/simS4.txt' 2>&1 && grep -q 'ANLZ0000.DAT: a write-back would change bytes the player does not model' '$W/simS4.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS4.txt' && cmp '$W/s4.DAT' \$A/ANLZ0000.DAT && cmp '$W/s4.EXT' \$A/ANLZ0000.EXT"
-    chk "a tiling ANLZ file whose cue rewrite runs out of memory is counted as differing, not skipped (Addendum 58 sixth review stick-2: the S6 load check fell through when mdj_anlz_rewrite_cues returned NULL on a failed malloc, and a write-back then dropped a tag; a sim-only MDJ_SIM_REWRITE_NULL hook fails that allocation for the DAT): the load says 'cannot be checked: out of memory', write-back off, no write, PIONEER/ byte-identical" "rm -rf '$W/stickS2' && cp -a '$RL/stick' '$W/stickS2' && rm -rf '$W/stickS2/MDJ' && MDJ_SIM_REWRITE_NULL=1 '$W/mdj_player' --sim '$W/simS2.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS2' > '$W/simS2.txt' 2>&1 && grep -q 'ANLZ0000.DAT: cannot be checked: out of memory' '$W/simS2.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS2.txt' && grep -q 'toast: CUES NOT SAVED: FILE DAMAGED' '$W/simS2.txt' && diff -rq '$RL/stick/PIONEER' '$W/stickS2/PIONEER'"
-    chk "MDJ/ that cannot be made durable stops the write, cues and settings alike (Addendum 58 sixth review stick-6: app_mdj_dir ignored its fsync results; a sim-only MDJ_SIM_FSYNC_FAIL hook fails the PIONEER/ fsync): the cue save is a failed try with nothing staged (PIONEER/ byte-identical, the retry log), the settings stay pending and unwritten, no cue write lands" "rm -rf '$W/stickS6f' && cp -a '$RL/stick' '$W/stickS6f' && rm -rf '$W/stickS6f/MDJ' && MDJ_SIM_FSYNC_FAIL=1 '$W/mdj_player' --sim '$W/simS6f.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickS6f' > '$W/simS6f.txt' 2>&1 && grep -q 'sim: 0 cue write(s), [1-9] error(s)' '$W/simS6f.txt' && grep -q 'cues: write failed' '$W/simS6f.txt' && grep -q 'settings: MDJ/ could not be made durable on the stick' '$W/simS6f.txt' && [ ! -e '$W/stickS6f/MDJ/mdj_settings.txt' ] && diff -rq '$RL/stick/PIONEER' '$W/stickS6f/PIONEER'"
-    chk "a diagnostics session whose last new folder, MDJ/diag/0, cannot be made durable writes nothing in it (Addendum 58 sixth review stick-1; since its seventh review's stick-1 MDJ/ and MDJ/diag/ are made durable first, one level at a time, and the sim-only MDJ_SIM_FSYNC_FAIL=1 fails the FAT fsync of that last level only, as a pull does; =2 and =3, the levels above: tests/stickwrite_test.c): the diag stops before the MDJ_DIAG rename and before any file is created in MDJ/diag/0, the log says so, MDJ_DIAG stays in the stick root, MDJ/diag/0 is empty, PIONEER/ byte-identical" "rm -rf '$W/stickDF' && cp -a '$RL/stick' '$W/stickDF' && rm -rf '$W/stickDF/MDJ' && : > '$W/stickDF/MDJ_DIAG' && MDJ_SIM_FSYNC_FAIL=1 '$W/mdj_player' --sim '$W/simDF.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDF' > '$W/simDF.txt' 2>&1 && grep -q 'diag: .*/MDJ/diag/0 could not be made durable' '$W/simDF.txt' && [ -e '$W/stickDF/MDJ_DIAG' ] && [ -d '$W/stickDF/MDJ/diag/0' ] && ! ls -A '$W/stickDF/MDJ/diag/0' | grep -q . && diff -rq '$RL/stick/PIONEER' '$W/stickDF/PIONEER'"
-    chk "the stick write paths as the device drives them (Addendum 58 seventh review stick-2, stick-4, stick-1, its eighth review stick-1, stick-2, stick-3 and that review's fix-up round, its ninth review's stick-3; tests/stickwrite_test.c: the player in its sim mode, the export read in place), host, under ASan+UBSan with leak checks and as a 32-bit binary: a setting changed on a stick where MDJ/ cannot be made durable (the sim-only MDJ_SIM_FSYNC_FAIL), then 120 s of the device main loop's settings flush on the sim's clock — three tries 10 s apart, each logged, the screen told, then none (the shutdown's flush included), the settings pending; three more after a pull and re-insert, one that writes the file once MDJ/ can be made (the sixth round's player retried on every 2 ms pass: about 59,000 tries); MDJ_DIAG on a stick without PIONEER/, two boots: nothing made, the flag kept, the reason logged and drawn (the sixth round's made an empty MDJ/diag/N a boot); the diag stopped at the level whose fsync fails (MDJ_SIM_FSYNC_FAIL=3, 2, 1: MDJ/, MDJ/diag/, MDJ/diag/0), nothing made in it, and two good sessions writing MDJ/diag/0 and 1; and the settings toast USB READ-ONLY: SETTINGS NOT SAVED on each of its two real arms alone, three tries each, the change left pending and nothing made (the ninth review's stick-3: a player that kept either half of its condition passed every check before) — a write-protected stick, whose read-write remount the unit's kernel refuses with EACCES (MDJ_SIM_RWFAIL=13), and an NTFS stick, whose read-write remount succeeds and leaves it read-only, so the mkdir of MDJ/ fails EROFS (the test answers the player's mkdir as a read-only mount does; no read-only filesystem is mounted)" "rm -rf '$W/swt' && mkdir -p '$W/swt/stick/PIONEER/rekordbox' && ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/swt/stick/PIONEER/rekordbox/export.pdb' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/swt/'\$(basename \$f .c).o || exit 1; done && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/swt/host' tests/stickwrite_test.c $MAD -lpthread -lm && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/swt/san' tests/stickwrite_test.c \$(for o in $MADO; do printf '%s ' '$W/swt/'\$o.o; done) -lpthread -lm && $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/swt/x32' tests/stickwrite_test.c $MAD && for b in host san x32; do rm -rf '$W/swt/stick/MDJ' '$W/swt/w' && mkdir '$W/swt/w' && '$W/swt/'\$b '$W/swt/stick' '$W/swt/w' '$W/swt/'\$b.log > '$W/swt/'\$b.out 2>&1 && grep -q '^PASSED$' '$W/swt/'\$b.out || exit 1; done"
-    chk "with write-back off by choice the toast says so once a track load, not at every edit (Addendum 58 second review S27: BRINGUP's calibration presses pads with MDJ_READONLY on): an empty MDJ_READONLY, two edits 3 s apart (tests/testdata/sim_cuewrite_twice.txt, --save-cues): both logged, one toast, PIONEER/ byte-identical" "rm -rf '$W/stickS27' && cp -a '$RL/stick' '$W/stickS27' && rm -rf '$W/stickS27/MDJ' && : > '$W/stickS27/MDJ_READONLY' && '$W/mdj_player' --sim '$W/simS27.raw' tests/testdata/sim_cuewrite_twice.txt --shots '$W' --save-cues --stick '$W/stickS27' > '$W/simS27.txt' 2>&1 && [ \$(grep -c 'cues: not written: cue write-back is off' '$W/simS27.txt') = 2 ] && [ \$(grep -c '^toast: CUES NOT SAVED: WRITE-BACK OFF\$' '$W/simS27.txt') = 1 ] && diff -rq '$RL/stick/PIONEER' '$W/stickS27/PIONEER'"
-    chk "a cue edit pending while the stick stays out past the 1.5 s debounce is written once it is back (Addendum 58 review finding F16: write-back is off while the stick is out, and the edit was marked saved there and never written; tests/testdata/sim_cuewrite_out.txt: the pull 0.4 s after the edit, the stick back 2.7 s after it): one write, after the re-insert and before the unload; track A's DAT and EXT changed and nothing else. An edit the stick never comes back for (pulled, then the track unloaded) is dropped, and said so in the log and on the screen" "rm -rf '$W/stickCO' && cp -a '$RL/stick' '$W/stickCO' && rm -rf '$W/stickCO/MDJ' && '$W/mdj_player' --sim '$W/simCO.raw' tests/testdata/sim_cuewrite_out.txt --shots '$W' --save-cues --stick '$W/stickCO' > '$W/simCO.txt' 2>&1 && grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simCO.txt' && [ \"\$(grep -E '^(sim: USB 1 |cues: wrote |sim: [0-9]+ frames)' '$W/simCO.txt' | sed -E 's/^sim: USB.*/U/;s/^cues.*/W/;s/^sim.*/R/' | tr -d '\n')\" = UWR ] && { diff -rq '$RL/stick/PIONEER' '$W/stickCO/PIONEER' > '$W/simCO.diff' || true; } && [ \$(wc -l < '$W/simCO.diff') = 2 ] && grep -q 'ANLZ0000.DAT differ' '$W/simCO.diff' && grep -q 'ANLZ0000.EXT differ' '$W/simCO.diff' && printf '0 LOAD 134\n500 SEEK 30000\n600 CUE_DOWN\n700 CUE_UP\n800 MEM\n1200 USB 0\n3000 END\n' > '$W/cuout2.txt' && rm -rf '$W/stickCO' && cp -a '$RL/stick' '$W/stickCO' && rm -rf '$W/stickCO/MDJ' && '$W/mdj_player' --sim '$W/simCO2.raw' '$W/cuout2.txt' --shots '$W' --save-cues --stick '$W/stickCO' > '$W/simCO2.txt' 2>&1 && grep -q '^cues: not written: the stick is out, and the track is unloaded' '$W/simCO2.txt' && grep -q 'toast: CUES NOT SAVED: USB REMOVED' '$W/simCO2.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simCO2.txt' && diff -rq '$RL/stick/PIONEER' '$W/stickCO/PIONEER'"
-    chk "a stick swapped while an edit is pending is not written (Addendum 58 review finding F7, the other-USB guard through the player; tests/stick_swap.sh feeds the session through a FIFO and changes the stick's files while it is out): the control, nothing changed, writes track A's DAT and EXT once, after the stick is back and before the unload; with another track's DAT and EXT at track A's path — another stick — the player says OTHER USB, writes nothing, makes no MDJ folder, and PIONEER/ stays byte-identical" "rm -rf '$W/stickSW' && cp -a '$RL/stick' '$W/stickSW' && rm -rf '$W/stickSW/MDJ' && bash tests/stick_swap.sh '$W/mdj_player' '$W/stickSW' same '$W/swS' && grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/swS/log.txt' && [ \"\$(grep -E '^(cues: wrote |sim: [0-9]+ frames)' '$W/swS/log.txt' | sed -E 's/^cues.*/W/;s/^sim.*/R/' | tr -d '\n')\" = WR ] && [ \$(diff '$W/swS/before.sum' '$W/swS/after.sum' | grep -c '^>') = 2 ] && rm -rf '$W/stickSW' && cp -a '$RL/stick' '$W/stickSW' && rm -rf '$W/stickSW/MDJ' && bash tests/stick_swap.sh '$W/mdj_player' '$W/stickSW' other '$W/swO' && grep -q '^cues: the stick.s DAT is not the file this track was loaded from' '$W/swO/log.txt' && grep -q 'toast: OTHER USB: CUES NOT SAVED' '$W/swO/log.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/swO/log.txt' && cmp -s '$W/swO/before.sum' '$W/swO/after.sum' && [ ! -e '$W/stickSW/MDJ' ]"
-    chk "a stick without the loaded track's files while an edit is pending (Addendum 58 review finding F14: it was made writable and given an MDJ folder, and the write retried until USB WRITE ERROR): a file the track was loaded from and gone now means another stick — OTHER USB, no retry, no write, no MDJ folder, PIONEER/ untouched" "rm -rf '$W/stickAB' && cp -a '$RL/stick' '$W/stickAB' && rm -rf '$W/stickAB/MDJ' && bash tests/stick_swap.sh '$W/mdj_player' '$W/stickAB' absent '$W/swA' && grep -q 'toast: OTHER USB: CUES NOT SAVED' '$W/swA/log.txt' && ! grep -q 'retry\|USB WRITE ERROR' '$W/swA/log.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/swA/log.txt' && [ ! -e '$W/stickAB/MDJ' ] && cmp -s '$W/swA/before.sum' '$W/swA/after.sum'"
-    chk "files absent when the track loads and there after a pull are not written (Addendum 58 review G3: only a file read at the load, its fingerprint taken, is ever written back): track A's DAT and EXT appear while the stick is out — no write, the files untouched, the edit's toast says why" "rm -rf '$W/stickAP' && cp -a '$RL/stick' '$W/stickAP' && rm -rf '$W/stickAP/MDJ' && bash tests/stick_swap.sh '$W/mdj_player' '$W/stickAP' appear '$W/swP' && grep -q 'toast: CUES NOT SAVED: NO ANLZ FILE' '$W/swP/log.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/swP/log.txt' && cmp -s '$W/swP/before.sum' '$W/swP/after.sum'"
-    chk "one of the pair unreadable when the write is due (Addendum 58 review G3: a file that cannot be read means neither is written): track A's DAT emptied after the load — the write fails and says so, twice (the try and the unload), the EXT is not written, nothing on the stick changes" "rm -rf '$W/stickUR' && cp -a '$RL/stick' '$W/stickUR' && rm -rf '$W/stickUR/MDJ' && bash tests/stick_swap.sh '$W/mdj_player' '$W/stickUR' unreadable '$W/swU' && [ \$(grep -c '^cues: write failed (DAT -1, EXT 0; neither file written)' '$W/swU/log.txt') = 2 ] && grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/swU/log.txt' && cmp -s '$W/swU/before.sum' '$W/swU/after.sum'"
-    chk "the cue write-back under ASan+UBSan with leak checks (Addendum 58 second review T3: no leg ran the player's write-back code under a sanitizer): a write of track A's cues, a swapped stick, and one file unreadable when the write is due (tests/stick_swap.sh same, other, unreadable, with the sanitizer build): the plain build's outcomes, no sanitizer report" "rm -rf '$W/stickT3' && cp -a '$RL/stick' '$W/stickT3' && rm -rf '$W/stickT3/MDJ' && bash tests/stick_swap.sh '$W/player_san' '$W/stickT3' same '$W/t3S' && grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/t3S/log.txt' && rm -rf '$W/stickT3' && cp -a '$RL/stick' '$W/stickT3' && rm -rf '$W/stickT3/MDJ' && bash tests/stick_swap.sh '$W/player_san' '$W/stickT3' other '$W/t3O' && grep -q 'toast: OTHER USB: CUES NOT SAVED' '$W/t3O/log.txt' && grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/t3O/log.txt' && rm -rf '$W/stickT3' && cp -a '$RL/stick' '$W/stickT3' && rm -rf '$W/stickT3/MDJ' && bash tests/stick_swap.sh '$W/player_san' '$W/stickT3' unreadable '$W/t3U' && grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/t3U/log.txt' && ! grep -q -E 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error' '$W/t3S/log.txt' '$W/t3O/log.txt' '$W/t3U/log.txt'"
+      # needs: prolink_net.host
+      chk prolink_net.waits "the beat thread's waits in that session" \
+        "grep -Eq '^sim: beat thread: .*its waits ended: [1-9][0-9]* by a post, [1-9][0-9]* at their time, 0 early, 0 failed\$' '$W/pni/net.out'"
+      chk prolink_net.tsan "the same network session under ThreadSanitizer" \
+        "{
+           [ -x '$W/player_tsan' ] ||
+           gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player_tsan' src/mdj_player.c $MAD -lpthread -lm;
+         } &&
+         python3 -I tests/prolink_interop.py --tsan '$W/player_tsan' '$RL/stick' '$W/pniT' > '$W/pniT.txt' 2>&1;
+         grep -q '^prolink interop (ThreadSanitizer build: no race): ' '$W/pniT.txt'"
+      chk twoaddr.host "Pro DJ Link with more than one address on the interface" \
+        "python3 -I tests/prolink_twoaddr.py '$W/mdj_player' '$RL/stick' '$W/pn2' > '$W/pn2.txt' 2>&1;
+         grep -q '^prolink two addresses: ' '$W/pn2.txt'"
+      chk twoaddr.tsan "the same under ThreadSanitizer" \
+        "{
+           [ -x '$W/player_tsan' ] ||
+           gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player_tsan' src/mdj_player.c $MAD -lpthread -lm;
+         } &&
+         python3 -I tests/prolink_twoaddr.py --tsan '$W/player_tsan' '$RL/stick' '$W/pn2T' > '$W/pn2T.txt' 2>&1;
+         grep -q '^prolink two addresses: ' '$W/pn2T.txt'"
+    else pskip "prolink_net.host to twoaddr.tsan (5 checks): the Pro DJ Link network legs (Addendum 55): two network namespaces need root, unshare and nsenter"; fi
+    chk autocue.levels "AUTO CUE at a dB level" \
+      "printf 'auto_cue=1\nauto_cue_level=0\nrb_settings=0\n' > '$W/ac.txt' &&
+       T36=\$('$W/mdj_player' --shots '$W' --sim '$W/simAC.raw' tests/testdata/sim_library.txt --stick '$W/stick' --settings '$W/ac.txt' 2>&1 | kept | grep -m1 'auto cue' | sed 's/.*at \([0-9.]*\) s.*/\1/') &&
+       printf 'auto_cue=1\nauto_cue_level=7\nrb_settings=0\n' > '$W/ac7.txt' &&
+       T78=\$('$W/mdj_player' --shots '$W' --sim '$W/simAC7.raw' tests/testdata/sim_library.txt --stick '$W/stick' --settings '$W/ac7.txt' 2>&1 | kept | grep -m1 'auto cue' | sed 's/.*at \([0-9.]*\) s.*/\1/') &&
+       awk -v a=\"\$T36\" -v b=\"\$T78\" 'BEGIN{exit !(a>0 && b>0 && a>=b)}' &&
+       printf 'auto_cue=0\nrb_settings=0\n' > '$W/ac0.txt' &&
+       ! '$W/mdj_player' --shots '$W' --sim '$W/simAC0.raw' tests/testdata/sim_library.txt --stick '$W/stick' --settings '$W/ac0.txt' 2>&1 | kept | grep -q 'auto cue\|my settings'"
+    chk usb.sim "the stick pulled and put back" \
+      "cp '$RA.DAT' '$W/usb.DAT' &&
+       cp '$RA.EXT' '$W/usb.EXT' &&
+       '$W/mp3dump' '$RA.mp3' '$W/ta.ref.raw' &&
+       MDJ_SIM_REF='$W/ta.ref.raw' MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simUSB.raw' tests/testdata/sim_usb.txt --track '$RA.mp3' '$W/usb.DAT' '$W/usb.EXT' --shots '$W' > '$W/simUSB.txt' 2>&1 &&
+       grep -q 'self-check ok' '$W/simUSB.txt' &&
+       [ \$(grep -c 'usb: track reopened' '$W/simUSB.txt') = 2 ] &&
+       [ \$(grep -c 'USB REMOVED: PAUSED' '$W/simUSB.txt') = 1 ] &&
+       P=\$(grep -m1 'underrun #' '$W/simUSB.txt' | sed 's/.* pos \([0-9]*\) window.*/\1/') &&
+       grep -q \"ev 61000 PLAY 0 0 -> pos \$P playing 1\" '$W/simUSB.txt' &&
+       grep -q 'ev 12000 USB 0 0 -> pos [0-9]* playing 1' '$W/simUSB.txt' &&
+       grep -q 'ev 60000 USB 1 0 -> pos [0-9]* playing 0' '$W/simUSB.txt' &&
+       rm -rf '$W/stick/MDJ' &&
+       '$W/mdj_player' --sim '$W/simUSBL.raw' tests/testdata/sim_usb.txt --stick '$W/stick' --shots '$W' > '$W/simUSBL.txt' 2>&1 &&
+       grep -q 'sim: LOAD 522 .*: ok' '$W/simUSBL.txt' &&
+       [ \$(grep -c 'library reloaded' '$W/simUSBL.txt') = 2 ]"
+    chk cuewrite.setting_off "cue_write=0 holds from the first mount" \
+      "rm -rf '$W/stickCW' &&
+       cp -a '$RL/stick' '$W/stickCW' &&
+       rm -rf '$W/stickCW/MDJ' &&
+       mkdir -p '$W/stickCW/MDJ' &&
+       printf 'cue_write=0\n' > '$W/stickCW/MDJ/mdj_settings.txt' &&
+       '$W/mdj_player' --sim '$W/simCW.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickCW' > '$W/simCW.txt' 2>&1 &&
+       grep -q 'cue write-back off\$' '$W/simCW.txt' &&
+       ! grep -q 'cue write-back on' '$W/simCW.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simCW.txt' &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickCW/PIONEER' &&
+       grep -q '^sim: LOAD 134 -> .*: ok\$' '$W/simCW.txt' &&
+       grep -q 'toast: CUES NOT SAVED: WRITE-BACK OFF' '$W/simCW.txt'"
+    chk cuewrite.pulled "a cue edit pending while the stick is pulled and put back" \
+      "rm -rf '$W/stickCU' &&
+       cp -a '$RL/stick' '$W/stickCU' &&
+       rm -rf '$W/stickCU/MDJ' &&
+       mkdir -p '$W/stickCU/MDJ' &&
+       printf stale > '$W/stickCU/MDJ/mdj_cues_dat.tmp' &&
+       printf stale > '$W/stickCU/MDJ/mdj_cues_ext.tmp' &&
+       '$W/mdj_player' --sim '$W/simCU.raw' tests/testdata/sim_cuewrite_usb.txt --shots '$W' --save-cues --stick '$W/stickCU' > '$W/simCU.txt' 2>&1 &&
+       grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simCU.txt' &&
+       { diff -rq '$RL/stick/PIONEER' '$W/stickCU/PIONEER' > '$W/simCU.diff' || true; } &&
+       [ \$(wc -l < '$W/simCU.diff') = 2 ] &&
+       grep -q 'ANLZ0000.DAT differ' '$W/simCU.diff' &&
+       grep -q 'ANLZ0000.EXT differ' '$W/simCU.diff' &&
+       [ -z \"\$(find '$W/stickCU' -name '*.tmp')\" ] &&
+       [ \"\$(grep -E '^(sim: USB 1 |cues: wrote |sim: [0-9]+ frames)' '$W/simCU.txt' | sed -E 's/^sim: USB.*/U/;s/^cues.*/W/;s/^sim.*/R/' | tr -d '\n')\" = UWR ] &&
+       grep -q \"^sim: USB 1 -> mounted (library \$LIB_TRACKS tracks\" '$W/simCU.txt'"
+    chk cuewrite.readonly "MDJ_READONLY turns cue write-back off" \
+      "rm -rf '$W/stickRO1' &&
+       cp -a '$RL/stick' '$W/stickRO1' &&
+       rm -rf '$W/stickRO1/MDJ' &&
+       : > '$W/stickRO1/MDJ_READONLY' &&
+       '$W/mdj_player' --sim '$W/simRO1.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickRO1' > '$W/simRO1.txt' 2>&1 &&
+       grep -q '^sim: LOAD 134 -> .*: ok\$' '$W/simRO1.txt' &&
+       grep -q 'cue write-back off\$' '$W/simRO1.txt' &&
+       ! grep -q 'cue write-back on' '$W/simRO1.txt' &&
+       grep -q 'toast: CUES NOT SAVED: WRITE-BACK OFF' '$W/simRO1.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simRO1.txt' &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickRO1/PIONEER' &&
+       [ ! -e '$W/stickRO1/MDJ' ]"
+    chk cuewrite.readonly_forms "MDJ_READONLY and cue_write as people write them" \
+      "rm -rf '$W/stickRO2' &&
+       cp -a '$RL/stick' '$W/stickRO2' &&
+       rm -rf '$W/stickRO2/MDJ' &&
+       : > '$W/stickRO2/mdj_readonly.TXT' &&
+       '$W/mdj_player' --sim '$W/simRO2.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickRO2' > '$W/simRO2.txt' 2>&1 &&
+       grep -q 'cue write-back off\$' '$W/simRO2.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simRO2.txt' &&
+       rm -f '$W/stickRO2/mdj_readonly.TXT' &&
+       mkdir -p '$W/stickRO2/MDJ' &&
+       printf '\357\273\277Cue_Write = 0\r\n' > '$W/stickRO2/MDJ/mdj_settings.txt' &&
+       '$W/mdj_player' --sim '$W/simRO3.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickRO2' > '$W/simRO3.txt' 2>&1 &&
+       grep -q '^settings: .*(1 keys)' '$W/simRO3.txt' &&
+       grep -q 'cue write-back off\$' '$W/simRO3.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simRO3.txt' &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickRO2/PIONEER'"
+    chk cuewrite.fails_safe "a cue_write line it cannot read turns write-back off" \
+      "rm -rf '$W/stickS5' &&
+       cp -a '$RL/stick' '$W/stickS5' &&
+       rm -rf '$W/stickS5/MDJ' &&
+       mkdir -p '$W/stickS5/MDJ' &&
+       printf 'cue_write=off\n' > '$W/stickS5/MDJ/mdj_settings.txt' &&
+       '$W/mdj_player' --sim '$W/simS5a.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS5' > '$W/simS5a.txt' 2>&1 &&
+       grep -q 'cue_write is not 0 or 1: cue write-back off\$' '$W/simS5a.txt' &&
+       grep -q '^library: .*; cue write-back off\$' '$W/simS5a.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS5a.txt' &&
+       printf '\377\376c\000u\000e\000_\000w\000r\000i\000t\000e\000=\0001\000\r\000\n\000' > '$W/stickS5/MDJ/mdj_settings.txt' &&
+       cp '$W/stickS5/MDJ/mdj_settings.txt' '$W/settingsS5.u16' &&
+       '$W/mdj_player' --sim '$W/simS5b.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickS5' > '$W/simS5b.txt' 2>&1 &&
+       grep -q 'mdj_settings.txt is not plain text (UTF-16, RTF or a NUL byte)' '$W/simS5b.txt' &&
+       grep -q '^library: .*; cue write-back off\$' '$W/simS5b.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS5b.txt' &&
+       grep -q 'mdj_settings.txt not overwritten: it is not text the player reads\$' '$W/simS5b.txt' &&
+       cmp '$W/settingsS5.u16' '$W/stickS5/MDJ/mdj_settings.txt' &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickS5/PIONEER'"
+    chk cuewrite.unreadable "a pair file that cannot be read at load means no write-back" \
+      "rm -rf '$W/stickS7' &&
+       cp -a '$RL/stick' '$W/stickS7' &&
+       rm -rf '$W/stickS7/MDJ' &&
+       rm -f '$W/stickS7/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' &&
+       mkdir '$W/stickS7/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' &&
+       '$W/mdj_player' --sim '$W/simS7.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS7' > '$W/simS7.txt' 2>&1 &&
+       grep -q 'ANLZ0000.DAT is there but cannot be read' '$W/simS7.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS7.txt' &&
+       cmp '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' '$W/stickS7/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT'"
+    chk cuewrite.not_ours "a pair whose files would not come back byte for byte is left alone" \
+      "rm -rf '$W/stickS6' &&
+       cp -a '$RL/stick' '$W/stickS6' &&
+       rm -rf '$W/stickS6/MDJ' &&
+       A='$W/stickS6/PIONEER/USBANLZ/P000/00000D32' &&
+       python3 -I tests/anlz_odd.py \$A/ANLZ0000.DAT \$A/ANLZ0000.EXT '$W/oddS6.DAT' > /dev/null &&
+       cp '$W/oddS6.DAT' \$A/ANLZ0000.DAT &&
+       '$W/mdj_player' --sim '$W/simS6.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS6' > '$W/simS6.txt' 2>&1 &&
+       grep -q 'ANLZ0000.DAT: a write-back would change bytes the player does not model' '$W/simS6.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS6.txt' &&
+       cmp '$W/oddS6.DAT' \$A/ANLZ0000.DAT &&
+       cmp '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' \$A/ANLZ0000.EXT"
+    chk cuewrite.would_grow "a pair whose write-back would grow the DAT is refused" \
+      "rm -rf '$W/stickS4' &&
+       cp -a '$RL/stick' '$W/stickS4' &&
+       rm -rf '$W/stickS4/MDJ' &&
+       A='$W/stickS4/PIONEER/USBANLZ/P000/00000D32' &&
+       python3 -I tests/anlz_odd.py --s6grow \$A/ANLZ0000.DAT \$A/ANLZ0000.EXT '$W/s4.DAT' '$W/s4.EXT' > /dev/null &&
+       cp '$W/s4.DAT' \$A/ANLZ0000.DAT &&
+       cp '$W/s4.EXT' \$A/ANLZ0000.EXT &&
+       '$W/mdj_player' --sim '$W/simS4.raw' tests/testdata/sim_cuewrite.txt --shots '$W' --save-cues --stick '$W/stickS4' > '$W/simS4.txt' 2>&1 &&
+       grep -q 'ANLZ0000.DAT: a write-back would change bytes the player does not model' '$W/simS4.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simS4.txt' &&
+       cmp '$W/s4.DAT' \$A/ANLZ0000.DAT &&
+       cmp '$W/s4.EXT' \$A/ANLZ0000.EXT"
+    chk cuewrite.no_folder "an MDJ/ that cannot be made durable stops the write" \
+      "rm -rf '$W/stickS6f' &&
+       cp -a '$RL/stick' '$W/stickS6f' &&
+       rm -rf '$W/stickS6f/MDJ' &&
+       MDJ_SIM_FSYNC_FAIL=1 '$W/mdj_player' --sim '$W/simS6f.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickS6f' > '$W/simS6f.txt' 2>&1 &&
+       grep -q 'sim: 0 cue write(s), [1-9] error(s)' '$W/simS6f.txt' &&
+       grep -q 'cues: write failed' '$W/simS6f.txt' &&
+       grep -q 'settings: MDJ/ could not be made durable on the stick' '$W/simS6f.txt' &&
+       [ ! -e '$W/stickS6f/MDJ/mdj_settings.txt' ] &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickS6f/PIONEER'"
+    chk diag.no_folder "a diagnostics folder that cannot be made durable gets no file" \
+      "rm -rf '$W/stickDF' &&
+       cp -a '$RL/stick' '$W/stickDF' &&
+       rm -rf '$W/stickDF/MDJ' &&
+       : > '$W/stickDF/MDJ_DIAG' &&
+       MDJ_SIM_FSYNC_FAIL=1 '$W/mdj_player' --sim '$W/simDF.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDF' > '$W/simDF.txt' 2>&1 &&
+       grep -q 'diag: .*/MDJ/diag/0 could not be made durable' '$W/simDF.txt' &&
+       [ -e '$W/stickDF/MDJ_DIAG' ] &&
+       [ -d '$W/stickDF/MDJ/diag/0' ] &&
+       ! ls -A '$W/stickDF/MDJ/diag/0' | grep -q . &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickDF/PIONEER'"
+    chk stickwrite.host "the stick write paths as the device drives them, host, ASan+UBSan and 32-bit" \
+      "rm -rf '$W/swt' &&
+       mkdir -p '$W/swt/stick/PIONEER/rekordbox' &&
+       ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/swt/stick/PIONEER/rekordbox/export.pdb' &&
+       for f in $MAD; do
+         gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/swt/'\$(basename \$f .c).o ||
+         exit 1;
+       done &&
+       gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/swt/host' tests/stickwrite_test.c $MAD -lpthread -lm &&
+       gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/swt/san' tests/stickwrite_test.c \$(for o in $MADO; do printf '%s ' '$W/swt/'\$o.o; done) -lpthread -lm &&
+       $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/swt/x32' tests/stickwrite_test.c $MAD &&
+       for b in host san x32; do
+         rm -rf '$W/swt/stick/MDJ' '$W/swt/w' &&
+         mkdir '$W/swt/w' &&
+         '$W/swt/'\$b '$W/swt/stick' '$W/swt/w' '$W/swt/'\$b.log > '$W/swt/'\$b.out 2>&1 &&
+         grep -q '^PASSED$' '$W/swt/'\$b.out ||
+         exit 1;
+       done"
+    chk cuewrite.one_toast "with write-back off the toast says so once a track" \
+      "rm -rf '$W/stickS27' &&
+       cp -a '$RL/stick' '$W/stickS27' &&
+       rm -rf '$W/stickS27/MDJ' &&
+       : > '$W/stickS27/MDJ_READONLY' &&
+       '$W/mdj_player' --sim '$W/simS27.raw' tests/testdata/sim_cuewrite_twice.txt --shots '$W' --save-cues --stick '$W/stickS27' > '$W/simS27.txt' 2>&1 &&
+       [ \$(grep -c 'cues: not written: cue write-back is off' '$W/simS27.txt') = 2 ] &&
+       [ \$(grep -c '^toast: CUES NOT SAVED: WRITE-BACK OFF\$' '$W/simS27.txt') = 1 ] &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickS27/PIONEER'"
+    chk cuewrite.out_long "an edit pending while the stick stays out is written once it is back" \
+      "rm -rf '$W/stickCO' &&
+       cp -a '$RL/stick' '$W/stickCO' &&
+       rm -rf '$W/stickCO/MDJ' &&
+       '$W/mdj_player' --sim '$W/simCO.raw' tests/testdata/sim_cuewrite_out.txt --shots '$W' --save-cues --stick '$W/stickCO' > '$W/simCO.txt' 2>&1 &&
+       grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simCO.txt' &&
+       [ \"\$(grep -E '^(sim: USB 1 |cues: wrote |sim: [0-9]+ frames)' '$W/simCO.txt' | sed -E 's/^sim: USB.*/U/;s/^cues.*/W/;s/^sim.*/R/' | tr -d '\n')\" = UWR ] &&
+       { diff -rq '$RL/stick/PIONEER' '$W/stickCO/PIONEER' > '$W/simCO.diff' || true; } &&
+       [ \$(wc -l < '$W/simCO.diff') = 2 ] &&
+       grep -q 'ANLZ0000.DAT differ' '$W/simCO.diff' &&
+       grep -q 'ANLZ0000.EXT differ' '$W/simCO.diff' &&
+       printf '0 LOAD 134\n500 SEEK 30000\n600 CUE_DOWN\n700 CUE_UP\n800 MEM\n1200 USB 0\n3000 END\n' > '$W/cuout2.txt' &&
+       rm -rf '$W/stickCO' &&
+       cp -a '$RL/stick' '$W/stickCO' &&
+       rm -rf '$W/stickCO/MDJ' &&
+       '$W/mdj_player' --sim '$W/simCO2.raw' '$W/cuout2.txt' --shots '$W' --save-cues --stick '$W/stickCO' > '$W/simCO2.txt' 2>&1 &&
+       grep -q '^cues: not written: the stick is out, and the track is unloaded' '$W/simCO2.txt' &&
+       grep -q 'toast: CUES NOT SAVED: USB REMOVED' '$W/simCO2.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/simCO2.txt' &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickCO/PIONEER'"
+    chk cuewrite.swapped "a stick swapped while an edit is pending is not written" \
+      "rm -rf '$W/stickSW' &&
+       cp -a '$RL/stick' '$W/stickSW' &&
+       rm -rf '$W/stickSW/MDJ' &&
+       bash tests/stick_swap.sh '$W/mdj_player' '$W/stickSW' same '$W/swS' &&
+       grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/swS/log.txt' &&
+       [ \"\$(grep -E '^(cues: wrote |sim: [0-9]+ frames)' '$W/swS/log.txt' | sed -E 's/^cues.*/W/;s/^sim.*/R/' | tr -d '\n')\" = WR ] &&
+       [ \$(diff '$W/swS/before.sum' '$W/swS/after.sum' | grep -c '^>') = 2 ] &&
+       rm -rf '$W/stickSW' &&
+       cp -a '$RL/stick' '$W/stickSW' &&
+       rm -rf '$W/stickSW/MDJ' &&
+       bash tests/stick_swap.sh '$W/mdj_player' '$W/stickSW' other '$W/swO' &&
+       grep -q '^cues: the stick.s DAT is not the file this track was loaded from' '$W/swO/log.txt' &&
+       grep -q 'toast: OTHER USB: CUES NOT SAVED' '$W/swO/log.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/swO/log.txt' &&
+       cmp -s '$W/swO/before.sum' '$W/swO/after.sum' &&
+       [ ! -e '$W/stickSW/MDJ' ]"
+    chk cuewrite.absent "a stick without the loaded track's files is not written" \
+      "rm -rf '$W/stickAB' &&
+       cp -a '$RL/stick' '$W/stickAB' &&
+       rm -rf '$W/stickAB/MDJ' &&
+       bash tests/stick_swap.sh '$W/mdj_player' '$W/stickAB' absent '$W/swA' &&
+       grep -q 'toast: OTHER USB: CUES NOT SAVED' '$W/swA/log.txt' &&
+       ! grep -q 'retry\|USB WRITE ERROR' '$W/swA/log.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/swA/log.txt' &&
+       [ ! -e '$W/stickAB/MDJ' ] &&
+       cmp -s '$W/swA/before.sum' '$W/swA/after.sum'"
+    chk cuewrite.appeared "files absent at the load and there after a pull are not written" \
+      "rm -rf '$W/stickAP' &&
+       cp -a '$RL/stick' '$W/stickAP' &&
+       rm -rf '$W/stickAP/MDJ' &&
+       bash tests/stick_swap.sh '$W/mdj_player' '$W/stickAP' appear '$W/swP' &&
+       grep -q 'toast: CUES NOT SAVED: NO ANLZ FILE' '$W/swP/log.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/swP/log.txt' &&
+       cmp -s '$W/swP/before.sum' '$W/swP/after.sum'"
+    chk cuewrite.one_unreadable "one of the pair unreadable when the write is due: neither is written" \
+      "rm -rf '$W/stickUR' &&
+       cp -a '$RL/stick' '$W/stickUR' &&
+       rm -rf '$W/stickUR/MDJ' &&
+       bash tests/stick_swap.sh '$W/mdj_player' '$W/stickUR' unreadable '$W/swU' &&
+       [ \$(grep -c '^cues: write failed (DAT -1, EXT 0; neither file written)' '$W/swU/log.txt') = 2 ] &&
+       grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/swU/log.txt' &&
+       cmp -s '$W/swU/before.sum' '$W/swU/after.sum'"
+    chk cuewrite.asan "the cue write-back under ASan+UBSan with leak checks" \
+      "rm -rf '$W/stickT3' &&
+       cp -a '$RL/stick' '$W/stickT3' &&
+       rm -rf '$W/stickT3/MDJ' &&
+       bash tests/stick_swap.sh '$W/player_san' '$W/stickT3' same '$W/t3S' &&
+       grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/t3S/log.txt' &&
+       rm -rf '$W/stickT3' &&
+       cp -a '$RL/stick' '$W/stickT3' &&
+       rm -rf '$W/stickT3/MDJ' &&
+       bash tests/stick_swap.sh '$W/player_san' '$W/stickT3' other '$W/t3O' &&
+       grep -q 'toast: OTHER USB: CUES NOT SAVED' '$W/t3O/log.txt' &&
+       grep -q 'sim: 0 cue write(s), 0 error(s)' '$W/t3O/log.txt' &&
+       rm -rf '$W/stickT3' &&
+       cp -a '$RL/stick' '$W/stickT3' &&
+       rm -rf '$W/stickT3/MDJ' &&
+       bash tests/stick_swap.sh '$W/player_san' '$W/stickT3' unreadable '$W/t3U' &&
+       grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/t3U/log.txt' &&
+       ! grep -q -E 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error' '$W/t3S/log.txt' '$W/t3O/log.txt' '$W/t3U/log.txt'"
     if [ "$(id -u)" = 0 ]; then
-      chk "a cue edit on a nearly full stick changes neither file (Addendum 58 review finding F3: the DAT was renamed and the EXT's temp failed, at each of three tries, and the pair diverged; tests/testdata/sim_cuewrite_full.txt on a copy of the stick in a tmpfs with 64 KiB free, room for the DAT's temp file and none for the EXT's): all three tries fail with ENOSPC and say neither file was written, write-back turns off, track A's DAT and EXT stay rekordbox's, no temp file is left" "M='$W/stickFull'; mkdir -p \"\$M\" && mount -t tmpfs -o size=48m tmpfs \"\$M\" || exit 1; ( cp -a '$RL/stick/.' \"\$M/\" && rm -rf \"\$M/MDJ\" && a=\$(df -B1 --output=avail \"\$M\" | tail -1) && head -c \$((a-65536)) /dev/zero > \"\$M/filler.bin\" && f=\$(df -B1 --output=avail \"\$M\" | tail -1) && [ \$f -gt 12288 ] && [ \$f -lt 197549 ] && '$W/mdj_player' --sim '$W/simFull.raw' tests/testdata/sim_cuewrite_full.txt --shots '$W' --save-cues --stick \"\$M\" > '$W/simFull.txt' 2>&1 && [ \$(grep -c '^cues: write failed .*(DAT 0, EXT -1: No space left on device; neither file written)' '$W/simFull.txt') = 3 ] && grep -q 'toast: USB WRITE ERROR: CUES NOT SAVED' '$W/simFull.txt' && grep -q 'sim: 0 cue write(s), 3 error(s)' '$W/simFull.txt' && cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' \"\$M/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT\" && cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' \"\$M/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT\" && [ -z \"\$(find \"\$M\" -name '*.tmp')\" ] ); r=\$?; umount \"\$M\"; exit \$r"
+      chk cuewrite.full_stick "a cue edit on a nearly full stick changes neither file" \
+        "M='$W/stickFull';
+         mkdir -p \"\$M\" &&
+         mount -t tmpfs -o size=48m tmpfs \"\$M\" ||
+         exit 1;
+         (
+           cp -a '$RL/stick/.' \"\$M/\" &&
+           rm -rf \"\$M/MDJ\" &&
+           a=\$(df -B1 --output=avail \"\$M\" | tail -1) &&
+           head -c \$((a-65536)) /dev/zero > \"\$M/filler.bin\" &&
+           f=\$(df -B1 --output=avail \"\$M\" | tail -1) &&
+           [ \$f -gt 12288 ] &&
+           [ \$f -lt 197549 ] &&
+           '$W/mdj_player' --sim '$W/simFull.raw' tests/testdata/sim_cuewrite_full.txt --shots '$W' --save-cues --stick \"\$M\" > '$W/simFull.txt' 2>&1 &&
+           [ \$(grep -c '^cues: write failed .*(DAT 0, EXT -1: No space left on device; neither file written)' '$W/simFull.txt') = 3 ] &&
+           grep -q 'toast: USB WRITE ERROR: CUES NOT SAVED' '$W/simFull.txt' &&
+           grep -q 'sim: 0 cue write(s), 3 error(s)' '$W/simFull.txt' &&
+           cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' \"\$M/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT\" &&
+           cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' \"\$M/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT\" &&
+           [ -z \"\$(find \"\$M\" -name '*.tmp')\" ]
+         );
+         r=\$?;
+         umount \"\$M\";
+         exit \$r"
     else
-      chk "a cue edit whose EXT temp file cannot be written changes neither file (Addendum 58 review finding F3; not root, so no tmpfs stick: a 64 KiB file size limit instead, room for the DAT's temp file and none for the EXT's, SIGXFSZ ignored; tests/testdata/sim_cuewrite_full.txt): all three tries fail with EFBIG and say neither file was written, write-back turns off, track A's DAT and EXT stay rekordbox's, no temp file is left" "rm -rf '$W/stickFS' && cp -a '$RL/stick' '$W/stickFS' && rm -rf '$W/stickFS/MDJ' && ( trap '' XFSZ; ulimit -f 64; exec '$W/mdj_player' --sim /dev/null tests/testdata/sim_cuewrite_full.txt --shots '$W' --save-cues --stick '$W/stickFS' ) > '$W/simFS.txt' 2>&1 && [ \$(grep -c '^cues: write failed .*(DAT 0, EXT -1: File too large; neither file written)' '$W/simFS.txt') = 3 ] && grep -q 'toast: USB WRITE ERROR: CUES NOT SAVED' '$W/simFS.txt' && grep -q 'sim: 0 cue write(s), 3 error(s)' '$W/simFS.txt' && cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' '$W/stickFS/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' && cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' '$W/stickFS/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' && [ -z \"\$(find '$W/stickFS' -name '*.tmp')\" ]"
+      chk cuewrite.size_limit "a cue edit whose temp file cannot be written changes neither file" \
+        "rm -rf '$W/stickFS' &&
+         cp -a '$RL/stick' '$W/stickFS' &&
+         rm -rf '$W/stickFS/MDJ' &&
+         (
+           trap '' XFSZ;
+           ulimit -f 64;
+           exec '$W/mdj_player' --sim /dev/null tests/testdata/sim_cuewrite_full.txt --shots '$W' --save-cues --stick '$W/stickFS' ) > '$W/simFS.txt' 2>&1 &&
+         [ \$(grep -c '^cues: write failed .*(DAT 0, EXT -1: File too large; neither file written)' '$W/simFS.txt') = 3 ] &&
+         grep -q 'toast: USB WRITE ERROR: CUES NOT SAVED' '$W/simFS.txt' &&
+         grep -q 'sim: 0 cue write(s), 3 error(s)' '$W/simFS.txt' &&
+         cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' '$W/stickFS/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' &&
+         cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' '$W/stickFS/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' &&
+         [ -z \"\$(find '$W/stickFS' -name '*.tmp')\" ]"
     fi
-    chk "a write whose read-only remount fails is written again, and the retry takes the file the stick kept (Addendum 58 review finding F15, as its check found it: the failed remount's branch, which keeps the file before the write for the next one, ran in no test; MDJ_SIM_ROFAIL=1 fails the sim's first read-only remount, and tests/stick_swap.sh revert puts track A's DAT and EXT back as they were at the load while the stick is out — a stick that did not keep the write): the first write says it is not known to be on the stick and is retried, the retry after the stick is back writes both files once, no OTHER USB" "rm -rf '$W/stickRV' && cp -a '$RL/stick' '$W/stickRV' && rm -rf '$W/stickRV/MDJ' && MDJ_SIM_ROFAIL=1 bash tests/stick_swap.sh '$W/mdj_player' '$W/stickRV' revert '$W/swR' && grep -q '^remount ro .*: Input/output error\$' '$W/swR/log.txt' && grep -q '^cues: write failed (DAT 1, EXT 1: Input/output error; both written, not known to be on the stick) ' '$W/swR/log.txt' && [ \"\$(grep -E '^(cues: write failed|sim: USB 1 -> mounted|cues: wrote 3 entries \(DAT ok, EXT ok\)\$)' '$W/swR/log.txt' | sed -E 's/^cues: write .*/F/;s/^sim.*/U/;s/^cues: wrote.*/W/' | tr -d '\n')\" = FUW ] && ! grep -q 'OTHER USB' '$W/swR/log.txt' && grep -q 'sim: 1 cue write(s), 1 error(s)' '$W/swR/log.txt' && [ \$(diff '$W/swR/before.sum' '$W/swR/after.sum' | grep -c '^>') = 2 ]"
-    chk "a replace the stick did not confirm keeps the old file open until the stick is synced (the check of Addendum 58 review finding F2: after a failed folder fsync the old file was let go at once, and the next fsync — the EXT's — wrote the FAT with the DAT's old clusters free under the DAT's entry; tests/testdata/sim_replace.txt on a stick copy whose MDJ/ cannot be read, the player root without CAP_DAC_OVERRIDE, or not root, so each folder fsync there fails): both files are still replaced, the old ones held open across the read-only remount — busy, as the unit's kernel answers while a replaced file is open, after its sync — then let go and the stick remounted; the write is retried, its loss at the unload said; the settings file the same; nothing left in MDJ/" "rm -rf '$W/stickPE' && cp -R '$RL/stick' '$W/stickPE' && rm -rf '$W/stickPE/MDJ' && mkdir '$W/stickPE/MDJ' && printf 'zoom=1\n' > '$W/stickPE/MDJ/mdj_settings.txt' && chmod 333 '$W/stickPE/MDJ' && ND='' && { [ \"\$(id -u)\" != 0 ] || ND='setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search'; } && \$ND '$W/mdj_player' --sim /dev/null tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickPE' > '$W/simPE.txt' 2>&1; r=\$?; chmod 755 '$W/stickPE/MDJ'; [ \$r = 0 ] && [ \$(grep -c '^usb: the stick synced with 2 replaced file(s) held open (the remount: Device or resource busy), then let go\$' '$W/simPE.txt') = 2 ] && grep -q '^usb: the stick synced with 1 replaced file(s) held open (the remount: Device or resource busy), then let go\$' '$W/simPE.txt' && ! grep -q '^remount ro' '$W/simPE.txt' && grep -q '^cues: write failed (DAT 1, EXT 1: Permission denied; both written, not known to be on the stick) ' '$W/simPE.txt' && grep -q '^cues: write failed (DAT 1, EXT 1: Permission denied; both written, not known to be on the stick), and the track is unloaded: not tried again\$' '$W/simPE.txt' && grep -q '^toast: USB WRITE ERROR: CUES NOT SAVED\$' '$W/simPE.txt' && grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/simPE.txt' && ! cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' '$W/stickPE/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' && ! cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' '$W/stickPE/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' && [ \"\$(ls '$W/stickPE/MDJ')\" = mdj_settings.txt ] && grep -q '^zoom=2\$' '$W/stickPE/MDJ/mdj_settings.txt'"
-    chk "an edit whose write fails when the track is unloaded is said lost (Addendum 58 review finding F16, as its check found it: app_unload said so only with the stick out, and the log promised a retry; tests/testdata/sim_cuewrite_unload.txt under a 64 KiB file size limit, SIGXFSZ ignored: the write fails, and the LOAD of another track unloads track A with the edit pending): its write there fails too and says it is not tried again, the log says the edit is not written, the toast says USB WRITE ERROR, the next track loads, PIONEER/ byte-identical" "rm -rf '$W/stickUL' && cp -a '$RL/stick' '$W/stickUL' && rm -rf '$W/stickUL/MDJ' && ( trap '' XFSZ; ulimit -f 64; exec '$W/mdj_player' --sim /dev/null tests/testdata/sim_cuewrite_unload.txt --shots '$W' --save-cues --stick '$W/stickUL' ) > '$W/simUL.txt' 2>&1 && grep -q '^cues: write failed (DAT 0, EXT -1: File too large; neither file written) ' '$W/simUL.txt' && grep -q '^cues: write failed (DAT 0, EXT -1: File too large; neither file written), and the track is unloaded: not tried again\$' '$W/simUL.txt' && grep -q '^cues: not written: the write failed, and the track is unloaded\$' '$W/simUL.txt' && grep -q '^toast: USB WRITE ERROR: CUES NOT SAVED\$' '$W/simUL.txt' && grep -q '^sim: LOAD 522 -> .*: ok\$' '$W/simUL.txt' && grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/simUL.txt' && diff -rq '$RL/stick/PIONEER' '$W/stickUL/PIONEER'"
+    chk cuewrite.remount_fails "a write whose read-only remount fails is written again" \
+      "rm -rf '$W/stickRV' &&
+       cp -a '$RL/stick' '$W/stickRV' &&
+       rm -rf '$W/stickRV/MDJ' &&
+       MDJ_SIM_ROFAIL=1 bash tests/stick_swap.sh '$W/mdj_player' '$W/stickRV' revert '$W/swR' &&
+       grep -q '^remount ro .*: Input/output error\$' '$W/swR/log.txt' &&
+       grep -q '^cues: write failed (DAT 1, EXT 1: Input/output error; both written, not known to be on the stick) ' '$W/swR/log.txt' &&
+       [ \"\$(grep -E '^(cues: write failed|sim: USB 1 -> mounted|cues: wrote 3 entries \(DAT ok, EXT ok\)\$)' '$W/swR/log.txt' | sed -E 's/^cues: write .*/F/;s/^sim.*/U/;s/^cues: wrote.*/W/' | tr -d '\n')\" = FUW ] &&
+       ! grep -q 'OTHER USB' '$W/swR/log.txt' &&
+       grep -q 'sim: 1 cue write(s), 1 error(s)' '$W/swR/log.txt' &&
+       [ \$(diff '$W/swR/before.sum' '$W/swR/after.sum' | grep -c '^>') = 2 ]"
+    chk cuewrite.holds_old "an unconfirmed replace keeps the old file open until the stick is synced" \
+      "rm -rf '$W/stickPE' &&
+       cp -R '$RL/stick' '$W/stickPE' &&
+       rm -rf '$W/stickPE/MDJ' &&
+       mkdir '$W/stickPE/MDJ' &&
+       printf 'zoom=1\n' > '$W/stickPE/MDJ/mdj_settings.txt' &&
+       chmod 333 '$W/stickPE/MDJ' &&
+       ND='' &&
+       {
+         [ \"\$(id -u)\" != 0 ] ||
+         ND='setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search';
+       } &&
+       \$ND '$W/mdj_player' --sim /dev/null tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickPE' > '$W/simPE.txt' 2>&1;
+       r=\$?;
+       chmod 755 '$W/stickPE/MDJ';
+       [ \$r = 0 ] &&
+       [ \$(grep -c '^usb: the stick synced with 2 replaced file(s) held open (the remount: Device or resource busy), then let go\$' '$W/simPE.txt') = 2 ] &&
+       grep -q '^usb: the stick synced with 1 replaced file(s) held open (the remount: Device or resource busy), then let go\$' '$W/simPE.txt' &&
+       ! grep -q '^remount ro' '$W/simPE.txt' &&
+       grep -q '^cues: write failed (DAT 1, EXT 1: Permission denied; both written, not known to be on the stick) ' '$W/simPE.txt' &&
+       grep -q '^cues: write failed (DAT 1, EXT 1: Permission denied; both written, not known to be on the stick), and the track is unloaded: not tried again\$' '$W/simPE.txt' &&
+       grep -q '^toast: USB WRITE ERROR: CUES NOT SAVED\$' '$W/simPE.txt' &&
+       grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/simPE.txt' &&
+       ! cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' '$W/stickPE/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.DAT' &&
+       ! cmp -s '$RL/stick/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' '$W/stickPE/PIONEER/USBANLZ/P000/00000D32/ANLZ0000.EXT' &&
+       [ \"\$(ls '$W/stickPE/MDJ')\" = mdj_settings.txt ] &&
+       grep -q '^zoom=2\$' '$W/stickPE/MDJ/mdj_settings.txt'"
+    chk cuewrite.lost_said "an edit whose write fails at the unload is said lost" \
+      "rm -rf '$W/stickUL' &&
+       cp -a '$RL/stick' '$W/stickUL' &&
+       rm -rf '$W/stickUL/MDJ' &&
+       (
+         trap '' XFSZ;
+         ulimit -f 64;
+         exec '$W/mdj_player' --sim /dev/null tests/testdata/sim_cuewrite_unload.txt --shots '$W' --save-cues --stick '$W/stickUL' ) > '$W/simUL.txt' 2>&1 &&
+       grep -q '^cues: write failed (DAT 0, EXT -1: File too large; neither file written) ' '$W/simUL.txt' &&
+       grep -q '^cues: write failed (DAT 0, EXT -1: File too large; neither file written), and the track is unloaded: not tried again\$' '$W/simUL.txt' &&
+       grep -q '^cues: not written: the write failed, and the track is unloaded\$' '$W/simUL.txt' &&
+       grep -q '^toast: USB WRITE ERROR: CUES NOT SAVED\$' '$W/simUL.txt' &&
+       grep -q '^sim: LOAD 522 -> .*: ok\$' '$W/simUL.txt' &&
+       grep -q 'sim: 0 cue write(s), 2 error(s)' '$W/simUL.txt' &&
+       diff -rq '$RL/stick/PIONEER' '$W/stickUL/PIONEER'"
     if command -v ffmpeg >/dev/null 2>&1; then
-      chk "lossless copies of the real track (ffmpeg from the reference decode): FLAC, WAV, AIFF and a 48 kHz FLAC" "ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -c:a flac '$W/ta.flac' && ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -c:a pcm_s16le '$W/ta.wav' && ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -c:a pcm_s16be '$W/ta.aiff' && ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -ar 48000 -c:a flac '$W/ta48.flac'"
+      chk lossless.copies "lossless copies of the real track are made" \
+        "ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -c:a flac '$W/ta.flac' &&
+         ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -c:a pcm_s16le '$W/ta.wav' &&
+         ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -c:a pcm_s16be '$W/ta.aiff' &&
+         ffmpeg -v error -y -f s16le -ar 44100 -ac 2 -i '$W/ta.ref.raw' -ar 48000 -c:a flac '$W/ta48.flac'"
       for L in flac wav aiff; do
-        chk "the hot-plug session on the $L copy: bit-exact against the reference across the pulls, the track reopens twice (Addendum 36)" "cp '$RA.DAT' '$W/ls.DAT' && cp '$RA.EXT' '$W/ls.EXT' && MDJ_SIM_REF='$W/ta.ref.raw' '$W/mdj_player' --sim '$W/simL_$L.raw' tests/testdata/sim_usb.txt --track '$W/ta.$L' '$W/ls.DAT' '$W/ls.EXT' --shots '$W' > '$W/simL_$L.txt' 2>&1 && grep -q 'self-check ok' '$W/simL_$L.txt' && [ \$(grep -c 'usb: track reopened' '$W/simL_$L.txt') = 2 ]"
+        chk "usb.sim_$L" "the hot-plug session on the $L copy" \
+          "cp '$RA.DAT' '$W/ls.DAT' &&
+           cp '$RA.EXT' '$W/ls.EXT' &&
+           MDJ_SIM_REF='$W/ta.ref.raw' '$W/mdj_player' --sim '$W/simL_$L.raw' tests/testdata/sim_usb.txt --track '$W/ta.$L' '$W/ls.DAT' '$W/ls.EXT' --shots '$W' > '$W/simL_$L.txt' 2>&1 &&
+           grep -q 'self-check ok' '$W/simL_$L.txt' &&
+           [ \$(grep -c 'usb: track reopened' '$W/simL_$L.txt') = 2 ]"
       done
-      chk "a 48 kHz FLAC plays at the right speed through the clock's base ratio: 100 s of output consume 4.80 M source frames (+-1 %)" "printf '0 PLAY\n100000 TIME\n100100 END\n' > '$W/r48.txt' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/sim48.raw' '$W/r48.txt' --track '$W/ta48.flac' '$W/ls.DAT' '$W/ls.EXT' --shots '$W' 2>&1 | grep 'ev 100000' | sed 's/.*-> pos \([0-9]*\) .*/\1/' | awk '{ exit !(\$1 > 4752000 && \$1 < 4848000+20000) }' && '$W/src_test' '$W/ta48.flac' '$W/ta.wav' | grep -q 'SRC PAIR TESTS PASSED'"
-    else pskip "lossless copies of the real track (no ffmpeg)"; fi
-    chk "diagnostics dump (Addendum 35): MDJ_DIAG on the stick -> MDJ/diag/0/ with report, dmesg, cpuinfo, meminfo, devices, /dev listing, sysfs attributes; the flag is renamed into the folder (one-shot); the capture prompt renders" "rm -rf '$W/stick/MDJ' && touch '$W/stick/MDJ_DIAG' && '$W/mdj_player' --sim '$W/simDG.raw' tests/testdata/sim_library.txt --stick '$W/stick' --shots '$W' > '$W/simDG.txt' 2>&1 && grep -q 'diag: done' '$W/simDG.txt' && [ ! -e '$W/stick/MDJ_DIAG' ] && [ -e '$W/stick/MDJ/diag/0/MDJ_DIAG.done' ] && for f in report.txt dmesg.txt cpuinfo.txt meminfo.txt devices.txt dev.txt sys_class.txt mounts.txt; do [ -s \"$W/stick/MDJ/diag/0/\$f\" ] || exit 1; done && grep -q \"library: \$LIB_TRACKS tracks\" '$W/stick/MDJ/diag/0/report.txt' && [ -s '$W/diag_screen.ppm' ] && '$W/mdj_player' --sim '$W/simDG2.raw' tests/testdata/sim_library.txt --stick '$W/stick' --shots '$W' 2>&1 | grep -vq 'diag: writing'"
-    chk "CDJ behaviours sim (Addendum 35): EJECT/LOAD LOCK refuses a load while playing; play mode CONTINUE loads the next track, SINGLE stops; the end-of-track alert renders; a 500 ms vinyl brake decelerates, then pauses" "rm -rf '$W/stick/MDJ' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simCDJ.raw' tests/testdata/sim_cdj.txt --stick '$W/stick' --shots '$W' > '$W/simCDJ.txt' 2>&1 && [ \$(grep -c 'refused (LOAD LOCK, playing)' '$W/simCDJ.txt') = 1 ] && grep -q \"sim: LOAD 134 -> '\$A_TITLE' .*: ok\" '$W/simCDJ.txt' && grep -q 'end of track (play mode CONTINUE): next is' '$W/simCDJ.txt' && grep -q 'end of track (play mode SINGLE)' '$W/simCDJ.txt' && grep -q 'ev 22000 TIME 0 0 -> pos [0-9]* playing 0' '$W/simCDJ.txt' && grep -q 'ev 25300 TIME 0 0 -> pos [0-9]* playing 1' '$W/simCDJ.txt' && grep -q 'ev 25800 TIME 0 0 -> pos [0-9]* playing 0' '$W/simCDJ.txt' && [ -s '$W/cdj_endalert.ppm' ] && NX=\$(grep -m1 '^load: cannot open ' '$W/simCDJ.txt' | sed 's/^load: cannot open //') && mkdir -p \"\$(dirname \"\$NX\")\" && ln -sf '$RA.mp3' \"\$NX\" && rm -rf '$W/stick/MDJ' && MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simCDJ2.raw' tests/testdata/sim_cdj.txt --stick '$W/stick' --shots '$W' > '$W/simCDJ2.txt' 2>&1 && grep -q \"^loaded \$NX: MP3 44100 Hz\" '$W/simCDJ2.txt' && grep -q 'ev 13000 TIME 0 0 -> pos [0-9]\\{5,6\\} playing 1' '$W/simCDJ2.txt' && rm -f \"\$NX\""
-    chk "soak (tests/soak_run.py, 5-minute sessions: random DJ traffic on the real track and the library; self-check, underruns <= far jumps, determinism, ASan+LSan, ARM under qemu, no RSS growth)" "python3 -I tests/soak_run.py --real '$RL' --minutes 5 --short 3 --out '$W/soak' > '$W/soak.txt' 2>&1 && grep -q '^PASSED' '$W/soak.txt'"
-    chk "ui_test resolves each track's own artwork through the library (track B -> a179, track A -> a46, track C -> none)" "STICK='$RL/stick' '$W/ui_test' '$RB.EXT' '$RB.DAT' '$PDB' '$W/dI.ppm' '$W/bI.ppm' | grep -q 'id 179 -> ./PIONEER/Artwork/00009/a179.jpg.: decoded' && STICK='$RL/stick' '$W/ui_test' '$RA.EXT' '$RA.DAT' '$PDB' '$W/dC.ppm' '$W/bC.ppm' | grep -q 'id 46 -> ./PIONEER/Artwork/00003/a46.jpg.: decoded' && STICK='$RL/stick' '$W/ui_test' '$RC.EXT' '$RC.DAT' '$PDB' '$W/dS.ppm' '$W/bS.ppm' | grep -q 'none (placeholder)'"
-  else pskip "the stick-layout legs, the soak (SAFETY D4) included: MDJ_REAL has no stick/PIONEER/rekordbox/export.pdb"; fi
-  chk "real rekordbox artwork (a46, a179, 80x80 + 240x240) decodes at >= 45 dB vs Pillow" "python3 -I - '$W/art_test' '$RL' '$W' <<'PY3'
+      chk lossless.rate "a 48 kHz FLAC plays at the right speed" \
+        "printf '0 PLAY\n100000 TIME\n100100 END\n' > '$W/r48.txt' &&
+         MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/sim48.raw' '$W/r48.txt' --track '$W/ta48.flac' '$W/ls.DAT' '$W/ls.EXT' --shots '$W' 2>&1 | kept | grep 'ev 100000' | sed 's/.*-> pos \([0-9]*\) .*/\1/' | awk '{ exit !(\$1 > 4752000 && \$1 < 4848000+20000) }' &&
+         '$W/src_test' '$W/ta48.flac' '$W/ta.wav' | kept | grep -q 'SRC PAIR TESTS PASSED'"
+    else pskip "lossless.copies, usb.sim_*, lossless.rate: lossless copies of the real track (no ffmpeg)"; fi
+    chk diag.sim "the diagnostics dump" \
+      "rm -rf '$W/stick/MDJ' &&
+       touch '$W/stick/MDJ_DIAG' &&
+       '$W/mdj_player' --sim '$W/simDG.raw' tests/testdata/sim_library.txt --stick '$W/stick' --shots '$W' > '$W/simDG.txt' 2>&1 &&
+       grep -q 'diag: done' '$W/simDG.txt' &&
+       [ ! -e '$W/stick/MDJ_DIAG' ] &&
+       [ -e '$W/stick/MDJ/diag/0/MDJ_DIAG.done' ] &&
+       for f in report.txt dmesg.txt cpuinfo.txt meminfo.txt devices.txt dev.txt sys_class.txt mounts.txt; do
+         [ -s \"$W/stick/MDJ/diag/0/\$f\" ] ||
+         exit 1;
+       done &&
+       grep -q \"library: \$LIB_TRACKS tracks\" '$W/stick/MDJ/diag/0/report.txt' &&
+       [ -s '$W/diag_screen.ppm' ] &&
+       '$W/mdj_player' --sim '$W/simDG2.raw' tests/testdata/sim_library.txt --stick '$W/stick' --shots '$W' 2>&1 | kept | grep -vq 'diag: writing'"
+    chk cdj.sim "LOAD LOCK, CONTINUE, the end-of-track alert and the vinyl brake" \
+      "rm -rf '$W/stick/MDJ' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simCDJ.raw' tests/testdata/sim_cdj.txt --stick '$W/stick' --shots '$W' > '$W/simCDJ.txt' 2>&1 &&
+       [ \$(grep -c 'refused (LOAD LOCK, playing)' '$W/simCDJ.txt') = 1 ] &&
+       grep -q \"sim: LOAD 134 -> '\$A_TITLE' .*: ok\" '$W/simCDJ.txt' &&
+       grep -q 'end of track (play mode CONTINUE): next is' '$W/simCDJ.txt' &&
+       grep -q 'end of track (play mode SINGLE)' '$W/simCDJ.txt' &&
+       grep -q 'ev 22000 TIME 0 0 -> pos [0-9]* playing 0' '$W/simCDJ.txt' &&
+       grep -q 'ev 25300 TIME 0 0 -> pos [0-9]* playing 1' '$W/simCDJ.txt' &&
+       grep -q 'ev 25800 TIME 0 0 -> pos [0-9]* playing 0' '$W/simCDJ.txt' &&
+       [ -s '$W/cdj_endalert.ppm' ] &&
+       NX=\$(grep -m1 '^load: cannot open ' '$W/simCDJ.txt' | sed 's/^load: cannot open //') &&
+       mkdir -p \"\$(dirname \"\$NX\")\" &&
+       ln -sf '$RA.mp3' \"\$NX\" &&
+       rm -rf '$W/stick/MDJ' &&
+       MDJ_SIM_TRACE=1 '$W/mdj_player' --sim '$W/simCDJ2.raw' tests/testdata/sim_cdj.txt --stick '$W/stick' --shots '$W' > '$W/simCDJ2.txt' 2>&1 &&
+       grep -q \"^loaded \$NX: MP3 44100 Hz\" '$W/simCDJ2.txt' &&
+       grep -q 'ev 13000 TIME 0 0 -> pos [0-9]\\{5,6\\} playing 1' '$W/simCDJ2.txt' &&
+       rm -f \"\$NX\""
+    chk soak.real "the soak: random DJ traffic on the real track and the library" \
+      "python3 -I tests/soak_run.py --real '$RL' --minutes 5 --short 3 --out '$W/soak' > '$W/soak.txt' 2>&1 &&
+       grep -q '^PASSED' '$W/soak.txt'"
+    chk ui.own_artwork "ui_test resolves each track's own artwork" \
+      "STICK='$RL/stick' '$W/ui_test' '$RB.EXT' '$RB.DAT' '$PDB' '$W/dI.ppm' '$W/bI.ppm' | kept | grep -q 'id 179 -> ./PIONEER/Artwork/00009/a179.jpg.: decoded' &&
+       STICK='$RL/stick' '$W/ui_test' '$RA.EXT' '$RA.DAT' '$PDB' '$W/dC.ppm' '$W/bC.ppm' | kept | grep -q 'id 46 -> ./PIONEER/Artwork/00003/a46.jpg.: decoded' &&
+       STICK='$RL/stick' '$W/ui_test' '$RC.EXT' '$RC.DAT' '$PDB' '$W/dS.ppm' '$W/bS.ppm' | kept | grep -q 'none (placeholder)'"
+  else pskip "library.sim to ui.own_artwork (75 checks): the stick-layout legs, the soak (SAFETY D4) included: MDJ_REAL has no stick/PIONEER/rekordbox/export.pdb"; fi
+  chk art.real "real rekordbox artwork decodes as Pillow decodes it" \
+    "python3 -I - '$W/art_test' '$RL' '$W' <<'PY3'
 import sys,subprocess,math
 from PIL import Image
 b,d,w=sys.argv[1],sys.argv[2],sys.argv[3]; ok=True
@@ -387,588 +2544,3159 @@ for f in ('a46','a46_m','a179','a179_m'):
 sys.exit(0 if ok else 1)
 PY3"
   cd "$ROOT"
-else pskip "real-file checks (set MDJ_REAL=dir with the three tracks' .mp3/.DAT/.EXT/.2EX and artwork)"; [ -z "${MDJ_REAL:-}" ] || fail "MDJ_REAL is set, but tests/real_tracks.py did not find its three tracks (its reason under the section 5 heading above): the real-file legs could not run (DECISIONS Q85: they are found by what they are, not by name)"; fi
+else
+  pskip "axis.real to art.real (83 checks): real-file checks (set MDJ_REAL=dir with the three tracks' .mp3/.DAT/.EXT/.2EX and artwork)"
+  # (a set MDJ_REAL that does not hold them is a failure in every run: DECISIONS Q85)
+  if [ -n "${MDJ_REAL:-}" ] && [ ${#WANTED[@]} = 0 ]; then
+    fail "MDJ_REAL is set, but tests/real_tracks.py did not find its three tracks (its reason under the section 5 heading" \
+      "above): the real-file checks could not run"
+  fi
+fi
 
-echo "== 7. player: 32-bit (ILP32, like the ARM target) =="
+section "7. player: 32-bit (ILP32, like the ARM target)"
 cd player
-chk "deck_test as 32-bit binary passes" "$X32 -Isrc -o '$W/deck32' tests/deck_test.c && CUE_EXT='$EXT' '$W/deck32' | grep -q 'ALL DECK TESTS PASSED'"
-chk "rq_table_test as 32-bit binaries (Addendum 55): the same table with SSE doubles and with the x87's extended precision (-mcpu=i686)" "$X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/rq32' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c && '$W/rq32' | grep -q 'ALL RQ TABLE TESTS PASSED' && $X32 -mcpu=i686 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/rq87' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c && '$W/rq87' | grep -q 'ALL RQ TABLE TESTS PASSED'"
-chk "sinc_table_test as 32-bit binaries (SSE and -mcpu=i686)" "$X32 -Isrc -o '$W/sinc32' tests/sinc_table_test.c && '$W/sinc32' | grep -q 'ALL SINC TABLE TESTS PASSED' && $X32 -mcpu=i686 -Isrc -o '$W/sinc87' tests/sinc_table_test.c && '$W/sinc87' | grep -q 'ALL SINC TABLE TESTS PASSED'"
-chk "sync_test, link_test, prolink_test, lib_test and outclock_test as 32-bit binaries pass (Addenda 53, 55)" "$X32 -Isrc -o '$W/oc32' tests/outclock_test.c && '$W/oc32' | grep -q '^PASSED' && $X32 -Isrc -o '$W/sync32' tests/sync_test.c && '$W/sync32' | grep -q '^PASSED' && $X32 -Isrc -o '$W/link32' tests/link_test.c && rm -rf '$W/lt32' && mkdir -p '$W/lt32' && timeout 120 '$W/link32' '$W/lt32' | grep -q '^PASSED' && $X32 -Isrc -o '$W/prolink32' tests/prolink_test.c && '$W/prolink32' | grep -q '^PASSED' && $X32 -Isrc -o '$W/lib32' tests/lib_test.c && TMPDIR='$W' '$W/lib32' '$PDB' | grep -q '^PASSED'"
-chk "plnet_test as 32-bit musl binaries on this kernel (Addendum 55): with the time64 receive-time option musl asks for first, and with the OLD option as musl asks after the box's 2.6.31 refuses the time64 one (MDJ_PLNET_TEST_OLD_TS): musl's recvmsg converts the old stamp and the kernel's receive time comes through" "$X32 -Isrc -o '$W/plnet32' tests/plnet_test.c && '$W/plnet32' | grep -q '^PASSED' && $X32 -DMDJ_PLNET_TEST_OLD_TS -Isrc -o '$W/plnet32old' tests/plnet_test.c && '$W/plnet32old' > '$W/plnet32old.txt' && grep -q '^PASSED' '$W/plnet32old.txt' && grep -q 'ok   its time is the kernel.s receive time' '$W/plnet32old.txt'"
-chk "beatclaim_test as a 32-bit musl binary (Addendum 58 review F17): the claim word, the race and the post again, as on host" "$X32 -Isrc -o '$W/beatclaim32' tests/beatclaim_test.c && '$W/beatclaim32' > '$W/beatclaim32.out' && grep -q '^PASSED' '$W/beatclaim32.out'"
-chk "beatwait_test, decprio_test, rotary_test and transport_test as 32-bit musl binaries (test player 4, FINDINGS Addendum 75): the same checks (decprio_test's 55 pinned since release A60's review, its low L4)" "$X32 -Isrc -o '$W/beatwait32' tests/beatwait_test.c && '$W/beatwait32' > '$W/beatwait32.out' && grep -q '^PASSED' '$W/beatwait32.out' && $X32 -Isrc -o '$W/decprio32' tests/decprio_test.c && '$W/decprio32' > '$W/decprio32.out' && grep -q '^PASSED' '$W/decprio32.out' && [ \$(grep -c '^  ok' '$W/decprio32.out') = 55 ] && $X32 -Isrc -o '$W/rotary32' tests/rotary_test.c && '$W/rotary32' > '$W/rotary32.out' && grep -q '^PASSED' '$W/rotary32.out' && $X32 -Isrc -o '$W/transport32' tests/transport_test.c && '$W/transport32' > '$W/transport32.out' && grep -q '^TRANSPORT TEST PASSED' '$W/transport32.out'"
-chk "scratch_test as 32-bit binary passes (the controller's 64-bit tick arithmetic on ILP32)" "$X32 -Isrc -o '$W/scratch32' tests/scratch_test.c -lm && '$W/scratch32' | grep -q '^PASSED'"
-chk "src_test as 32-bit binary passes (matrix + FLAC/AIFF pairs)" "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/src32' tests/src_test.c $MAD && TMPDIR='$W' '$W/src32' | grep -q 'ALL SRC TESTS PASSED' && '$W/src32' tests/testdata/synth_src.flac tests/testdata/synth_src.wav tests/testdata/synth_src24.aiff tests/testdata/synth_src.wav | grep -q 'SRC PAIR TESTS PASSED'"
-chk "keylock_test as a 32-bit binary: the two-tone splice test pinned to SoundTouch as on the host (DECISIONS Q131, FINDINGS Addendum 76 §9): at 0.94, 0.98, 1.0, 1.02, 1.06, 1.08, 1.10 and 1.16 the same lengths and hashes, SoundTouch 2.4.1's own, from the 32-bit build's arithmetic, and each ratio's measured level, the duration and the pitch, the identity at 1.0; and the runs at 1.08 and 1.0 pass" "$X32 -Isrc -o '$W/kl32' tests/keylock_test.c -lm && '$W/kl32' splice > '$W/kl32_splice.out' && [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl32_splice.out') = 8 ] && [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl32_splice.out') = 8 ] && [ \$(grep -c '^  ok   duration error' '$W/kl32_splice.out') = 8 ] && [ \$(grep -c '^  ok   output pitch' '$W/kl32_splice.out') = 8 ] && [ \$(grep -c '^  ok   identity SNR' '$W/kl32_splice.out') = 1 ] && [ \$(grep -c '^  ok' '$W/kl32_splice.out') = 33 ] && ! grep -q 'FAIL' '$W/kl32_splice.out' && grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/kl32_splice.out' && grep -q '^KEYLOCK TEST PASSED\$' '$W/kl32_splice.out' && '$W/kl32' | grep -q PASSED && '$W/kl32' 1.0 | grep -q PASSED"
-chk "keylock_test as a 32-bit musl binary (test player 5, FINDINGS Addendum 76 §1): at 1.08 the duration and the pitch and the two-tone pins of Sander's decision of 2026-11-21, DECISIONS Q131, at 1.08 (the whole output on the two tones SoundTouch 2.4.1's own, bit for bit, and the splice measure at its measured level; since Build C, FINDINGS Addendum 76 §19: the run printed them, the leg read only the duration and the pitch), the four checks of the tempo, none failing (leg 378 runs all eight ratios), its [1] to [6] (19 checks: candidate B's hashes, the spread the same as the library's order, a period's share, the read positions, the KEY SHIFT's extremes and tempo moves, the square root) and the identity at 1.0, as on the host" "$X32 -Isrc -o '$W/kl32s' tests/keylock_test.c -lm && '$W/kl32s' > '$W/kl32.out'; sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/kl32.out' > '$W/kl3216.txt'; sed -n '1,/^KEYLOCK \[1\] to \[6\] (/p' '$W/kl32.out' > '$W/kl320.txt'; [ \$(grep -c '^  ok' '$W/kl3216.txt') = 19 ] && ! grep -q 'FAIL' '$W/kl3216.txt' && grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/kl3216.txt' && grep -q '^  ok   duration error' '$W/kl320.txt' && grep -q '^  ok   output pitch 440' '$W/kl320.txt' && grep -q '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl320.txt' && grep -q '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl320.txt' && [ \$(grep -c '^  ok' '$W/kl320.txt') = 4 ] && ! grep -q 'FAIL' '$W/kl320.txt' && '$W/kl32s' 1.0 | grep -q '^KEYLOCK TEST PASSED'"
-chk "cues_test as 32-bit binary passes" "$X32 -Isrc -o '$W/cues32' tests/cues_test.c && '$W/cues32' '$W/cues' '$DAT' '$EXT' | grep -q PASSED"
-chk "jog_test + resample_test as 32-bit binaries" "$X32 -Isrc -o '$W/jog32' tests/jog_test.c && '$W/jog32' | grep -q PASSED && $X32 -Isrc -o '$W/rs32' tests/resample_test.c -lm && '$W/rs32' | grep -q PASSED"
-chk "ledproto_test as 32-bit binary passes" "$X32 -Isrc -o '$W/ledproto32' tests/ledproto_test.c && TMPDIR='$W' '$W/ledproto32' | grep -q 'ALL LED PROTOCOL TESTS PASSED'"
-chk "audio_safety_test as 32-bit binary passes" "$X32 -Isrc -o '$W/audio_safety32' tests/audio_safety_test.c && '$W/audio_safety32' > '$W/audio_safety32.out' && grep -q '^PASSED' '$W/audio_safety32.out'"
-chk "display_safety_test as 32-bit binary passes (since test player 5 the refresh's measurement and the main loop's frames against the model too; since test player 5.1 judged by Sander's rule, DECISIONS Q136)" "$X32 -Isrc -o '$W/display_safety32' tests/display_safety_test.c && TMPDIR='$W' '$W/display_safety32' > '$W/display_safety32.out' && grep -q '^PASSED' '$W/display_safety32.out'"
-chk "ladder_test as 32-bit binary passes" "$X32 -Isrc -o '$W/ladder32' tests/ladder_test.c && TMPDIR='$W' '$W/ladder32' > '$W/ladder32.out' && grep -q '^PASSED' '$W/ladder32.out'"
-chk "mdj_input_test as 32-bit binary, fed the same records (Addendum 58 review F23)" "$X32 -Isrc -o '$W/mdj_input_test32' onbox/mdj_input_test.c && python3 -I tests/input_tool_check.py '$W' '$W/mdj_input_test32' > '$W/input_tool32.out' && grep -q '^PASSED' '$W/input_tool32.out'"
-chk "JPEG decode as 32-bit binary == 64-bit decode (bit-exact)" "$X32 -Isrc -o '$W/art32' tests/art_test.c && '$W/art32' decode '$W/art/t_240x240_v1.jpg' '$W/a32.ppm' >/dev/null && cmp -s '$W/a32.ppm' '$W/art/t_240x240_v1.jpg.ppm'"
-chk "parser fuzz as 32-bit binary (3x300)" "$X32 -Isrc -o '$W/fuzz32' tests/parser_fuzz.c && '$W/fuzz32' '$EXT' '$DAT' '$PDB' 300"
-chk "ui_test 32-bit render == 64-bit render" "$X32 -Isrc -o '$W/ui32' tests/ui_test.c && '$W/ui32' '$EXT' '$DAT' '$PDB' '$W/deck32.ppm' '$W/browse32.ppm' >/dev/null && cmp -s '$W/deck32.ppm' '$W/deck.ppm' && cmp -s '$W/browse32.ppm' '$W/browse.ppm'"
-chk "stream_test + mdj_player sim as 32-bit binaries; sim audio == 64-bit sim audio" "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/stream32' tests/stream_test.c $MAD && '$W/stream32' tests/testdata/synth_caseD_lame.mp3 60 20 | grep -q PASSED && $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player32' src/mdj_player.c $MAD && MDJ_SIM_REF='$W/ref.raw' '$W/player32' --sim '$W/sim32.raw' tests/testdata/sim_session.txt --shots '$W' $T3 2>&1 | grep -q 'self-check ok' && cmp -s '$W/sim32.raw' '$W/sim.raw'"
-chk "test player 4's deck fixes through the sim as 32-bit binaries (FINDINGS Addendum 75; sim_transport.txt + transport_check.py as in section 5): the same checks, KEYLOCK off's landing and sound against the track's decode included (DECISIONS Q132), the same audio as the 64-bit sim" "[ -x '$W/player32' ] && MDJ_SIM_TRACE=1 '$W/player32' --shots '$W' --sim '$W/transport32.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transport32s.out' 2>&1 && python3 -I tests/transport_check.py '$W/transport32s.out' '$W/transport32.raw' '$W/ref.raw' > '$W/transport32_check.out' && grep -q '^PASSED' '$W/transport32_check.out' && cmp '$W/transport32.raw' '$W/transport.raw'"
-chk "test player 5's slip changes through the sim as 32-bit binaries (FINDINGS Addendum 76 §2, §3; sim_transport.txt + transport_check.py as in section 5): its four new checks (the fourth since §19: PLAY in phase with SYNC carrying the slip that PLAY started)" "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transport32_check.out') = 4 ]"
+chk deck.x32 "deck_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/deck32' tests/deck_test.c &&
+   CUE_EXT='$EXT' '$W/deck32' | kept | grep -q 'ALL DECK TESTS PASSED'"
+chk rq_table.x32 "rq_table_test as 32-bit binaries, SSE and x87" \
+  "$X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/rq32' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c &&
+   '$W/rq32' | kept | grep -q 'ALL RQ TABLE TESTS PASSED' &&
+   $X32 -mcpu=i686 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/rq87' tests/rq_table_test.c src/mp3/bit.c src/mp3/fixed.c src/mp3/huffman.c &&
+   '$W/rq87' | kept | grep -q 'ALL RQ TABLE TESTS PASSED'"
+chk sinc_table.x32 "sinc_table_test as 32-bit binaries, SSE and x87" \
+  "$X32 -Isrc -o '$W/sinc32' tests/sinc_table_test.c &&
+   '$W/sinc32' | kept | grep -q 'ALL SINC TABLE TESTS PASSED' &&
+   $X32 -mcpu=i686 -Isrc -o '$W/sinc87' tests/sinc_table_test.c &&
+   '$W/sinc87' | kept | grep -q 'ALL SINC TABLE TESTS PASSED'"
+chk sync_link.x32 "sync, link, prolink, lib and outclock tests as 32-bit binaries" \
+  "$X32 -Isrc -o '$W/oc32' tests/outclock_test.c &&
+   '$W/oc32' | kept | grep -q '^PASSED' &&
+   $X32 -Isrc -o '$W/sync32' tests/sync_test.c &&
+   '$W/sync32' | kept | grep -q '^PASSED' &&
+   $X32 -Isrc -o '$W/link32' tests/link_test.c &&
+   rm -rf '$W/lt32' &&
+   mkdir -p '$W/lt32' &&
+   timeout 120 '$W/link32' '$W/lt32' | kept | grep -q '^PASSED' &&
+   $X32 -Isrc -o '$W/prolink32' tests/prolink_test.c &&
+   '$W/prolink32' | kept | grep -q '^PASSED' &&
+   $X32 -Isrc -o '$W/lib32' tests/lib_test.c &&
+   TMPDIR='$W' '$W/lib32' '$PDB' | kept | grep -q '^PASSED'"
+chk plnet.x32 "plnet_test as 32-bit binaries, with both receive-time options" \
+  "$X32 -Isrc -o '$W/plnet32' tests/plnet_test.c &&
+   '$W/plnet32' | kept | grep -q '^PASSED' &&
+   $X32 -DMDJ_PLNET_TEST_OLD_TS -Isrc -o '$W/plnet32old' tests/plnet_test.c &&
+   '$W/plnet32old' > '$W/plnet32old.txt' &&
+   grep -q '^PASSED' '$W/plnet32old.txt' &&
+   grep -q 'ok   its time is the kernel.s receive time' '$W/plnet32old.txt'"
+chk beatclaim.x32 "beatclaim_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/beatclaim32' tests/beatclaim_test.c &&
+   '$W/beatclaim32' > '$W/beatclaim32.out' &&
+   grep -q '^PASSED' '$W/beatclaim32.out'"
+chk transport.x32 "beatwait, decprio, rotary and transport tests as 32-bit binaries" \
+  "$X32 -Isrc -o '$W/beatwait32' tests/beatwait_test.c &&
+   '$W/beatwait32' > '$W/beatwait32.out' &&
+   grep -q '^PASSED' '$W/beatwait32.out' &&
+   $X32 -Isrc -o '$W/decprio32' tests/decprio_test.c &&
+   '$W/decprio32' > '$W/decprio32.out' &&
+   grep -q '^PASSED' '$W/decprio32.out' &&
+   [ \$(grep -c '^  ok' '$W/decprio32.out') = 29 ] &&
+   $X32 -Isrc -o '$W/rotary32' tests/rotary_test.c &&
+   '$W/rotary32' > '$W/rotary32.out' &&
+   grep -q '^PASSED' '$W/rotary32.out' &&
+   $X32 -Isrc -o '$W/transport32' tests/transport_test.c &&
+   '$W/transport32' > '$W/transport32.out' &&
+   grep -q '^TRANSPORT TEST PASSED' '$W/transport32.out'"
+if nice_room; then
+  # needs: transport.x32
+  chk decprio.shares_x32 "the decoder's share of a processor, by the 32-bit binary" "decprio_shares '$W/decprio32'"
+else need "decprio.shares_x32: the decoder's share of a processor, by the 32-bit binary: start the run without nice, or with 9 at most (its two levels stand ten nice values apart); this one has $(nice)"; fi
+chk scratch.x32 "scratch_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/scratch32' tests/scratch_test.c -lm && '$W/scratch32' | kept | grep -q '^PASSED'"
+chk thread_stack.x32 "thread_stack_test as a 32-bit binary, with the unit's C library" \
+  "$X32 -Isrc -o '$W/thread_stack32' tests/thread_stack_test.c &&
+   '$W/thread_stack32' > '$W/thread_stack32.txt' &&
+   grep -qx 'THREAD STACK TEST PASSED' '$W/thread_stack32.txt'"
+chk mad_layers.x32 "mad_layers_test as a 32-bit binary" \
+  "mkdir -p '$W/mad_layers' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mad_layers32' tests/mad_layers_test.c $MAD &&
+   '$W/mad_layers32' '$W/mad_layers' > '$W/mad_layers32.txt' &&
+   grep -qx 'ALL MAD LAYER TESTS PASSED' '$W/mad_layers32.txt'"
+chk src.x32 "src_test as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/src32' tests/src_test.c $MAD &&
+   TMPDIR='$W' '$W/src32' | kept | grep -q 'ALL SRC TESTS PASSED' &&
+   '$W/src32' tests/testdata/synth_src.flac tests/testdata/synth_src.wav tests/testdata/synth_src24.aiff tests/testdata/synth_src.wav | kept | grep -q 'SRC PAIR TESTS PASSED'"
+chk keylock.x32_splice "keylock_test as a 32-bit binary: the two tones as SoundTouch gives them" \
+  "$X32 -Isrc -o '$W/kl32' tests/keylock_test.c -lm &&
+   '$W/kl32' splice > '$W/kl32_splice.out' &&
+   [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl32_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl32_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   duration error' '$W/kl32_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   output pitch' '$W/kl32_splice.out') = 8 ] &&
+   [ \$(grep -c '^  ok   identity SNR' '$W/kl32_splice.out') = 1 ] &&
+   [ \$(grep -c '^  ok' '$W/kl32_splice.out') = 33 ] &&
+   ! grep -q 'FAIL' '$W/kl32_splice.out' &&
+   grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/kl32_splice.out' &&
+   grep -q '^KEYLOCK TEST PASSED\$' '$W/kl32_splice.out' &&
+   '$W/kl32' | kept | grep -q PASSED &&
+   '$W/kl32' 1.0 | kept | grep -q PASSED"
+chk keylock.x32 "keylock_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/kl32s' tests/keylock_test.c -lm &&
+   '$W/kl32s' > '$W/kl32.out';
+   sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/kl32.out' > '$W/kl3216.txt';
+   sed -n '1,/^KEYLOCK \[1\] to \[6\] (/p' '$W/kl32.out' > '$W/kl320.txt';
+   [ \$(grep -c '^  ok' '$W/kl3216.txt') = 19 ] &&
+   ! grep -q 'FAIL' '$W/kl3216.txt' &&
+   grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/kl3216.txt' &&
+   grep -q '^  ok   duration error' '$W/kl320.txt' &&
+   grep -q '^  ok   output pitch 440' '$W/kl320.txt' &&
+   grep -q '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/kl320.txt' &&
+   grep -q '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/kl320.txt' &&
+   [ \$(grep -c '^  ok' '$W/kl320.txt') = 4 ] &&
+   ! grep -q 'FAIL' '$W/kl320.txt' &&
+   '$W/kl32s' 1.0 | kept | grep -q '^KEYLOCK TEST PASSED'"
+chk cues.x32 "cues_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/cues32' tests/cues_test.c && '$W/cues32' '$W/cues' '$DAT' '$EXT' | kept | grep -q PASSED"
+chk jog.x32 "jog_test and resample_test as 32-bit binaries" \
+  "$X32 -Isrc -o '$W/jog32' tests/jog_test.c &&
+   '$W/jog32' | kept | grep -q PASSED &&
+   $X32 -Isrc -o '$W/rs32' tests/resample_test.c -lm &&
+   '$W/rs32' | kept | grep -q PASSED"
+chk ledproto.x32 "ledproto_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/ledproto32' tests/ledproto_test.c &&
+   TMPDIR='$W' '$W/ledproto32' | kept | grep -q 'ALL LED PROTOCOL TESTS PASSED'"
+chk audio_safety.x32 "audio_safety_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/audio_safety32' tests/audio_safety_test.c &&
+   '$W/audio_safety32' > '$W/audio_safety32.out' &&
+   grep -q '^PASSED' '$W/audio_safety32.out'"
+chk display_safety.x32 "display_safety_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/display_safety32' tests/display_safety_test.c &&
+   TMPDIR='$W' '$W/display_safety32' > '$W/display_safety32.out' &&
+   grep -q '^PASSED' '$W/display_safety32.out'"
+chk ladder.x32 "ladder_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/ladder32' tests/ladder_test.c &&
+   TMPDIR='$W' '$W/ladder32' > '$W/ladder32.out' &&
+   grep -q '^PASSED' '$W/ladder32.out'"
+chk input_tool.x32 "mdj_input_test as a 32-bit binary, fed the same records" \
+  "$X32 -Isrc -o '$W/mdj_input_test32' onbox/mdj_input_test.c &&
+   python3 -I tests/input_tool_check.py '$W' '$W/mdj_input_test32' > '$W/input_tool32.out' &&
+   grep -q '^PASSED' '$W/input_tool32.out'"
+chk art.x32 "the JPEG decode as a 32-bit binary is the 64-bit one" \
+  "$X32 -Isrc -o '$W/art32' tests/art_test.c &&
+   '$W/art32' decode '$W/art/t_240x240_v1.jpg' '$W/a32.ppm' >/dev/null &&
+   cmp -s '$W/a32.ppm' '$W/art/t_240x240_v1.jpg.ppm'"
+chk parser.fuzz_x32 "the parsers' fuzz as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/fuzz32' tests/parser_fuzz.c &&
+   TMPDIR='$W' '$W/fuzz32' '$EXT' '$DAT' '$PDB' 300 &&
+   ! ls '$W' | grep -q '^parserfuzz'"
+chk ui.x32 "ui_test's 32-bit pictures are the 64-bit ones" \
+  "$X32 -Isrc -o '$W/ui32' tests/ui_test.c &&
+   '$W/ui32' '$EXT' '$DAT' '$PDB' '$W/deck32.ppm' '$W/browse32.ppm' >/dev/null &&
+   cmp -s '$W/deck32.ppm' '$W/deck.ppm' &&
+   cmp -s '$W/browse32.ppm' '$W/browse.ppm'"
+chk player.x32 "stream_test and the player as 32-bit binaries, the same audio" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/stream32' tests/stream_test.c $MAD &&
+   '$W/stream32' tests/testdata/synth_caseD_lame.mp3 60 20 | kept | grep -q PASSED &&
+   $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/player32' src/mdj_player.c $MAD &&
+   MDJ_SIM_REF='$W/ref.raw' '$W/player32' --sim '$W/sim32.raw' tests/testdata/sim_session.txt --shots '$W' $T3 2>&1 | kept | grep -q 'self-check ok' &&
+   cmp -s '$W/sim32.raw' '$W/sim.raw'"
+chk transport.sim_x32 "test player 4's session as a 32-bit binary" \
+  "[ -x '$W/player32' ] &&
+   MDJ_SIM_TRACE=1 '$W/player32' --shots '$W' --sim '$W/transport32.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transport32s.out' 2>&1 &&
+   python3 -I tests/transport_check.py '$W/transport32s.out' '$W/transport32.raw' '$W/ref.raw' > '$W/transport32_check.out' &&
+   grep -q '^PASSED' '$W/transport32_check.out' &&
+   cmp '$W/transport32.raw' '$W/transport.raw'"
+chk transport.sim_slip_x32 "the slip rules of test player 5 as a 32-bit binary" \
+  "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transport32_check.out') = 4 ]"
 if [ "$(id -u)" = 0 ]; then
-  chk "RAM with every page locked as on the box (Addendum 54; the 32-bit build with --mlock): a 40-minute MP3 (200 copies of synth_caseA, 59 MB) costs within 1 MB of the 12-second one — the frame index is sized to the frames (A53 sized it for the worst case, file/6: +9.8 MB pinned)" "for i in \$(seq 200); do cat tests/testdata/synth_caseA.mp3; done > '$W/long.mp3' && printf '0 PLAY\n2000 RAM played\n2100 END\n' > '$W/ram1.txt' && '$W/player32' --mlock --sim '$W/ramS.raw' '$W/ram1.txt' --shots '$W' --track tests/testdata/synth_caseA.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ramS.txt' 2>&1 && '$W/player32' --mlock --sim '$W/ramL.raw' '$W/ram1.txt' --shots '$W' --track '$W/long.mp3' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ramL.txt' 2>&1 && grep -q '^mlock: on' '$W/ramS.txt' && grep -q '^mlock: on' '$W/ramL.txt' && grep -q '^loaded tests/testdata/synth_caseA.mp3: MP3 44100 Hz' '$W/ramS.txt' && grep -q \"^loaded $W/long.mp3: MP3 44100 Hz 16-bit, 24[0-9][0-9]\\.[0-9] s\" '$W/ramL.txt' && a=\$(sed -n 's/^ram: played: rss \([0-9]*\) kB.*/\1/p' '$W/ramS.txt') && b=\$(sed -n 's/^ram: played: rss \([0-9]*\) kB.*/\1/p' '$W/ramL.txt') && [ -n \"\$a\" ] && [ -n \"\$b\" ] && [ \$b -ge \$a ] && [ \$((b-a)) -le 1024 ]"
-  sed -n 's/^ram: played: \(.*\)/        12-second MP3: \1/p' "$W/ramS.txt" 2>/dev/null; sed -n 's/^ram: played: \(.*\)/        40-minute MP3: \1/p' "$W/ramL.txt" 2>/dev/null; rm -f "$W/long.mp3"
+  chk ram.long_mp3 "with every page locked a 40-minute MP3 costs no more than 1 MB over a short one" \
+    "for i in \$(seq 200); do cat tests/testdata/synth_caseA.mp3; done > '$W/long.mp3' &&
+     printf '0 PLAY\n2000 RAM played\n2100 END\n' > '$W/ram1.txt' &&
+     '$W/player32' --mlock --sim '$W/ramS.raw' '$W/ram1.txt' --shots '$W' --track tests/testdata/synth_caseA.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ramS.txt' 2>&1 &&
+     '$W/player32' --mlock --sim '$W/ramL.raw' '$W/ram1.txt' --shots '$W' --track '$W/long.mp3' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ramL.txt' 2>&1 &&
+     grep -q '^mlock: on' '$W/ramS.txt' &&
+     grep -q '^mlock: on' '$W/ramL.txt' &&
+     grep -q '^loaded tests/testdata/synth_caseA.mp3: MP3 44100 Hz' '$W/ramS.txt' &&
+     grep -q \"^loaded $W/long.mp3: MP3 44100 Hz 16-bit, 24[0-9][0-9]\\.[0-9] s\" '$W/ramL.txt' &&
+     a=\$(sed -n 's/^ram: played: rss \([0-9]*\) kB.*/\1/p' '$W/ramS.txt') &&
+     b=\$(sed -n 's/^ram: played: rss \([0-9]*\) kB.*/\1/p' '$W/ramL.txt') &&
+     [ -n \"\$a\" ] &&
+     [ -n \"\$b\" ] &&
+     [ \$b -ge \$a ] &&
+     [ \$((b-a)) -le 1024 ]"
+  sed -n 's/^ram: played: \(.*\)/        12-second MP3: \1/p' "$W/ramS.txt" 2>/dev/null
+  sed -n 's/^ram: played: \(.*\)/        40-minute MP3: \1/p' "$W/ramL.txt" 2>/dev/null
+  rm -f "$W/long.mp3"
   if [ -n "${MDJ_REAL:-}" ] && [ -f "$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb" ]; then
     RL="$(readlink -f "$MDJ_REAL")"
-    chk "RAM budget with every page locked (Addenda 54, 55; the 32-bit build, --mlock): the BEAT SYNC session on the stick layout peaks at <= 15 MB (A54: 15.7 MB; the library's arrays sized to the export since Addendum 55) and the LINK session — our own stick in, the other's served on loopback, its library browsed, track B streamed — at <= 16 MB (A54: 18.6 MB; A53: 35.2 MB with two 8 MiB thread stacks)" "awk '\$2==\"END\"{print \$1\" RAM end\"} {print}' tests/testdata/sim_sync.txt > '$W/sync_ram.txt' && awk '\$2==\"END\"{print \$1\" RAM end\"} {print}' tests/testdata/sim_link.txt > '$W/link_ram.txt' && rm -rf '$W/ramst' '$W/ramst2' '$W/ramsv' '$W/ramlk' && cp -a '$RL/stick' '$W/ramst' && cp -a '$RL/stick' '$W/ramst2' && cp -a '$RL/stick' '$W/ramsv' && mkdir -p '$W/ramlk' && '$W/player32' --mlock --sim '$W/ramA.raw' '$W/sync_ram.txt' --shots '$W/ramlk' --stick '$W/ramst' > '$W/ramA.txt' 2>&1 && '$W/player32' --mlock --sim '$W/ramB.raw' '$W/link_ram.txt' --shots '$W/ramlk' --stick '$W/ramst2' --link-serve '$W/ramsv' 27215 --link-peer 27215 > '$W/ramB.txt' 2>&1 && grep -q '^mlock: on' '$W/ramA.txt' && grep -q '^mlock: on' '$W/ramB.txt' && grep -q \"sim: LOAD 134 -> '\$A_TITLE' .*: ok\" '$W/ramA.txt' && grep -q \"link: library of .*\$LIB_TRACKS tracks\" '$W/ramB.txt' && grep -q 'sim: LOAD 522 .* from the LINK player: ok' '$W/ramB.txt' && pa=\$(sed -n 's/^ram: end: rss [0-9]* kB, peak \([0-9]*\) kB.*/\1/p' '$W/ramA.txt') && pb=\$(sed -n 's/^ram: end: rss [0-9]* kB, peak \([0-9]*\) kB.*/\1/p' '$W/ramB.txt') && [ -n \"\$pa\" ] && [ -n \"\$pb\" ] && [ \$pa -le 15360 ] && [ \$pb -le 16384 ]"
-    sed -n 's/^ram: end: \(.*\)/        BEAT SYNC session: \1/p' "$W/ramA.txt" 2>/dev/null; sed -n 's/^ram: end: \(.*\)/        LINK session: \1/p' "$W/ramB.txt" 2>/dev/null
-  else pskip "the locked-RAM session budget (Addendum 54): MDJ_REAL with its stick/ layout"; fi
-else pskip "the locked-RAM legs (Addendum 54): mlockall needs root, as the box runs the player"; fi
-if [ "$(id -u)" = 0 ] && command -v unshare >/dev/null 2>&1 && command -v nsenter >/dev/null 2>&1 && [ -n "${MDJ_REAL:-}" ] && [ -f "$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb" ]; then
+    chk ram.sessions "with every page locked BEAT SYNC stays within 15 MB, LINK within 16" \
+      "awk '\$2==\"END\"{print \$1\" RAM end\"} {print}' tests/testdata/sim_sync.txt > '$W/sync_ram.txt' &&
+       awk '\$2~/^LOOP/{next} \$2==\"END\"{print \$1\" RAM end\"} {print}' tests/testdata/sim_link.txt > '$W/link_ram.txt' &&
+       rm -rf '$W/ramst' '$W/ramst2' '$W/ramsv' '$W/ramlk' &&
+       cp -a '$RL/stick' '$W/ramst' &&
+       cp -a '$RL/stick' '$W/ramst2' &&
+       cp -a '$RL/stick' '$W/ramsv' &&
+       mkdir -p '$W/ramlk' &&
+       '$W/player32' --mlock --sim '$W/ramA.raw' '$W/sync_ram.txt' --shots '$W/ramlk' --stick '$W/ramst' > '$W/ramA.txt' 2>&1 &&
+       '$W/player32' --mlock --sim '$W/ramB.raw' '$W/link_ram.txt' --shots '$W/ramlk' --stick '$W/ramst2' --link-serve '$W/ramsv' 27215 --link-peer 27215 > '$W/ramB.txt' 2>&1 &&
+       grep -q '^mlock: on' '$W/ramA.txt' &&
+       grep -q '^mlock: on' '$W/ramB.txt' &&
+       grep -q \"sim: LOAD 134 -> '\$A_TITLE' .*: ok\" '$W/ramA.txt' &&
+       grep -q \"link: library of .*\$LIB_TRACKS tracks\" '$W/ramB.txt' &&
+       grep -q 'sim: LOAD 522 .* from the LINK player: ok' '$W/ramB.txt' &&
+       pa=\$(sed -n 's/^ram: end: rss [0-9]* kB, peak \([0-9]*\) kB.*/\1/p' '$W/ramA.txt') &&
+       pb=\$(sed -n 's/^ram: end: rss [0-9]* kB, peak \([0-9]*\) kB.*/\1/p' '$W/ramB.txt') &&
+       [ -n \"\$pa\" ] &&
+       [ -n \"\$pb\" ] &&
+       [ \$pa -le 15360 ] &&
+       [ \$pb -le 16384 ]"
+    sed -n 's/^ram: end: \(.*\)/        BEAT SYNC session: \1/p' "$W/ramA.txt" 2>/dev/null
+    sed -n 's/^ram: end: \(.*\)/        LINK session: \1/p' "$W/ramB.txt" 2>/dev/null
+    # that LINK session with its loop, which takes the CUE point along: so late that the point has its whole 4 s before it, 705,600 B at 44.1 kHz. That is 689 kB more than 16 MB (SAFETY D4)
+    chk ram.cue_point "the same LINK session with a loop, and so with a CUE point in the track: 689 kB more, for the 4 s before that point" \
+      "awk '\$2==\"LOOP\"{\$1=4700} \$2==\"END\"{print \$1\" RAM end\"} {print}' tests/testdata/sim_link.txt > '$W/cue_ram.txt' &&
+       rm -rf '$W/ramst3' '$W/ramsv3' '$W/ramlk3' &&
+       cp -a '$RL/stick' '$W/ramst3' &&
+       cp -a '$RL/stick' '$W/ramsv3' &&
+       mkdir -p '$W/ramlk3' &&
+       '$W/player32' --mlock --sim '$W/ramC.raw' '$W/cue_ram.txt' --shots '$W/ramlk3' --stick '$W/ramst3' --link-serve '$W/ramsv3' 27215 --link-peer 27215 > '$W/ramC.txt' 2>&1 &&
+       grep -q '^mlock: on' '$W/ramC.txt' &&
+       grep -q 'sim: LOAD 522 .* from the LINK player: ok' '$W/ramC.txt' &&
+       without=\$(sed -n 's/^ram: end: rss \([0-9]*\) kB.*/\1/p' '$W/ramB.txt') &&
+       with=\$(sed -n 's/^ram: end: rss \([0-9]*\) kB.*/\1/p' '$W/ramC.txt') &&
+       pc=\$(sed -n 's/^ram: end: rss [0-9]* kB, peak \([0-9]*\) kB.*/\1/p' '$W/ramC.txt') &&
+       [ -n \"\$without\" ] &&
+       [ -n \"\$with\" ] &&
+       [ -n \"\$pc\" ] &&
+       [ \$((with-without)) -ge 600 ] &&
+       [ \$pc -le \$((16384+689)) ]"
+    sed -n 's/^ram: end: \(.*\)/        LINK session, a CUE point in the track: \1/p' "$W/ramC.txt" 2>/dev/null
+  else pskip "ram.sessions, ram.cue_point: the locked-RAM session budget (Addendum 54): MDJ_REAL with its stick/ layout"; fi
+else pskip "ram.long_mp3, ram.sessions, ram.cue_point: the locked-RAM legs (Addendum 54): mlockall needs root, as the box runs the player"; fi
+if [ "$(id -u)" = 0 ] && command -v unshare >/dev/null 2>&1 && command -v nsenter >/dev/null 2>&1 &&
+   [ -n "${MDJ_REAL:-}" ] && [ -f "$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb" ]; then
   RL="$(readlink -f "$MDJ_REAL")"
-  chk "the 32-bit player with more than one address on its interface (FINDINGS Addendum 60; tests/prolink_twoaddr.py as in section 6: the interface's addresses through the kernel's 32-bit SIOCGIFCONF, as on the unit)" "python3 -I tests/prolink_twoaddr.py '$W/player32' '$RL/stick' '$W/pn232' > '$W/pn232.txt' 2>&1; grep -q '^prolink two addresses: ' '$W/pn232.txt'"
-else pskip "the 32-bit player's two-address network session (FINDINGS Addendum 60): two network namespaces need root, unshare and nsenter, and MDJ_REAL's stick"; fi
+  chk twoaddr.x32 "the 32-bit player with more than one address" \
+    "python3 -I tests/prolink_twoaddr.py '$W/player32' '$RL/stick' '$W/pn232' > '$W/pn232.txt' 2>&1;
+     grep -q '^prolink two addresses: ' '$W/pn232.txt'"
+else pskip "twoaddr.x32: the 32-bit player's two-address network session (FINDINGS Addendum 60): two network namespaces need root, unshare and nsenter, and MDJ_REAL's stick"; fi
 if [ -n "${MDJ_REAL:-}" ] && [ -f "$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb" ]; then
   RL="$(readlink -f "$MDJ_REAL")"
-  chk "the MDJ-900's buttons and BROWSE_DIR=/JOG_DIR= as 32-bit binaries (test player part B: tests/testdata/sim_900.txt + tests/mdj900_check.py, sim_dirs.txt and sim_dirs_rev.txt, as in section 6): the same checks, the same audio and shots as the 64-bit build" "rm -rf '$W/stick90032' && cp -a '$RL/stick' '$W/stick90032' && python3 -I tests/mdj900_check.py --prepare '$W/stick90032' '$RL/stick' && MDJ_SIM_TRACE=1 '$W/player32' --sim '$W/sim90032.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick90032' > '$W/sim90032.out' 2>&1 && python3 -I tests/mdj900_check.py '$W/sim90032.out' '$W/stick90032/MDJ/mdj_settings.txt' && cmp '$W/sim90032.raw' '$W/sim900.raw' && rm -rf '$W/stickD32' && mkdir -p '$W/dirs321' '$W/dirs322' && cp -a '$RL/stick' '$W/stickD32' && printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickD32/MDJ_KEYMAP.txt' && '$W/player32' --sim '$W/dirs321/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirs321' --unit 0x0d --stick '$W/stickD32' > '$W/dirs321/log' 2>&1 && '$W/player32' --sim '$W/dirs322/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirs322' --unit 0x0d --stick '$W/stickD0' > '$W/dirs322/log' 2>&1 && cmp '$W/dirs321/a.raw' '$W/dirs1/a.raw' && cmp '$W/dirs322/a.raw' '$W/dirs2/a.raw' && cmp '$W/dirs321/dirs.ppm' '$W/dirs1/dirs.ppm' && cmp '$W/dirs322/dirs.ppm' '$W/dirs2/dirs.ppm'"
-  chk "the screen's copy and the MDJ-900's LEDs as 32-bit binaries (test player C: sim_frames.txt + frames_check.py, sim_leds.txt + leds_check.py, as in section 6): the same checks, the same LEDs as the 64-bit build" "rm -rf '$W/stickFR32' && cp -a '$RL/stick' '$W/stickFR32' && MDJ_SIM_FPS=25 '$W/player32' --sim '$W/simFR32.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFR32' > '$W/frames32.out' 2>&1 && python3 -I tests/frames_check.py '$W/frames32.out' | grep -q '^PASSED' && rm -rf '$W/stickLE32' '$W/servedLE32' && cp -a '$RL/stick' '$W/stickLE32' && cp -a '$RL/stick' '$W/servedLE32' && MDJ_SIM_TRACE=1 '$W/player32' --sim '$W/simLE32.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLE32' --link-serve '$W/servedLE32' 27223 --link-peer 27223 > '$W/leds32.out' 2>&1 && python3 -I tests/leds_check.py '$W/leds32.out' | grep -q '^PASSED' && [ \"\$(grep '^sim: leds ' '$W/leds32.out')\" = \"\$(grep '^sim: leds ' '$W/leds.out')\" ]"
-  chk "the BROWSE knob's false counts as 32-bit binaries (test player 4, FINDINGS Addendum 75; sim_rotary.txt and sim_rotary_clean.txt as in section 6): the same shots as there" "rm -rf '$W/stickR32' && mkdir -p '$W/rot32' && cp -a '$RL/stick' '$W/stickR32' && '$W/player32' --sim '$W/rot32/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rot32' --unit 0x0d --stick '$W/stickR32' > '$W/rot32/log' 2>&1 && cmp '$W/rot32/rot_b.ppm' '$W/rot1/rot_b.ppm' && cmp '$W/rot32/rot_a.ppm' '$W/rot1/rot_a.ppm'"
-else pskip "the MDJ-900's buttons as 32-bit binaries (test player part B): MDJ_REAL with its stick/ layout"; fi
+  chk mdj900.x32 "the MDJ-900's buttons and the directions as 32-bit binaries" \
+    "rm -rf '$W/stick90032' &&
+     cp -a '$RL/stick' '$W/stick90032' &&
+     python3 -I tests/mdj900_check.py --prepare '$W/stick90032' '$RL/stick' &&
+     MDJ_SIM_TRACE=1 '$W/player32' --sim '$W/sim90032.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick90032' > '$W/sim90032.out' 2>&1 &&
+     python3 -I tests/mdj900_check.py '$W/sim90032.out' '$W/stick90032/MDJ/mdj_settings.txt' &&
+     cmp '$W/sim90032.raw' '$W/sim900.raw' &&
+     rm -rf '$W/stickD32' &&
+     mkdir -p '$W/dirs321' '$W/dirs322' &&
+     cp -a '$RL/stick' '$W/stickD32' &&
+     printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickD32/MDJ_KEYMAP.txt' &&
+     '$W/player32' --sim '$W/dirs321/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirs321' --unit 0x0d --stick '$W/stickD32' > '$W/dirs321/log' 2>&1 &&
+     '$W/player32' --sim '$W/dirs322/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirs322' --unit 0x0d --stick '$W/stickD0' > '$W/dirs322/log' 2>&1 &&
+     cmp '$W/dirs321/a.raw' '$W/dirs1/a.raw' &&
+     cmp '$W/dirs322/a.raw' '$W/dirs2/a.raw' &&
+     cmp '$W/dirs321/dirs.ppm' '$W/dirs1/dirs.ppm' &&
+     cmp '$W/dirs322/dirs.ppm' '$W/dirs2/dirs.ppm'"
+  chk frames.x32 "the screen's copy and the LEDs as 32-bit binaries" \
+    "rm -rf '$W/stickFR32' &&
+     cp -a '$RL/stick' '$W/stickFR32' &&
+     MDJ_SIM_FPS=25 '$W/player32' --sim '$W/simFR32.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFR32' > '$W/frames32.out' 2>&1 &&
+     python3 -I tests/frames_check.py '$W/frames32.out' | kept | grep -q '^PASSED' &&
+     rm -rf '$W/stickLE32' '$W/servedLE32' &&
+     cp -a '$RL/stick' '$W/stickLE32' &&
+     cp -a '$RL/stick' '$W/servedLE32' &&
+     MDJ_SIM_TRACE=1 '$W/player32' --sim '$W/simLE32.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLE32' --link-serve '$W/servedLE32' 27223 --link-peer 27223 > '$W/leds32.out' 2>&1 &&
+     python3 -I tests/leds_check.py '$W/leds32.out' | kept | grep -q '^PASSED' &&
+     [ \"\$(grep '^sim: leds ' '$W/leds32.out')\" = \"\$(grep '^sim: leds ' '$W/leds.out')\" ]"
+  chk rotary.sim_x32 "the BROWSE knob's false counts as 32-bit binaries" \
+    "rm -rf '$W/stickR32' &&
+     mkdir -p '$W/rot32' &&
+     cp -a '$RL/stick' '$W/stickR32' &&
+     '$W/player32' --sim '$W/rot32/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rot32' --unit 0x0d --stick '$W/stickR32' > '$W/rot32/log' 2>&1 &&
+     cmp '$W/rot32/rot_b.ppm' '$W/rot1/rot_b.ppm' &&
+     cmp '$W/rot32/rot_a.ppm' '$W/rot1/rot_a.ppm'"
+else pskip "mdj900.x32, frames.x32, rotary.sim_x32: the MDJ-900's buttons as 32-bit binaries (test player part B): MDJ_REAL with its stick/ layout"; fi
 
-echo "== 8. ARMv5 binaries under qemu-arm =="
-# qemu gate: a trivial static ARM binary must run. If not, the ARM legs can't run here at all: a FAIL in a release run
-# (MDJ_DEV=1: a skip). A test binary that fails under a working qemu is a FAIL of that test, never a skip (Addendum 45:
-# the old gate used jog_test itself, so a real failure of it turned every ARM leg into a skip).
-printf 'int main(void){return 0;}\n' > "$W/true.c"; $ARM -o "$W/arm/true.armv5" "$W/true.c" 2>/dev/null
-QEMU_OK=0; command -v qemu-arm-static >/dev/null 2>&1 && qemu-arm-static "$W/arm/true.armv5" >/dev/null 2>&1 && QEMU_OK=1
+section "8. ARMv5 binaries under qemu-arm"
+# whether a trivial static ARM binary runs here. If not, no ARM check can run: a failure in a release run, a skip in a
+# development run. A test that fails while this one runs is a failure of that test, never a skip (Addendum 45)
+printf 'int main(void){return 0;}\n' > "$W/true.c"
+$ARM -o "$W/arm/true.armv5" "$W/true.c" 2>/dev/null
+QEMU_OK=0
+command -v qemu-arm-static >/dev/null 2>&1 && qemu-arm-static "$W/arm/true.armv5" >/dev/null 2>&1 && QEMU_OK=1
 if [ $QEMU_OK = 0 ]; then
-  need "qemu-arm-static cannot run a static ARM binary here: the ARM legs (the image's probe, player, netd; hatch/stick/ledproto as compiled for the unit) did not run"
+  need "jog.arm to stacks.real (48 checks): qemu-arm-static cannot run a static ARM binary here: the ARM legs (the image's probe, player, netd; hatch/stick/ledproto as compiled for the unit) did not run"
 else
-  chk "ARMv5 jog_test, resample_test pass; JPEG decode bit-exact vs host" "qemu-arm-static '$W/arm/jog_test.armv5' | grep -q PASSED && qemu-arm-static '$W/arm/resample_test.armv5' | grep -q PASSED && qemu-arm-static '$W/arm/art_test.armv5' decode '$W/art/t_240x240_v1.jpg' '$W/aarm.ppm' >/dev/null && cmp -s '$W/aarm.ppm' '$W/art/t_240x240_v1.jpg.ppm'"
-  chk "ARMv5 mdj_probe (the one in the image) runs with 0 failures: the player's startup syscalls work under this kernel (the box's is older; WARN allowed for SCHED_FIFO)" "qemu-arm-static '$W/arm/mdj_probe.armv5' | grep -q 'done: 0 fail'"
-  chk "ARMv5 mdj_probe (the one in the image) on ONE CPU under qemu-arm (tests/probe_tick_test.py --arm): each check prints OK once (sched_fifo OK or WARN; on ARM a WARN on any kernel: below), 'done: 0 fail', no watchdog, and its ring_barrier line gives the ring's time ('in N ms', N at least 250 ms, half the 500 rounds' naps of 1 ms: elapsed time, not CPU time, and at most the run's own time); sent SIGALRM 0.25 s after its nanosleep line (the ring's 500 rounds take at least 0.5 s; 1.5 s in, the ring is over), its own handler prints the watchdog's line naming ring_barrier and 1 to 499 of 500 rounds done, then '== mdj_probe done: watchdog ==', and it exits 0 (qemu-user's sched_yield is the host's: the unit's is modelled on the host build only, in section 5); run once more under a seccomp filter on qemu that refuses each writable MAP_FIXED mmap of 2 MiB or more (how qemu maps a guest's anonymous memory into the 4 GiB it reserves for the guest, which no ulimit can bound; -s 1M), its malloc_2mb line FAILs, 'malloc(2097152) failed', every other check is as in the clean run, 'done: 1 fail', exit 0: the allocation is real in the build that ships, whose 12 MB line before it said OK there without allocating (Addendum 44 §1); and once more with qemu's log of the blocks it runs in the kernel's helper page and its -strace, in one log, where with qemu's default CPU (the TLS register present) musl's own code never goes: the probe links src/atomics_mt.c (Sander's decision, 2026-11-13) and its ring's handoff is the player's own acquire loads and release stores (Sander's decision at the ninth review's triage, 2026-11-13), so two threads call the kernel's compare-and-swap helper (0xffff0fc0) at least 500 times each, once a round (each release store, atomics_mt.c's exchange, loops on it; an acquire load calls it only when the word reads 0), the barrier helper (0xffff0fa0) never runs, as the player calls none, and it ends 'done: 0 fail'; and the first helper-page call after its last writable mmap2 of 2 MiB or more (malloc_2mb's) is the compare-and-swap, zig's allocator; the probe as found then, its ring's handoff __sync_synchronize, called the barrier helper 2000 times and the compare-and-swap once; linked with atomics.c a probe calls neither; and twice more with a seccomp filter on qemu that answers each sched_setscheduler without running it, as a kernel that grants SCHED_FIFO prio 50 and as one that refuses it, privilege or not here (Sander's decision, 2026-11-13: the sched_fifo line says what the probe knows, where it put its failed readback on qemu; zig's C library, musl, makes sched_getscheduler a stub that fails without a syscall, so the ARM probe cannot read the policy back and its line WARNs on any kernel, the unit's too): granted, under qemu's -strace (to a log, -D), its one sched_fifo line is 'WARN kernel accepted SCHED_FIFO prio 50; policy can't be read back (sched_getscheduler=-1: a stub in the C library)', the log has the request (policy 1, SCHED_FIFO) answered 0 and no sched_getscheduler call, and it ends 'done: 0 fail, 1 warn', exit 0; refused (EPERM), its one sched_fifo line is 'WARN denied (errno 1): the audio thread would run SCHED_OTHER — xruns possible under load', and it ends 'done: 0 fail, 1 warn', exit 0" "python3 -I tests/probe_tick_test.py --arm '$W/arm/mdj_probe.armv5' > '$W/ptick_arm.txt' 2>&1 && grep -qxF 'PROBE TICK TEST PASSED: 10 of 10 checks (--arm)' '$W/ptick_arm.txt'"
-  chk "ARMv5 mdj_probe (the one in the image) as an ARM926 under qemu-arm (QEMU_CPU=arm926: Sander's decision, 2026-11-13; tests/probe_tick_test.py --arm926), on ONE CPU: the unit's CPU, which has no TLS register, so musl takes the path it takes on the unit, the thread pointer through the kernel's helper page (0xffff0fe0) and its compare-and-swap and barrier from the page too, where with qemu's default CPU (every other ARM leg) it uses the TLS register and ARMv7's own instructions: each check prints OK once (sched_fifo OK or WARN), 'done: 0 fail', no watchdog, exit 0; and once more with qemu's log of the blocks it runs in the helper page, its uname line names an ARMv5 machine and the thread-pointer helper ran, and two threads call the compare-and-swap helper at least 500 times each, once a round, the ring's release stores, the player's own (Sander's decision at the ninth review's triage, 2026-11-13; musl's own locks call it too on this CPU, a few times a thread), the run ending 'done: 0 fail'. Not pinned, as the test's docstring lists word for word: qemu's ARM926 has VFP and the kernel helper page's version 5, where the unit has no VFP and 2.6.31's page is version 3, so VFP code or a call of a helper newer than version 3 (cmpxchg64 at 0xffff0f60) passes it; and the probe from before the ninth review's triage passes its first three checks too (coverage), its fourth, the compare-and-swap count, failing it" "python3 -I tests/probe_tick_test.py --arm926 '$W/arm/mdj_probe.armv5' > '$W/ptick_arm926.txt' 2>&1 && grep -qxF 'PROBE TICK TEST PASSED: 4 of 4 checks (--arm926)' '$W/ptick_arm926.txt'"
-  chk "ARMv5 mysetting_test passes" "(cd tests && qemu-arm-static '$W/arm/mysetting_test.armv5') | grep -q '^PASSED'"
-  chk "ARMv5 hatch_test and stick_test pass (the hand-over gesture, the button polarity and the stick walk, as compiled for the unit)" "qemu-arm-static '$W/arm/hatch_test.armv5' | grep -q 'ALL HATCH TESTS PASSED' && qemu-arm-static '$W/arm/stick_test.armv5' | grep -qx 'ALL STICK TESTS PASSED: 0 failure(s)'"
-  chk "ARMv5 ledproto_test passes (the records the unit will see, little-endian masks, mux = 1)" "TMPDIR='$W' qemu-arm-static '$W/arm/ledproto_test.armv5' | grep -q 'ALL LED PROTOCOL TESTS PASSED'"
-  chk "ARMv5 audio_safety_test passes (the mirror's PREPARE order and the crash handler as compiled for the unit; the signals delivered by qemu-user)" "qemu-arm-static '$W/arm/audio_safety_test.armv5' > '$W/arm/audio_safety_test.out' && grep -q '^PASSED' '$W/arm/audio_safety_test.out'"
-  chk "ARMv5 display_safety_test passes (the pan, the console escapes and the two buffers' sequence as compiled for the unit, since test player 5 the refresh measured at the start and the main loop's frames, since test player 5.1 judged by Sander's rule, DECISIONS Q136; a pty under qemu-user)" "TMPDIR='$W' qemu-arm-static '$W/arm/display_safety_test.armv5' > '$W/arm/display_safety_test.out' && grep -q '^PASSED' '$W/arm/display_safety_test.out'"
-  chk "ARMv5 ladder_test passes (the ladder decode as compiled for the unit)" "TMPDIR='$W' qemu-arm-static '$W/arm/ladder_test.armv5' > '$W/arm/ladder_test.out' && grep -q '^PASSED' '$W/arm/ladder_test.out'"
-  chk "ARMv5 mdj_input_test, the one in the image, fed the same records under qemu (Addendum 58 review F23: a line a press, the record when it changes)" "python3 -I tests/input_tool_check.py '$W' qemu-arm-static '$W/arm/mdj_input_test.armv5' > '$W/arm/input_tool.out' && grep -q '^PASSED' '$W/arm/input_tool.out'"
-  chk "ARMv5 mdj_netd (the one in the image) passes netd_test: file service, log stream, beacon, framebuffer SHOT, RESTART answer as the host build does" "python3 -I tests/netd_test.py '$W/mdj_netd' --arm '$W/arm/mdj_netd.armv5' | grep -q 'ALL NETD TESTS PASSED'"
-  chk "ARMv5 src_test: WAV/AIFF matrix + FLAC/AIFF pairs bit-exact (dr_flac integer path, big-endian readers)" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/src_test.armv5' tests/src_test.c $MAD src/atomics_mt.c && TMPDIR='$W' qemu-arm-static '$W/arm/src_test.armv5' | grep -q 'ALL SRC TESTS PASSED' && qemu-arm-static '$W/arm/src_test.armv5' tests/testdata/synth_src.flac tests/testdata/synth_src.wav tests/testdata/synth_src24.aiff tests/testdata/synth_src.wav | grep -q 'SRC PAIR TESTS PASSED'"
-  chk "ARMv5 sync_test, link_test, prolink_test, plnet_test, lib_test and outclock_test pass (the sync arithmetic, the LINK and Pro DJ Link sockets, the beat thread, the library and the output clock as compiled for the unit; plnet_test's times printed, not checked, under emulation, whose qemu-user has no receive-time option)" "qemu-arm-static '$W/arm/outclock_test.armv5' | grep -q '^PASSED' && qemu-arm-static '$W/arm/sync_test.armv5' | grep -q '^PASSED' && rm -rf '$W/lta' && mkdir -p '$W/lta' && timeout 240 qemu-arm-static '$W/arm/link_test.armv5' '$W/lta' | grep -q '^PASSED' && qemu-arm-static '$W/arm/prolink_test.armv5' | grep -q '^PASSED' && qemu-arm-static '$W/arm/plnet_test.armv5' --no-timing | grep -q '^PASSED' && TMPDIR='$W' qemu-arm-static '$W/arm/lib_test.armv5' '$PDB' | grep -q '^PASSED'"
-  chk "ARMv5 beatclaim_test (Addendum 58 review F17): the claim word as compiled for the unit — a compare-and-swap and an exchange through src/atomics_mt.c's __kuser_cmpxchg helpers — the outcomes checked (the times not, under emulation)" "$ARM -Isrc -o '$W/arm/beatclaim_test.armv5' tests/beatclaim_test.c src/atomics_mt.c && qemu-arm-static '$W/arm/beatclaim_test.armv5' --no-timing > '$W/arm/beatclaim_test.out' && grep -q '^PASSED' '$W/arm/beatclaim_test.out'"
-  chk "ARMv5 beatwait_test, decprio_test, rotary_test and transport_test as compiled for the unit (test player 4, FINDINGS Addendum 75): the beat thread's waits (the CPU and the counts checked, the beats' times printed, not checked, under emulation), the decoder's two levels on one CPU (its threads emulated: their shares are the host's scheduler's; decprio_test's 55 checks pinned since release A60's review, its low L4), the knob, the deck" "$ARM -Isrc -o '$W/arm/beatwait_test.armv5' tests/beatwait_test.c src/atomics_mt.c && qemu-arm-static '$W/arm/beatwait_test.armv5' --no-timing > '$W/arm/beatwait_test.out' && grep -q '^PASSED' '$W/arm/beatwait_test.out' && $ARM -Isrc -o '$W/arm/decprio_test.armv5' tests/decprio_test.c src/atomics_mt.c && qemu-arm-static '$W/arm/decprio_test.armv5' > '$W/arm/decprio_test.out' && grep -q '^PASSED' '$W/arm/decprio_test.out' && [ \$(grep -c '^  ok' '$W/arm/decprio_test.out') = 55 ] && $ARM -Isrc -o '$W/arm/rotary_test.armv5' tests/rotary_test.c src/atomics_mt.c && qemu-arm-static '$W/arm/rotary_test.armv5' > '$W/arm/rotary_test.out' && grep -q '^PASSED' '$W/arm/rotary_test.out' && $ARM -Isrc -o '$W/arm/transport_test.armv5' tests/transport_test.c src/atomics_mt.c -lm && qemu-arm-static '$W/arm/transport_test.armv5' > '$W/arm/transport_test.out' && grep -q '^TRANSPORT TEST PASSED' '$W/arm/transport_test.out'"
-  chk "ARMv5 mdj_player (the one in the image): test player 4's deck fixes through the sim under qemu-arm (FINDINGS Addendum 75; sim_transport.txt + transport_check.py as in section 5): the same checks, KEYLOCK off's landing on the frame being heard and its sound against the track's ARM decode (FPM_ARM: mp3dump built for the unit, as the self-check leg below decodes it) included (DECISIONS Q132)" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mp3dump.armv5' '$W/mp3dump.c' $MAD src/atomics_mt.c && qemu-arm-static '$W/arm/mp3dump.armv5' tests/testdata/synth_caseD_lame.mp3 '$W/refARM.raw' && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --shots '$W' --sim '$W/transportA.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transportA.out' 2>&1 && python3 -I tests/transport_check.py '$W/transportA.out' '$W/transportA.raw' '$W/refARM.raw' > '$W/transportA_check.out' && grep -q '^PASSED' '$W/transportA_check.out'"
-  chk "ARMv5 mdj_player (the one in the image): test player 5's slip changes through the sim under qemu-arm (FINDINGS Addendum 76 §2, §3; sim_transport.txt + transport_check.py as in section 5): its four new checks (the fourth since §19: PLAY in phase with SYNC carrying the slip that PLAY started)" "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transportA_check.out') = 4 ]"
-  chk "ARMv5 keylock_test as compiled for the unit (test player 5, FINDINGS Addendum 76 §1; tests/keylock_test.armv5 of section 2, under qemu-arm): at 1.08 the duration and the pitch and the two-tone pins of Sander's decision of 2026-11-21, DECISIONS Q131, at 1.08 (the whole output on the two tones SoundTouch 2.4.1's own, bit for bit, and the splice measure at its measured level; since Build C, FINDINGS Addendum 76 §19: the run printed them, the leg read only the duration and the pitch), from the ARM926's own arithmetic, the four checks of the tempo, none failing, its [1] to [6] (19 checks: candidate B's hashes from the ARM926's own arithmetic, the spread the same as the library's order, a period's share, the read positions, the KEY SHIFT's extremes and tempo moves, the square root) and the identity at 1.0, as on the host; since release A59 (FINDINGS Addendum 82 §2: test player 5's Build C check planted a wrong pin at a ratio other than 1.08, and this leg passed it) also the splice test's eight ratios (splice), as the host's and the 32-bit legs run them: each ratio's length and hash SoundTouch 2.4.1's own and its measured level, the duration, the pitch, the identity at 1.0 (about 55 s under qemu)" "qemu-arm-static '$W/arm/keylock_test.armv5' > '$W/arm/kl.out'; sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/arm/kl.out' > '$W/arm/kl16.txt'; sed -n '1,/^KEYLOCK \[1\] to \[6\] (/p' '$W/arm/kl.out' > '$W/arm/kl0.txt'; [ \$(grep -c '^  ok' '$W/arm/kl16.txt') = 19 ] && ! grep -q 'FAIL' '$W/arm/kl16.txt' && grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/arm/kl16.txt' && grep -q '^  ok   duration error' '$W/arm/kl0.txt' && grep -q '^  ok   output pitch 440' '$W/arm/kl0.txt' && grep -q '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/arm/kl0.txt' && grep -q '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/arm/kl0.txt' && [ \$(grep -c '^  ok' '$W/arm/kl0.txt') = 4 ] && ! grep -q 'FAIL' '$W/arm/kl0.txt' && qemu-arm-static '$W/arm/keylock_test.armv5' 1.0 | grep -q '^KEYLOCK TEST PASSED' && qemu-arm-static '$W/arm/keylock_test.armv5' splice > '$W/arm/kl_splice.out' && [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/arm/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/arm/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   duration error' '$W/arm/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   output pitch' '$W/arm/kl_splice.out') = 8 ] && [ \$(grep -c '^  ok   identity SNR' '$W/arm/kl_splice.out') = 1 ] && [ \$(grep -c '^  ok' '$W/arm/kl_splice.out') = 33 ] && ! grep -q 'FAIL' '$W/arm/kl_splice.out' && grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/arm/kl_splice.out' && grep -q '^KEYLOCK TEST PASSED\$' '$W/arm/kl_splice.out'"
-  chk "ARMv5 atomics_test (Addendum 55): the player's __sync helpers (src/atomics_mt.c, on the kernel's __kuser_cmpxchg) are atomic — 4 threads running in parallel under qemu-arm, 200000 rounds each: no increment lost by fetch-and-add or by 1-, 2- or 4-byte compare-and-swap loops (each thread on its own byte or half of a shared word), exchanges conserve their tokens, a byte spinlock keeps a plain counter exact, acquire/release records never read torn (every read checked, one made before the writer's first round too: since release A60 the record starts whole, as its seq of 0 says, where it started all zero and a reader that ran first counted it as torn, a failure by chance under host load: test player 6f2's last check, its low L4, FINDINGS Addendum 87 §2), malloc/free from every thread keeps every block intact; and from one thread, 1- and 2-byte values arriving with their register's upper bits set (0xff as 0xffffffff, 0xff + 1 as 0x100, signed bytes) compare, store and come back right" "timeout 300 qemu-arm-static '$W/arm/atomics_test.armv5' | grep -q 'ALL ATOMICS TESTS PASSED'"
-  chk "ARMv5 rq_table_test (Addendum 55): the requantization table as the unit computes it (software doubles) == rq_table.dat, all 8207 entries" "qemu-arm-static '$W/arm/rq_table_test.armv5' | grep -q 'ALL RQ TABLE TESTS PASSED'"
-  chk "ARMv5 crc_table_test: the CRC tables as the unit computes them == tests/crc_tables.dat" "qemu-arm-static '$W/arm/crc_table_test.armv5' | grep -q 'ALL CRC TABLE TESTS PASSED'"
-  chk "ARMv5 sinc_table_test: the sinc banks as the unit makes them at start-up == src/mdj_sinc_table.h, all 5200 entries" "qemu-arm-static '$W/arm/sinc_table_test.armv5' | grep -q 'ALL SINC TABLE TESTS PASSED'"
-  chk "ARMv5 bigfont_test: the trimmed big font as compiled for the unit" "qemu-arm-static '$W/arm/bigfont_test.armv5' | grep -q '^PASSED: 0 failure'"
-  chk "ARMv5 scratch_test passes (the integer scratch controller on the target's arithmetic)" "qemu-arm-static '$W/arm/scratch_test.armv5' | grep -q '^PASSED'"
-  chk "ARMv5 deck_test, cues_test, stream_test pass" "CUE_EXT='$EXT' qemu-arm-static '$W/arm/deck_test.armv5' | grep -q 'ALL DECK TESTS PASSED' && qemu-arm-static '$W/arm/cues_test.armv5' '$W/cues' '$DAT' '$EXT' | grep -q PASSED && qemu-arm-static '$W/arm/stream_test.armv5' tests/testdata/synth_caseD_lame.mp3 8 3 | grep -q PASSED"
-  chk "ARMv5 mdj_player (the one in the image) sim self-checks against the ARM libmad decode (FPM_ARM differs from x86 by <= 1 LSB), jog frames == host" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mp3dump.armv5' '$W/mp3dump.c' $MAD src/atomics_mt.c && qemu-arm-static '$W/arm/mp3dump.armv5' tests/testdata/synth_caseD_lame.mp3 '$W/refARM.raw' && MDJ_SIM_REF='$W/refARM.raw' qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simARM.raw' tests/testdata/sim_session.txt --shots '$W' --jog '$W/jogARM.bin' 0x01 $T3 2>&1 | grep -q 'self-check ok' && cmp -s '$W/jogARM.bin' '$W/jog_frames.bin'"
-  chk "thread stacks (Addendum 54, tests/stack_paint.h): the player as compiled for the unit with every stack painted, under qemu-arm, the MP3 session — the deepest use stays under half of MDJ_THREAD_STACK (131072 B); the sim's main thread runs the track load, the decoder and the render, so it bounds the decoder and audio threads" "$PLAYER_ARM_C -DHAVE_CONFIG_H -Isrc/mp3 -include tests/stack_paint.h -c -o '$W/pstk.o' src/mdj_player.c && $PLAYER_ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/player_stk.armv5' '$W/pstk.o' $MAD src/atomics_mt.c -lpthread && qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk1.raw' tests/testdata/sim_session.txt --shots '$W' $T3 > '$W/stk1.log' 2>&1 && grep -q '^loaded tests/testdata/synth_caseD_lame.mp3: MP3' '$W/stk1.log' && grep '^stack:' '$W/stk1.log' > '$W/stk1.txt' && [ \$(wc -l < '$W/stk1.txt') = 1 ] && awk '{for(i=1;i<NF;i++) if(\$(i+1)~/^B,?\$/&&\$i+0>131072) bad=1} END{exit bad}' '$W/stk1.txt' && [ \$(sed -n 's/^stack: main \([0-9]*\) B.*/\1/p' '$W/stk1.txt') -gt 16384 ]"
+  chk jog.arm "jog_test, resample_test and the JPEG decode as compiled for the unit" \
+    "qemu-arm-static '$W/arm/jog_test.armv5' | kept | grep -q PASSED &&
+     qemu-arm-static '$W/arm/resample_test.armv5' | kept | grep -q PASSED &&
+     qemu-arm-static '$W/arm/art_test.armv5' decode '$W/art/t_240x240_v1.jpg' '$W/aarm.ppm' >/dev/null &&
+     cmp -s '$W/aarm.ppm' '$W/art/t_240x240_v1.jpg.ppm'"
+  chk probe.arm "the image's mdj_probe runs with 0 failures" \
+    "qemu-arm-static '$W/arm/mdj_probe.armv5' | kept | grep -q 'done: 0 fail'"
+  chk probe.arm_one_cpu "the image's mdj_probe on one CPU" \
+    "python3 -I tests/probe_tick_test.py --arm '$W/arm/mdj_probe.armv5' > '$W/ptick_arm.txt' 2>&1 &&
+     grep -qxF 'PROBE TICK TEST PASSED: 10 of 10 checks (--arm)' '$W/ptick_arm.txt'"
+  chk probe.arm926 "the image's mdj_probe as an ARM926 on one CPU" \
+    "python3 -I tests/probe_tick_test.py --arm926 '$W/arm/mdj_probe.armv5' > '$W/ptick_arm926.txt' 2>&1 &&
+     grep -qxF 'PROBE TICK TEST PASSED: 4 of 4 checks (--arm926)' '$W/ptick_arm926.txt'"
+  chk mysetting.arm "mysetting_test as compiled for the unit" \
+    "(cd tests && qemu-arm-static '$W/arm/mysetting_test.armv5') | kept | grep -q '^PASSED'"
+  # has to have: root
+  chk hatch.arm "hatch_test and stick_test as compiled for the unit" \
+    "qemu-arm-static '$W/arm/hatch_test.armv5' | kept | grep -q 'ALL HATCH TESTS PASSED' &&
+     qemu-arm-static '$W/arm/stick_test.armv5' | kept | grep -qx 'ALL STICK TESTS PASSED: 0 failure(s)'"
+  chk ledproto.arm "ledproto_test as compiled for the unit" \
+    "TMPDIR='$W' qemu-arm-static '$W/arm/ledproto_test.armv5' | kept | grep -q 'ALL LED PROTOCOL TESTS PASSED'"
+  chk audio_safety.arm "audio_safety_test as compiled for the unit" \
+    "qemu-arm-static '$W/arm/audio_safety_test.armv5' > '$W/arm/audio_safety_test.out' &&
+     grep -q '^PASSED' '$W/arm/audio_safety_test.out'"
+  chk display_safety.arm "display_safety_test as compiled for the unit" \
+    "TMPDIR='$W' qemu-arm-static '$W/arm/display_safety_test.armv5' > '$W/arm/display_safety_test.out' &&
+     grep -q '^PASSED' '$W/arm/display_safety_test.out'"
+  chk ladder.arm "ladder_test as compiled for the unit" \
+    "TMPDIR='$W' qemu-arm-static '$W/arm/ladder_test.armv5' > '$W/arm/ladder_test.out' &&
+     grep -q '^PASSED' '$W/arm/ladder_test.out'"
+  chk input_tool.arm "the image's mdj_input_test, fed the same records" \
+    "python3 -I tests/input_tool_check.py '$W' qemu-arm-static '$W/arm/mdj_input_test.armv5' > '$W/arm/input_tool.out' &&
+     grep -q '^PASSED' '$W/arm/input_tool.out'"
+  chk netd.arm "the image's mdj_netd answers as the host build does" \
+    "python3 -I tests/netd_test.py '$W/mdj_netd' --arm '$W/arm/mdj_netd.armv5' | kept | grep -q 'ALL NETD TESTS PASSED'"
+  chk src.arm "src_test as compiled for the unit" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/src_test.armv5' tests/src_test.c $MAD src/atomics_mt.c &&
+     TMPDIR='$W' qemu-arm-static '$W/arm/src_test.armv5' | kept | grep -q 'ALL SRC TESTS PASSED' &&
+     qemu-arm-static '$W/arm/src_test.armv5' tests/testdata/synth_src.flac tests/testdata/synth_src.wav tests/testdata/synth_src24.aiff tests/testdata/synth_src.wav | kept | grep -q 'SRC PAIR TESTS PASSED'"
+  chk sync_link.arm "sync, link, prolink, plnet, lib and outclock tests as compiled for the unit" \
+    "qemu-arm-static '$W/arm/outclock_test.armv5' | kept | grep -q '^PASSED' &&
+     qemu-arm-static '$W/arm/sync_test.armv5' | kept | grep -q '^PASSED' &&
+     rm -rf '$W/lta' &&
+     mkdir -p '$W/lta' &&
+     timeout 240 qemu-arm-static '$W/arm/link_test.armv5' '$W/lta' | kept | grep -q '^PASSED' &&
+     qemu-arm-static '$W/arm/prolink_test.armv5' | kept | grep -q '^PASSED' &&
+     qemu-arm-static '$W/arm/plnet_test.armv5' --no-timing | kept | grep -q '^PASSED' &&
+     TMPDIR='$W' qemu-arm-static '$W/arm/lib_test.armv5' '$PDB' | kept | grep -q '^PASSED'"
+  chk beatclaim.arm "beatclaim_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/beatclaim_test.armv5' tests/beatclaim_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/beatclaim_test.armv5' > '$W/arm/beatclaim_test.out' &&
+     grep -q '^PASSED' '$W/arm/beatclaim_test.out'"
+  chk transport.arm "beatwait, decprio, rotary and transport tests as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/beatwait_test.armv5' tests/beatwait_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/beatwait_test.armv5' --no-timing > '$W/arm/beatwait_test.out' &&
+     grep -q '^PASSED' '$W/arm/beatwait_test.out' &&
+     $ARM -Isrc -o '$W/arm/decprio_test.armv5' tests/decprio_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/decprio_test.armv5' > '$W/arm/decprio_test.out' &&
+     grep -q '^PASSED' '$W/arm/decprio_test.out' &&
+     [ \$(grep -c '^  ok' '$W/arm/decprio_test.out') = 29 ] &&
+     $ARM -Isrc -o '$W/arm/rotary_test.armv5' tests/rotary_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/rotary_test.armv5' > '$W/arm/rotary_test.out' &&
+     grep -q '^PASSED' '$W/arm/rotary_test.out' &&
+     $ARM -Isrc -o '$W/arm/transport_test.armv5' tests/transport_test.c src/atomics_mt.c -lm &&
+     qemu-arm-static '$W/arm/transport_test.armv5' > '$W/arm/transport_test.out' &&
+     grep -q '^TRANSPORT TEST PASSED' '$W/arm/transport_test.out'"
+  if nice_room; then
+    # needs: transport.arm
+    chk decprio.shares_arm "the decoder's share of a processor, as compiled for the unit" "decprio_shares qemu-arm-static '$W/arm/decprio_test.armv5'"
+  else need "decprio.shares_arm: the decoder's share of a processor, as compiled for the unit: start the run without nice, or with 9 at most (its two levels stand ten nice values apart); this one has $(nice)"; fi
+  chk transport.sim_arm "test player 4's session through the image's player" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mp3dump.armv5' '$W/mp3dump.c' $MAD src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/mp3dump.armv5' tests/testdata/synth_caseD_lame.mp3 '$W/refARM.raw' &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --shots '$W' --sim '$W/transportA.raw' tests/testdata/sim_transport.txt --unit 0x0d $T3 > '$W/transportA.out' 2>&1 &&
+     python3 -I tests/transport_check.py '$W/transportA.out' '$W/transportA.raw' '$W/refARM.raw' > '$W/transportA_check.out' &&
+     grep -q '^PASSED' '$W/transportA_check.out'"
+  chk transport.sim_slip_arm "the slip rules of test player 5 through the image's player" \
+    "[ \$(grep -c '^  ok   CDJ mode (VINYL pressed), SLIP on, PLAY/PAUSE: a plain pause\\|^  ok   VINYL mode again, PLAY/PAUSE: the SLIP PAUSE as before\\|^  ok   CDJ mode, a plain pause, a 1-beat loop set on it\\|^  ok   SYNC to player 2 on a plain pause in CDJ mode, a 1-beat loop set on it, PLAY: in phase' '$W/transportA_check.out') = 4 ]"
+  chk keylock.arm "keylock_test as compiled for the unit" \
+    "qemu-arm-static '$W/arm/keylock_test.armv5' > '$W/arm/kl.out';
+     sed -n '/^KEYLOCK \[1\] to \[6\] (/,/^KEYLOCK \[1\] to \[6\]: /p' '$W/arm/kl.out' > '$W/arm/kl16.txt';
+     sed -n '1,/^KEYLOCK \[1\] to \[6\] (/p' '$W/arm/kl.out' > '$W/arm/kl0.txt';
+     [ \$(grep -c '^  ok' '$W/arm/kl16.txt') = 19 ] &&
+     ! grep -q 'FAIL' '$W/arm/kl16.txt' &&
+     grep -q '^KEYLOCK \[1\] to \[6\]: 0 failure(s)\$' '$W/arm/kl16.txt' &&
+     grep -q '^  ok   duration error' '$W/arm/kl0.txt' &&
+     grep -q '^  ok   output pitch 440' '$W/arm/kl0.txt' &&
+     grep -q '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/arm/kl0.txt' &&
+     grep -q '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/arm/kl0.txt' &&
+     [ \$(grep -c '^  ok' '$W/arm/kl0.txt') = 4 ] &&
+     ! grep -q 'FAIL' '$W/arm/kl0.txt' &&
+     qemu-arm-static '$W/arm/keylock_test.armv5' 1.0 | kept | grep -q '^KEYLOCK TEST PASSED' &&
+     qemu-arm-static '$W/arm/keylock_test.armv5' splice > '$W/arm/kl_splice.out' &&
+     [ \$(grep -c '^  ok   the two tones out bit for bit as SoundTouch 2.4.1 gives them: ' '$W/arm/kl_splice.out') = 8 ] &&
+     [ \$(grep -c '^  ok   splice artefacts: worst 0.5 s block SNR .* at its measured level (>= ' '$W/arm/kl_splice.out') = 8 ] &&
+     [ \$(grep -c '^  ok   duration error' '$W/arm/kl_splice.out') = 8 ] &&
+     [ \$(grep -c '^  ok   output pitch' '$W/arm/kl_splice.out') = 8 ] &&
+     [ \$(grep -c '^  ok   identity SNR' '$W/arm/kl_splice.out') = 1 ] &&
+     [ \$(grep -c '^  ok' '$W/arm/kl_splice.out') = 33 ] &&
+     ! grep -q 'FAIL' '$W/arm/kl_splice.out' &&
+     grep -q '^KEYLOCK SPLICE: 8 ratios, 0 failure(s)\$' '$W/arm/kl_splice.out' &&
+     grep -q '^KEYLOCK TEST PASSED\$' '$W/arm/kl_splice.out'"
+  chk atomics.arm "the player's __sync helpers are atomic" \
+    "timeout 300 qemu-arm-static '$W/arm/atomics_test.armv5' | kept | grep -q 'ALL ATOMICS TESTS PASSED'"
+  chk rq_table.arm "the requantization table as the unit computes it" \
+    "qemu-arm-static '$W/arm/rq_table_test.armv5' | kept | grep -q 'ALL RQ TABLE TESTS PASSED'"
+  chk crc_table.arm "the CRC tables as the unit computes them" \
+    "qemu-arm-static '$W/arm/crc_table_test.armv5' | kept | grep -q 'ALL CRC TABLE TESTS PASSED'"
+  chk sinc_table.arm "the sinc banks as the unit makes them" \
+    "qemu-arm-static '$W/arm/sinc_table_test.armv5' | kept | grep -q 'ALL SINC TABLE TESTS PASSED'"
+  chk bigfont.arm "bigfont_test as compiled for the unit" \
+    "qemu-arm-static '$W/arm/bigfont_test.armv5' | kept | grep -q '^PASSED: 0 failure'"
+  chk scratch.arm "scratch_test as compiled for the unit" \
+    "qemu-arm-static '$W/arm/scratch_test.armv5' | kept | grep -q '^PASSED'"
+  chk thread_stack.arm "thread_stack_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/thread_stack_test.armv5' tests/thread_stack_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/thread_stack_test.armv5' > '$W/arm/thread_stack.txt' &&
+     grep -qx 'THREAD STACK TEST PASSED' '$W/arm/thread_stack.txt'"
+  chk mad_layers.arm "mad_layers_test as compiled for the unit" \
+    "mkdir -p '$W/mad_layers' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mad_layers_test.armv5' tests/mad_layers_test.c $MAD src/atomics_mt.c -lm &&
+     qemu-arm-static '$W/arm/mad_layers_test.armv5' '$W/mad_layers' > '$W/arm/mad_layers.txt' &&
+     grep -qx 'ALL MAD LAYER TESTS PASSED' '$W/arm/mad_layers.txt'"
+  chk deck.arm "deck_test, cues_test and stream_test as compiled for the unit" \
+    "CUE_EXT='$EXT' qemu-arm-static '$W/arm/deck_test.armv5' | kept | grep -q 'ALL DECK TESTS PASSED' &&
+     qemu-arm-static '$W/arm/cues_test.armv5' '$W/cues' '$DAT' '$EXT' | kept | grep -q PASSED &&
+     qemu-arm-static '$W/arm/stream_test.armv5' tests/testdata/synth_caseD_lame.mp3 8 3 | kept | grep -q PASSED"
+  chk player.arm "the image's player checks itself against the ARM decode" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mp3dump.armv5' '$W/mp3dump.c' $MAD src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/mp3dump.armv5' tests/testdata/synth_caseD_lame.mp3 '$W/refARM.raw' &&
+     MDJ_SIM_REF='$W/refARM.raw' qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simARM.raw' tests/testdata/sim_session.txt --shots '$W' --jog '$W/jogARM.bin' 0x01 $T3 2>&1 | kept | grep -q 'self-check ok' &&
+     cmp -s '$W/jogARM.bin' '$W/jog_frames.bin'"
+  chk stacks.mp3 "the threads' stacks in the MP3 session stay under half" \
+    "$PLAYER_ARM_C -DHAVE_CONFIG_H -Isrc/mp3 -include tests/stack_paint.h -c -o '$W/pstk.o' src/mdj_player.c &&
+     $PLAYER_ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/player_stk.armv5' '$W/pstk.o' $MAD src/atomics_mt.c -lpthread &&
+     qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk1.raw' tests/testdata/sim_session.txt --shots '$W' $T3 > '$W/stk1.log' 2>&1 &&
+     grep -q '^loaded tests/testdata/synth_caseD_lame.mp3: MP3' '$W/stk1.log' &&
+     grep '^stack:' '$W/stk1.log' > '$W/stk1.txt' &&
+     [ \$(wc -l < '$W/stk1.txt') = 1 ] &&
+     awk '{for(i=1;i<NF;i++) if(\$(i+1)~/^B,?\$/&&\$i+0>131072) bad=1} END{exit bad}' '$W/stk1.txt' &&
+     [ \$(sed -n 's/^stack: main \([0-9]*\) B.*/\1/p' '$W/stk1.txt') -gt 16384 ]"
   sed 's/^/        /' "$W/stk1.txt" 2>/dev/null
-  chk "thread stacks (Addendum 55): the Pro DJ Link beat thread as compiled for the unit, painted (tests/stack_paint.h), under qemu-arm through plnet_test's posts, cancels and burst — under half of MDJ_THREAD_STACK" "$ARM -Isrc -include tests/stack_paint.h -o '$W/arm/plnet_stk.armv5' tests/plnet_test.c src/atomics_mt.c && qemu-arm-static '$W/arm/plnet_stk.armv5' --no-timing > '$W/stk5.log' 2>&1 && grep -q '^PASSED' '$W/stk5.log' && grep '^stack:' '$W/stk5.log' > '$W/stk5.txt' && grep -q 'mdj_plnet_beat_thread#' '$W/stk5.txt' && awk '{for(i=1;i<NF;i++) if(\$(i+1)~/^B,?\$/&&\$i+0>131072) bad=1} END{exit bad}' '$W/stk5.txt'"
+  chk stacks.save "a save's stack stays under half" \
+    "rm -rf '$W/stk6' &&
+     mkdir -p '$W/stk6' &&
+     $PLAYER_ARM_C -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -include tests/stack_paint.h -c -o '$W/pstk6.o' tests/savesync_test.c &&
+     $PLAYER_ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/savesync_stk.armv5' '$W/pstk6.o' $MAD src/atomics_mt.c -lpthread &&
+     qemu-arm-static '$W/arm/savesync_stk.armv5' '$W/stk6' master > '$W/stk6.log' 2>&1 &&
+     grep -q '^PASSED' '$W/stk6.log' &&
+     grep '^stack:' '$W/stk6/savesync.log' > '$W/stk6.txt' &&
+     [ \$(sed -n 's/.*app_save_job#[0-9]* \([0-9]*\) B.*/\1/p' '$W/stk6.txt') -gt 16384 ] &&
+     awk '{for(i=1;i<NF;i++) if(\$(i+1)~/^B,?\$/&&\$i+0>131072) bad=1} END{exit bad}' '$W/stk6.txt'"
+  sed 's/^/        /' "$W/stk6.txt" 2>/dev/null
+  chk stacks.beat_thread "the beat thread's stack stays under half" \
+    "$ARM -Isrc -include tests/stack_paint.h -o '$W/arm/plnet_stk.armv5' tests/plnet_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/plnet_stk.armv5' --no-timing > '$W/stk5.log' 2>&1 &&
+     grep -q '^PASSED' '$W/stk5.log' &&
+     grep '^stack:' '$W/stk5.log' > '$W/stk5.txt' &&
+     grep -q 'mdj_plnet_beat_thread#' '$W/stk5.txt' &&
+     awk '{for(i=1;i<NF;i++) if(\$(i+1)~/^B,?\$/&&\$i+0>131072) bad=1} END{exit bad}' '$W/stk5.txt'"
   sed 's/^/        /' "$W/stk5.txt" 2>/dev/null
   if [ -n "${MDJ_REAL:-}" ] && [ -n "$RB" ]; then
     RL="$(readlink -f "$MDJ_REAL")"
-    chk "ARMv5 player: the real-track session self-checks against the ARM decode; ARM mp3seek_test passes" "qemu-arm-static '$W/arm/mp3dump.armv5' '$RB.mp3' '$W/tbARM.raw' && MDJ_SIM_REF='$W/tbARM.raw' qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simRA.raw' tests/testdata/sim_real.txt --shots '$W' --track '$RB.mp3' '$RB.DAT' '$RB.EXT' 2>&1 | grep -q 'self-check ok' && $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mp3seek.armv5' tests/mp3seek_test.c $MAD src/atomics_mt.c && qemu-arm-static '$W/arm/mp3seek.armv5' '$RB.mp3' | grep -q PASSED"
-    chk "the MDJ-900's buttons and BROWSE_DIR=/JOG_DIR= as compiled for the unit (test player part B: the player of the image under qemu-arm, tests/testdata/sim_900.txt + tests/mdj900_check.py, sim_dirs.txt and sim_dirs_rev.txt): the same checks; with BROWSE_DIR=1 and JOG_DIR=-1 (test player C: BROWSE reversed by default on the MDJ-900) the session sounds and looks as the reversed one without them (the ARM decode's own audio: FPM_ARM differs from x86's)" "rm -rf '$W/stick900A' && cp -a '$RL/stick' '$W/stick900A' && python3 -I tests/mdj900_check.py --prepare '$W/stick900A' '$RL/stick' && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/sim900A.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick900A' > '$W/sim900A.out' 2>&1 && python3 -I tests/mdj900_check.py '$W/sim900A.out' '$W/stick900A/MDJ/mdj_settings.txt' && rm -rf '$W/stickDA0' '$W/stickDA1' && mkdir -p '$W/dirsA0' '$W/dirsA1' '$W/dirsA2' && cp -a '$RL/stick' '$W/stickDA0' && cp -a '$RL/stick' '$W/stickDA1' && printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickDA1/MDJ_KEYMAP.txt' && qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/dirsA0/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirsA0' --unit 0x0d --stick '$W/stickDA0' > '$W/dirsA0/log' 2>&1 && qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/dirsA1/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirsA1' --unit 0x0d --stick '$W/stickDA1' > '$W/dirsA1/log' 2>&1 && qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/dirsA2/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirsA2' --unit 0x0d --stick '$W/stickDA0' > '$W/dirsA2/log' 2>&1 && grep -q 'keymap overrides: 2;' '$W/dirsA1/log' && cmp '$W/dirsA1/a.raw' '$W/dirsA2/a.raw' && cmp '$W/dirsA1/dirs.ppm' '$W/dirsA2/dirs.ppm' && ! cmp -s '$W/dirsA0/a.raw' '$W/dirsA1/a.raw' && ! cmp -s '$W/dirsA0/dirs.ppm' '$W/dirsA1/dirs.ppm'"
-    chk "the BROWSE knob's false counts as compiled for the unit (test player 4, FINDINGS Addendum 75; the player of the image under qemu-arm, sim_rotary.txt and sim_rotary_clean.txt as in section 6): the same shots as there" "rm -rf '$W/stickRA' && mkdir -p '$W/rotA' && cp -a '$RL/stick' '$W/stickRA' && qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/rotA/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rotA' --unit 0x0d --stick '$W/stickRA' > '$W/rotA/log' 2>&1 && cmp '$W/rotA/rot_b.ppm' '$W/rot1/rot_b.ppm' && cmp '$W/rotA/rot_a.ppm' '$W/rot1/rot_a.ppm'"
-    chk "the screen's copy and the MDJ-900's LEDs as compiled for the unit (test player C: the player of the image under qemu-arm, sim_frames.txt + frames_check.py, sim_leds.txt + leds_check.py): the same checks — after every flip the model of fb0 holds the frame, the ARM copy's spans and its turn — and the same LEDs" "rm -rf '$W/stickFRA' && cp -a '$RL/stick' '$W/stickFRA' && MDJ_SIM_FPS=25 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simFRA.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFRA' > '$W/framesA.out' 2>&1 && python3 -I tests/frames_check.py '$W/framesA.out' | grep -q '^PASSED' && rm -rf '$W/stickLEA' '$W/servedLEA' && cp -a '$RL/stick' '$W/stickLEA' && cp -a '$RL/stick' '$W/servedLEA' && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simLEA.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLEA' --link-serve '$W/servedLEA' 27224 --link-peer 27224 > '$W/ledsA.out' 2>&1 && python3 -I tests/leds_check.py '$W/ledsA.out' | grep -q '^PASSED' && [ \"\$(grep '^sim: leds ' '$W/ledsA.out')\" = \"\$(grep '^sim: leds ' '$W/leds.out')\" ]"
-    chk "the order of each replace on the stick, as compiled for the unit (Addendum 58 review findings F2, F3; tests/testdata/sim_replace.txt, the ARM player under qemu-arm -strace, tests/replace_order.py): each temp file written and fsync'd, the old file held open across the rename (its clusters stay allocated), the temp's folder fsync'd, the renamed file opened and fsync'd (its new entry), the old file closed, its folder fsync'd; the cue pair's two temp files fsync'd before either is renamed; no sync() — the DAT, the EXT and the settings file" "rm -rf '$W/stickRP' && cp -a '$RL/stick' '$W/stickRP' && rm -rf '$W/stickRP/MDJ' && mkdir -p '$W/stickRP/MDJ' && printf 'zoom=1\n' > '$W/stickRP/MDJ/mdj_settings.txt' && qemu-arm-static -strace -D '$W/replace.strace' '$W/arm/mdj_player.armv5' --sim '$W/simRP.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickRP' > '$W/simRP.txt' 2>&1 && grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simRP.txt' && python3 -I tests/replace_order.py '$W/replace.strace' --expect 3 > '$W/replace.txt' && grep -q '^replace order: 3 rename(s) checked, 2 of them the cue pair.s: ok\$' '$W/replace.txt'"
-    chk "the same on a stick without MDJ/ (Addendum 58 second review S1): the cue write makes MDJ/, and before anything is opened in it PIONEER/ and then the stick root are fsync'd (on 2.6.31 vfat a folder made in the mount keeps its blocks on the root's buffer list, so an fsync of MDJ/ wrote none of them: a temp's deleted entry stayed in RAM beside the renamed file's new one, two entries naming one chain); every replace in the right order" "rm -rf '$W/stickMN' && cp -a '$RL/stick' '$W/stickMN' && rm -rf '$W/stickMN/MDJ' && printf 'zoom=1\n' > '$W/settingsMN.txt' && qemu-arm-static -strace -D '$W/mdjnew.strace' '$W/arm/mdj_player.armv5' --sim '$W/simMN.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --settings '$W/settingsMN.txt' --stick '$W/stickMN' > '$W/simMN.txt' 2>&1 && grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simMN.txt' && [ -d '$W/stickMN/MDJ' ] && python3 -I tests/replace_order.py '$W/mdjnew.strace' --mdj-new > '$W/mdjnew.txt' && grep -q '^replace order: [0-9]* rename(s) checked, 2 of them the cue pair.s: ok\$' '$W/mdjnew.txt'"
-    chk "the settings save on a stick without MDJ/ (Addendum 58 third review: no leg reached app_settings_flush's own app_mdj_dir, as the cue write's leg passes --settings outside the stick; tests/testdata/sim_settings_new.txt, a setting changed and no cue edited, the ARM player under qemu-arm -strace): the save makes MDJ/, and before MDJ/mdj_settings.txt.tmp is opened PIONEER/ and then the stick root are fsync'd; a first save (no old file to hold: the open of the settings file fails ENOENT before the rename), its folder and the new file fsync'd in order" "rm -rf '$W/stickMS' && cp -a '$RL/stick' '$W/stickMS' && rm -rf '$W/stickMS/MDJ' && qemu-arm-static -strace -D '$W/mdjset.strace' '$W/arm/mdj_player.armv5' --sim '$W/simMS.raw' tests/testdata/sim_settings_new.txt --shots '$W' --stick '$W/stickMS' > '$W/simMS.txt' 2>&1 && [ -s '$W/stickMS/MDJ/mdj_settings.txt' ] && python3 -I tests/replace_order.py '$W/mdjset.strace' --mdj-new --expect 1 > '$W/mdjset.txt' && grep -q '^replace order: 1 rename(s) checked, 0 of them the cue pair.s: ok\$' '$W/mdjset.txt' && grep -q '^replace order: 1 first save(s)\$' '$W/mdjset.txt'"
-    chk "a first-boot diagnostics session on a stick without MDJ/ makes each new folder durable before anything is made in it (Addendum 58 sixth and seventh reviews' stick-1, gate-4; tests/testdata/sim_diag.txt, the ARM player under qemu-arm -strace, tests/replace_order.py --diag): MDJ, MDJ/diag and MDJ/diag/0 one at a time, after each mkdir the stick's own PIONEER/ (the FAT) and then the folder's parent fsync'd before the next mkdir, the rename or any file in it, and MDJ/diag/0's new ancestors' parents fsync'd bottom-up to the stick root before its first file (the sixth round made all three folders first and fsync'd the chain once: MDJ/diag was named on the stick before its own cluster was written, stick-1)" "rm -rf '$W/stickDA' && cp -a '$RL/stick' '$W/stickDA' && rm -rf '$W/stickDA/MDJ' && : > '$W/stickDA/MDJ_DIAG' && qemu-arm-static -strace -D '$W/diagA.strace' '$W/arm/mdj_player.armv5' --sim '$W/simDA.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDA' > '$W/simDA.txt' 2>&1 && [ -d '$W/stickDA/MDJ/diag/0' ] && python3 -I tests/replace_order.py '$W/diagA.strace' --diag > '$W/diagA.txt' && grep -q '^replace order: 0 rename(s) checked, 0 of them the cue pair.s: ok$' '$W/diagA.txt'"
-    chk "the same with MDJ/ already on the stick but no MDJ/diag/ (Addendum 58 sixth and seventh reviews' stick-1): MDJ/diag and MDJ/diag/0 are new, each made durable (the stick's own PIONEER/, then its parent, after its own mkdir) before anything is made in it" "rm -rf '$W/stickDC' && cp -a '$RL/stick' '$W/stickDC' && rm -rf '$W/stickDC/MDJ' && mkdir -p '$W/stickDC/MDJ' && printf 'zoom=1\n' > '$W/stickDC/MDJ/mdj_settings.txt' && : > '$W/stickDC/MDJ_DIAG' && qemu-arm-static -strace -D '$W/diagC.strace' '$W/arm/mdj_player.armv5' --sim '$W/simDC.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDC' > '$W/simDC.txt' 2>&1 && [ -d '$W/stickDC/MDJ/diag/0' ] && python3 -I tests/replace_order.py '$W/diagC.strace' --diag > '$W/diagC.txt' && grep -q '^replace order: 0 rename(s) checked, 0 of them the cue pair.s: ok$' '$W/diagC.txt'"
-    chk "the same with a MDJ/diag/0 from an earlier session (Addendum 58 sixth and seventh reviews' stick-1): MDJ/diag/1 is made durable (the stick's own PIONEER/, then MDJ/diag, after its mkdir) before the rename into it" "rm -rf '$W/stickDB' && cp -a '$RL/stick' '$W/stickDB' && rm -rf '$W/stickDB/MDJ' && mkdir -p '$W/stickDB/MDJ/diag/0' && : > '$W/stickDB/MDJ/diag/0/MDJ_DIAG.done' && : > '$W/stickDB/MDJ_DIAG' && qemu-arm-static -strace -D '$W/diagB.strace' '$W/arm/mdj_player.armv5' --sim '$W/simDB.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDB' > '$W/simDB.txt' 2>&1 && [ -d '$W/stickDB/MDJ/diag/1' ] && python3 -I tests/replace_order.py '$W/diagB.strace' --diag > '$W/diagB.txt' && grep -q '^replace order: 0 rename(s) checked, 0 of them the cue pair.s: ok$' '$W/diagB.txt'"
-    chk "the stick write paths as compiled for the unit (Addendum 58 seventh review stick-2, stick-4, stick-1, its eighth review stick-1, stick-2, stick-3 and that review's fix-up round, its ninth review's stick-3; tests/stickwrite_test.c as ARMv5 under qemu-arm): the settings tried three times a mount where MDJ/ cannot be made durable, MDJ_DIAG refused on a stick without PIONEER/, the diag stopped at each level whose fsync fails and its two good sessions, and the settings toast USB READ-ONLY on each of its two real arms alone (a write-protected stick, EACCES; an NTFS one, MDJ/'s mkdir EROFS)" "rm -rf '$W/swtA' && mkdir -p '$W/swtA/stick/PIONEER/rekordbox' '$W/swtA/w' && ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/swtA/stick/PIONEER/rekordbox/export.pdb' && $ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/stickwrite.armv5' tests/stickwrite_test.c $MAD src/atomics_mt.c -lpthread && qemu-arm-static '$W/arm/stickwrite.armv5' '$W/swtA/stick' '$W/swtA/w' '$W/swtA/arm.log' > '$W/swtA/arm.out' 2>&1 && grep -q '^PASSED$' '$W/swtA/arm.out'"
+    chk player.real_arm "the real-track session through the image's player" \
+      "qemu-arm-static '$W/arm/mp3dump.armv5' '$RB.mp3' '$W/tbARM.raw' &&
+       MDJ_SIM_REF='$W/tbARM.raw' qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simRA.raw' tests/testdata/sim_real.txt --shots '$W' --track '$RB.mp3' '$RB.DAT' '$RB.EXT' 2>&1 | kept | grep -q 'self-check ok' &&
+       $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mp3seek.armv5' tests/mp3seek_test.c $MAD src/atomics_mt.c &&
+       qemu-arm-static '$W/arm/mp3seek.armv5' '$RB.mp3' | kept | grep -q PASSED"
+    chk mdj900.arm "the MDJ-900's buttons and the directions through the image's player" \
+      "rm -rf '$W/stick900A' &&
+       cp -a '$RL/stick' '$W/stick900A' &&
+       python3 -I tests/mdj900_check.py --prepare '$W/stick900A' '$RL/stick' &&
+       MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/sim900A.raw' tests/testdata/sim_900.txt --shots '$W' --save-cues --unit 0x05 --stick '$W/stick900A' > '$W/sim900A.out' 2>&1 &&
+       python3 -I tests/mdj900_check.py '$W/sim900A.out' '$W/stick900A/MDJ/mdj_settings.txt' &&
+       rm -rf '$W/stickDA0' '$W/stickDA1' &&
+       mkdir -p '$W/dirsA0' '$W/dirsA1' '$W/dirsA2' &&
+       cp -a '$RL/stick' '$W/stickDA0' &&
+       cp -a '$RL/stick' '$W/stickDA1' &&
+       printf 'BROWSE_DIR=1\r\nJOG_DIR=-1\r\n' > '$W/stickDA1/MDJ_KEYMAP.txt' &&
+       qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/dirsA0/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirsA0' --unit 0x0d --stick '$W/stickDA0' > '$W/dirsA0/log' 2>&1 &&
+       qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/dirsA1/a.raw' tests/testdata/sim_dirs.txt --shots '$W/dirsA1' --unit 0x0d --stick '$W/stickDA1' > '$W/dirsA1/log' 2>&1 &&
+       qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/dirsA2/a.raw' tests/testdata/sim_dirs_rev.txt --shots '$W/dirsA2' --unit 0x0d --stick '$W/stickDA0' > '$W/dirsA2/log' 2>&1 &&
+       grep -qx 'keymap overrides: 2' '$W/dirsA1/log' &&
+       cmp '$W/dirsA1/a.raw' '$W/dirsA2/a.raw' &&
+       cmp '$W/dirsA1/dirs.ppm' '$W/dirsA2/dirs.ppm' &&
+       ! cmp -s '$W/dirsA0/a.raw' '$W/dirsA1/a.raw' &&
+       ! cmp -s '$W/dirsA0/dirs.ppm' '$W/dirsA1/dirs.ppm'"
+    chk rotary.sim_arm "the BROWSE knob's false counts through the image's player" \
+      "rm -rf '$W/stickRA' &&
+       mkdir -p '$W/rotA' &&
+       cp -a '$RL/stick' '$W/stickRA' &&
+       qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/rotA/a.raw' tests/testdata/sim_rotary.txt --shots '$W/rotA' --unit 0x0d --stick '$W/stickRA' > '$W/rotA/log' 2>&1 &&
+       cmp '$W/rotA/rot_b.ppm' '$W/rot1/rot_b.ppm' &&
+       cmp '$W/rotA/rot_a.ppm' '$W/rot1/rot_a.ppm'"
+    chk frames.arm "the screen's copy and the LEDs through the image's player" \
+      "rm -rf '$W/stickFRA' &&
+       cp -a '$RL/stick' '$W/stickFRA' &&
+       MDJ_SIM_FPS=25 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simFRA.raw' tests/testdata/sim_frames.txt --shots '$W' --unit 0x0d --stick '$W/stickFRA' > '$W/framesA.out' 2>&1 &&
+       python3 -I tests/frames_check.py '$W/framesA.out' | kept | grep -q '^PASSED' &&
+       rm -rf '$W/stickLEA' '$W/servedLEA' &&
+       cp -a '$RL/stick' '$W/stickLEA' &&
+       cp -a '$RL/stick' '$W/servedLEA' &&
+       MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/simLEA.raw' tests/testdata/sim_leds.txt --shots '$W' --unit 0x0d --stick '$W/stickLEA' --link-serve '$W/servedLEA' 27224 --link-peer 27224 > '$W/ledsA.out' 2>&1 &&
+       python3 -I tests/leds_check.py '$W/ledsA.out' | kept | grep -q '^PASSED' &&
+       [ \"\$(grep '^sim: leds ' '$W/ledsA.out')\" = \"\$(grep '^sim: leds ' '$W/leds.out')\" ]"
+    chk replace.order "each replace on the stick, in the order a pull cannot break" \
+      "rm -rf '$W/stickRP' &&
+       cp -a '$RL/stick' '$W/stickRP' &&
+       rm -rf '$W/stickRP/MDJ' &&
+       mkdir -p '$W/stickRP/MDJ' &&
+       printf 'zoom=1\n' > '$W/stickRP/MDJ/mdj_settings.txt' &&
+       qemu-arm-static -strace -D '$W/replace.strace' '$W/arm/mdj_player.armv5' --sim '$W/simRP.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --stick '$W/stickRP' > '$W/simRP.txt' 2>&1 &&
+       grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simRP.txt' &&
+       python3 -I tests/replace_order.py '$W/replace.strace' --expect 3 > '$W/replace.txt' &&
+       grep -q '^replace order: 3 rename(s) checked, 2 of them the cue pair.s: ok\$' '$W/replace.txt'"
+    chk replace.new_folder "the same on a stick without MDJ/" \
+      "rm -rf '$W/stickMN' &&
+       cp -a '$RL/stick' '$W/stickMN' &&
+       rm -rf '$W/stickMN/MDJ' &&
+       printf 'zoom=1\n' > '$W/settingsMN.txt' &&
+       qemu-arm-static -strace -D '$W/mdjnew.strace' '$W/arm/mdj_player.armv5' --sim '$W/simMN.raw' tests/testdata/sim_replace.txt --shots '$W' --save-cues --settings '$W/settingsMN.txt' --stick '$W/stickMN' > '$W/simMN.txt' 2>&1 &&
+       grep -q 'sim: 1 cue write(s), 0 error(s)' '$W/simMN.txt' &&
+       [ -d '$W/stickMN/MDJ' ] &&
+       python3 -I tests/replace_order.py '$W/mdjnew.strace' --mdj-new > '$W/mdjnew.txt' &&
+       grep -q '^replace order: [0-9]* rename(s) checked, 2 of them the cue pair.s: ok\$' '$W/mdjnew.txt'"
+    chk replace.settings "the settings' save on a stick without MDJ/" \
+      "rm -rf '$W/stickMS' &&
+       cp -a '$RL/stick' '$W/stickMS' &&
+       rm -rf '$W/stickMS/MDJ' &&
+       qemu-arm-static -strace -D '$W/mdjset.strace' '$W/arm/mdj_player.armv5' --sim '$W/simMS.raw' tests/testdata/sim_settings_new.txt --shots '$W' --stick '$W/stickMS' > '$W/simMS.txt' 2>&1 &&
+       [ -s '$W/stickMS/MDJ/mdj_settings.txt' ] &&
+       python3 -I tests/replace_order.py '$W/mdjset.strace' --mdj-new --expect 1 > '$W/mdjset.txt' &&
+       grep -q '^replace order: 1 rename(s) checked, 0 of them the cue pair.s: ok\$' '$W/mdjset.txt' &&
+       grep -q '^replace order: 1 first save(s)\$' '$W/mdjset.txt'"
+    chk replace.diag_new "the diagnostics' new folders are durable before anything is made in them" \
+      "rm -rf '$W/stickDA' &&
+       cp -a '$RL/stick' '$W/stickDA' &&
+       rm -rf '$W/stickDA/MDJ' &&
+       : > '$W/stickDA/MDJ_DIAG' &&
+       qemu-arm-static -strace -D '$W/diagA.strace' '$W/arm/mdj_player.armv5' --sim '$W/simDA.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDA' > '$W/simDA.txt' 2>&1 &&
+       [ -d '$W/stickDA/MDJ/diag/0' ] &&
+       python3 -I tests/replace_order.py '$W/diagA.strace' --diag > '$W/diagA.txt' &&
+       grep -q '^replace order: 0 rename(s) checked, 0 of them the cue pair.s: ok$' '$W/diagA.txt'"
+    chk replace.diag_folder "the same with MDJ/ already there" \
+      "rm -rf '$W/stickDC' &&
+       cp -a '$RL/stick' '$W/stickDC' &&
+       rm -rf '$W/stickDC/MDJ' &&
+       mkdir -p '$W/stickDC/MDJ' &&
+       printf 'zoom=1\n' > '$W/stickDC/MDJ/mdj_settings.txt' &&
+       : > '$W/stickDC/MDJ_DIAG' &&
+       qemu-arm-static -strace -D '$W/diagC.strace' '$W/arm/mdj_player.armv5' --sim '$W/simDC.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDC' > '$W/simDC.txt' 2>&1 &&
+       [ -d '$W/stickDC/MDJ/diag/0' ] &&
+       python3 -I tests/replace_order.py '$W/diagC.strace' --diag > '$W/diagC.txt' &&
+       grep -q '^replace order: 0 rename(s) checked, 0 of them the cue pair.s: ok$' '$W/diagC.txt'"
+    chk replace.diag_second "the same with an earlier session's folder" \
+      "rm -rf '$W/stickDB' &&
+       cp -a '$RL/stick' '$W/stickDB' &&
+       rm -rf '$W/stickDB/MDJ' &&
+       mkdir -p '$W/stickDB/MDJ/diag/0' &&
+       : > '$W/stickDB/MDJ/diag/0/MDJ_DIAG.done' &&
+       : > '$W/stickDB/MDJ_DIAG' &&
+       qemu-arm-static -strace -D '$W/diagB.strace' '$W/arm/mdj_player.armv5' --sim '$W/simDB.raw' tests/testdata/sim_diag.txt --shots '$W' --stick '$W/stickDB' > '$W/simDB.txt' 2>&1 &&
+       [ -d '$W/stickDB/MDJ/diag/1' ] &&
+       python3 -I tests/replace_order.py '$W/diagB.strace' --diag > '$W/diagB.txt' &&
+       grep -q '^replace order: 0 rename(s) checked, 0 of them the cue pair.s: ok$' '$W/diagB.txt'"
+    chk stickwrite.arm "the stick write paths as compiled for the unit" \
+      "rm -rf '$W/swtA' &&
+       mkdir -p '$W/swtA/stick/PIONEER/rekordbox' '$W/swtA/w' &&
+       ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/swtA/stick/PIONEER/rekordbox/export.pdb' &&
+       $ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/stickwrite.armv5' tests/stickwrite_test.c $MAD src/atomics_mt.c -lpthread &&
+       qemu-arm-static '$W/arm/stickwrite.armv5' '$W/swtA/stick' '$W/swtA/w' '$W/swtA/arm.log' > '$W/swtA/arm.out' 2>&1 &&
+       grep -q '^PASSED$' '$W/swtA/arm.out'"
     if [ -f "$W/pl_packets.txt" ]; then
-      chk "ARMv5 prolink_test and sync_test on the real captures (Addendum 55): every packet decodes and rebuilds as on the host, the Sync-Master replay the same (its PASSED line and its ok line: a FAIL line carries the same words — review finding 8)" "qemu-arm-static '$W/arm/prolink_test.armv5' '$W/pl_packets.txt' | grep -q '^PASSED' && qemu-arm-static '$W/arm/sync_test.armv5' '$W/pl_packets.txt' > '$W/syncrepA.txt' && grep -q '^PASSED' '$W/syncrepA.txt' && grep -q '^  ok   in every status the real player 2 sent, our MASTER and Mh were the same (224 statuses)' '$W/syncrepA.txt'"
-    else pskip "ARMv5 replay of the real Pro DJ Link captures (Addendum 55): section 6 made no packet list (MDJ_REAL/prolink)"; fi
+      chk prolink.captures_arm "the real Pro DJ Link captures as compiled for the unit" \
+        "qemu-arm-static '$W/arm/prolink_test.armv5' '$W/pl_packets.txt' | kept | grep -q '^PASSED' &&
+         qemu-arm-static '$W/arm/sync_test.armv5' '$W/pl_packets.txt' > '$W/syncrepA.txt' &&
+         grep -q '^PASSED' '$W/syncrepA.txt' &&
+         grep -q '^  ok   in every status the real player 2 sent, our MASTER and Mh were the same (224 statuses)' '$W/syncrepA.txt'"
+    else pskip "prolink.captures_arm: ARMv5 replay of the real Pro DJ Link captures (Addendum 55): section 6 made no packet list (MDJ_REAL/prolink)"; fi
     if [ "$(id -u)" = 0 ] && command -v unshare >/dev/null 2>&1 && command -v nsenter >/dev/null 2>&1; then
-      chk "ARMv5 Pro DJ Link on a real network (Addendum 55): the player of the image under qemu-arm -strace in the namespace pair against the Python CDJ — the claim, SYNC (timed by read time: qemu-user has no receive-time option, so within 0.03 beat), MASTER by request, the handoff back; the same beat accounting (at most one beat superseded: Addendum 58 review F8; each lost beat set against the superseded and dropped ones); every syscall it made, its beat thread's included, goes to the audit below" "python3 -I tests/prolink_interop.py --arm '$W/arm/mdj_player.armv5' '$RL/stick' '$W/pniA' > '$W/pniA.txt' 2>&1; grep -q '^prolink interop (ARMv5 under qemu-arm' '$W/pniA.txt' && [ -s '$W/pniA/net.strace' ]"
-      chk "the beat thread's waits in that session, as compiled for the unit (test player 4, FINDINGS Addendum 75): by a post and at their time, none early, none failed" "grep -Eq '^sim: beat thread: .*its waits ended: [1-9][0-9]* by a post, [1-9][0-9]* at their time, 0 early, 0 failed\$' '$W/pniA/net.out'"
-    else pskip "ARMv5 Pro DJ Link network session (Addendum 55): two network namespaces need root, unshare and nsenter"; fi
+      chk prolink_net.arm "the image's player on a real network" \
+        "python3 -I tests/prolink_interop.py --arm '$W/arm/mdj_player.armv5' '$RL/stick' '$W/pniA' > '$W/pniA.txt' 2>&1;
+         grep -q '^prolink interop (ARMv5 under qemu-arm' '$W/pniA.txt' &&
+         [ -s '$W/pniA/net.strace' ]"
+      # needs: prolink_net.arm
+      chk prolink_net.waits_arm "the beat thread's waits in that session" \
+        "grep -Eq '^sim: beat thread: .*its waits ended: [1-9][0-9]* by a post, [1-9][0-9]* at their time, 0 early, 0 failed\$' '$W/pniA/net.out'"
+    else pskip "prolink_net.arm, prolink_net.waits_arm: ARMv5 Pro DJ Link network session (Addendum 55): two network namespaces need root, unshare and nsenter"; fi
     if [ "$(id -u)" = 0 ] && command -v unshare >/dev/null 2>&1 && command -v nsenter >/dev/null 2>&1; then
-      chk "ARMv5 Pro DJ Link with more than one address on the player's interface (FINDINGS Addendum 60; tests/prolink_twoaddr.py --arm: the player of the image under qemu-arm, the same checks as section 6's)" "python3 -I tests/prolink_twoaddr.py --arm '$W/arm/mdj_player.armv5' '$RL/stick' '$W/pn2A' > '$W/pn2A.txt' 2>&1; grep -q '^prolink two addresses: ' '$W/pn2A.txt'"
-    else pskip "ARMv5 two-address network session (FINDINGS Addendum 60): two network namespaces need root, unshare and nsenter"; fi
-    PNX=""; [ -s "$W/pniA/net.strace" ] && PNX="--extra prolink_net=$W/pniA/net.strace"
-    chk "ARMv5 syscall audit (Addenda 41, 49, 53, 55): every syscall the player/probe/netd issue — and the player's LINK session, link_test, plnet_test, the player's Pro DJ Link session on a network and, since Addendum 58's second review (T1), the sessions that write the stick (the replace session and the one on a stick without MDJ/, since its fourth review, boot4-8, the settings save there, and since its seventh, gate-9, the three diagnostics sessions, which also read /proc and /sys and call klogctl; since test player 6a, FINDINGS Addendum 78 §1, reader_test as compiled for the unit, whose thread runs the 1 ms reader's own loop, mdj_rd_loop: its reads on a grid of clock_nanosleep, since test player 6b at both its paces (Addendum 79 §2); and since test player 6b nudge_test as compiled for the unit, whose [5] read the nudge's level switch file as the main loop did (Addendum 79 §1; the switch gone since test player 6c, Addendum 80 §2, it reads no file now); and since test player 6c knob_test as compiled for the unit, whose [6] reads the START/STOP TIME knob's calibration file as the main loop does, every 100 ms on the unit (open, fstat, read, close; Addendum 80 §5): the audit must name all nine, and fails on an --extra trace that is missing, empty or holds no traced call) — exists in Linux 2.6.31 — less, since test player 4 (FINDINGS Addendum 75), the 30 slots the stock kernel's own sys_call_table leaves empty, ppoll among them — or is a musl time64 call with a legacy fallback the box has; and no traced call reboots, loads a module, syncs (sync, syncfs), opens an MTD/UBI/memory device or the kernel's fuse interface, writes under /proc or /sys, makes an MTD device node or mounts a NAND filesystem (the parser self-tested on planted calls)" "$ARM -Isrc -o '$W/arm/reader_test.armv5' tests/reader_test.c src/atomics_mt.c -lm && qemu-arm-static -strace -D '$W/reader.strace' '$W/arm/reader_test.armv5' --no-timing > '$W/reader_st.txt' 2>&1 && grep -q '^PASSED' '$W/reader_st.txt' && $ARM -Isrc -o '$W/arm/nudge_test.armv5' tests/nudge_test.c src/atomics_mt.c -lm && rm -rf '$W/nudge_st' && mkdir -p '$W/nudge_st' && qemu-arm-static -strace -D '$W/nudge.strace' '$W/arm/nudge_test.armv5' '$W/nudge_st' > '$W/nudge_st.txt' 2>&1 && grep -q '^PASSED' '$W/nudge_st.txt' && $ARM -Isrc -o '$W/arm/knob_test.armv5' tests/knob_test.c src/atomics_mt.c -lm && rm -rf '$W/knob_st' && mkdir -p '$W/knob_st' && qemu-arm-static -strace -D '$W/knob.strace' '$W/arm/knob_test.armv5' '$W/knob_st' > '$W/knob_st.txt' 2>&1 && grep -q '^PASSED' '$W/knob_st.txt' && mkdir -p '$W/sa' && cp '$W/arm/mp3dump.armv5' '$W/arm/mdj_player.armv5' '$W/arm/mdj_probe.armv5' '$W/arm/mdj_netd.armv5' '$W/arm/link_test.armv5' '$W/arm/plnet_test.armv5' '$W/sa/' && python3 -I tests/syscall_audit.py --pdb '$PDB' '$W/sa/mdj_player.armv5' '$W/sa/mdj_probe.armv5' '$W/sa/mdj_netd.armv5' '$RL' '$W/sa/link_test.armv5' '$W/sa/plnet_test.armv5' $PNX --extra replace='$W/replace.strace' --extra mdjnew='$W/mdjnew.strace' --extra mdjset='$W/mdjset.strace' --extra diagA='$W/diagA.strace' --extra diagB='$W/diagB.strace' --extra diagC='$W/diagC.strace' --extra reader='$W/reader.strace' --extra nudge='$W/nudge.strace' --extra knob='$W/knob.strace' > '$W/sa.txt' 2>&1 && grep -q 'SYSCALL AUDIT PASSED' '$W/sa.txt' && grep -q 'parser self-test caught 34 planted calls' '$W/sa.txt' && grep -q '/replace/mdjnew/mdjset/diagA/diagB/diagC/reader/nudge/knob under qemu-arm\$' '$W/sa.txt' && { [ -z '$PNX' ] || grep -q '/plnet_test/prolink_net/replace/mdjnew/mdjset/diagA/diagB/diagC/reader/nudge/knob under qemu-arm\$' '$W/sa.txt'; }"
-    chk "thread stacks on the real sessions (Addendum 54), under qemu-arm: LINK (the file server and the library job threads), BEAT SYNC with the key shift (the stretcher's 32 KB block), and the hot-plug session on the FLAC copy (a dr_flac re-open) when section 6 made one: every stack under half of MDJ_THREAD_STACK" "rm -rf '$W/stks' '$W/stksv' '$W/stke' '$W/stklk' && cp -a '$RL/stick' '$W/stks' && cp -a '$RL/stick' '$W/stksv' && mkdir -p '$W/stke' '$W/stklk' && qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk2.raw' tests/testdata/sim_link.txt --shots '$W/stklk' --stick '$W/stke' --link-serve '$W/stksv' 27216 --link-peer 27216 > '$W/stk2.log' 2>&1 && grep -q 'sim: LOAD 522 .* from the LINK player: ok' '$W/stk2.log' && grep '^stack:' '$W/stk2.log' > '$W/stk2.txt' && grep -q 'mdj_link_server#' '$W/stk2.txt' && grep -q 'app_link_job#' '$W/stk2.txt' && qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk3.raw' tests/testdata/sim_sync.txt --shots '$W/stklk' --stick '$W/stks' > '$W/stk3.log' 2>&1 && grep -q \"sim: LOAD 134 -> '\$A_TITLE' .*: ok\" '$W/stk3.log' && grep -q 'key sync: ' '$W/stk3.log' && grep '^stack:' '$W/stk3.log' > '$W/stk3.txt' && { [ ! -f '$W/ta.flac' ] || { cp '$RA.DAT' '$W/stk.DAT' && cp '$RA.EXT' '$W/stk.EXT' && qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk4.raw' tests/testdata/sim_usb.txt --track '$W/ta.flac' '$W/stk.DAT' '$W/stk.EXT' --shots '$W/stklk' > '$W/stk4.log' 2>&1 && grep -q 'ta.flac: FLAC 44100 Hz' '$W/stk4.log' && [ \$(grep -c 'usb: track reopened, decoding resumes' '$W/stk4.log') -ge 1 ] && grep '^stack:' '$W/stk4.log' > '$W/stk4.txt'; }; } && cat '$W/stk2.txt' '$W/stk3.txt' > '$W/stkR.txt' && { [ ! -f '$W/stk4.txt' ] || cat '$W/stk4.txt' >> '$W/stkR.txt'; } && awk '{for(i=1;i<NF;i++) if(\$(i+1)~/^B,?\$/&&\$i+0>131072) bad=1} END{exit bad}' '$W/stkR.txt'"
+      chk twoaddr.arm "the image's player with more than one address" \
+        "python3 -I tests/prolink_twoaddr.py --arm '$W/arm/mdj_player.armv5' '$RL/stick' '$W/pn2A' > '$W/pn2A.txt' 2>&1;
+         grep -q '^prolink two addresses: ' '$W/pn2A.txt'"
+    else pskip "twoaddr.arm: ARMv5 two-address network session (FINDINGS Addendum 60): two network namespaces need root, unshare and nsenter"; fi
+    PNX=""
+    [ -s "$W/pniA/net.strace" ] && PNX="--extra prolink_net=$W/pniA/net.strace"
+    # needs: prolink_net.arm
+    chk syscall_audit.arm "every system call of the shipped binaries is in Linux 2.6.31, none forbidden" \
+      "$ARM -Isrc -o '$W/arm/reader_test.armv5' tests/reader_test.c src/atomics_mt.c -lm &&
+       qemu-arm-static -strace -D '$W/reader.strace' '$W/arm/reader_test.armv5' --no-timing > '$W/reader_st.txt' 2>&1 &&
+       grep -q '^PASSED' '$W/reader_st.txt' &&
+       $ARM -Isrc -o '$W/arm/nudge_test.armv5' tests/nudge_test.c src/atomics_mt.c -lm &&
+       rm -rf '$W/nudge_st' &&
+       mkdir -p '$W/nudge_st' &&
+       qemu-arm-static -strace -D '$W/nudge.strace' '$W/arm/nudge_test.armv5' '$W/nudge_st' > '$W/nudge_st.txt' 2>&1 &&
+       grep -q '^PASSED' '$W/nudge_st.txt' &&
+       mkdir -p '$W/sa' &&
+       cp '$W/arm/mp3dump.armv5' '$W/arm/mdj_player.armv5' '$W/arm/mdj_probe.armv5' '$W/arm/mdj_netd.armv5' '$W/arm/link_test.armv5' '$W/arm/plnet_test.armv5' '$W/sa/' &&
+       python3 -I tests/syscall_audit.py --pdb '$PDB' '$W/sa/mdj_player.armv5' '$W/sa/mdj_probe.armv5' '$W/sa/mdj_netd.armv5' '$RL' '$W/sa/link_test.armv5' '$W/sa/plnet_test.armv5' $PNX --extra replace='$W/replace.strace' --extra mdjnew='$W/mdjnew.strace' --extra mdjset='$W/mdjset.strace' --extra diagA='$W/diagA.strace' --extra diagB='$W/diagB.strace' --extra diagC='$W/diagC.strace' --extra reader='$W/reader.strace' --extra nudge='$W/nudge.strace' > '$W/sa.txt' 2>&1 &&
+       grep -q 'SYSCALL AUDIT PASSED' '$W/sa.txt' &&
+       grep -q 'parser self-test caught 34 planted calls' '$W/sa.txt' &&
+       grep -q '/replace/mdjnew/mdjset/diagA/diagB/diagC/reader/nudge under qemu-arm\$' '$W/sa.txt' &&
+       {
+         [ -z '$PNX' ] ||
+         grep -q '/plnet_test/prolink_net/replace/mdjnew/mdjset/diagA/diagB/diagC/reader/nudge under qemu-arm\$' '$W/sa.txt';
+       }"
+    chk stacks.real "the threads' stacks in the real sessions stay under half" \
+      "rm -rf '$W/stks' '$W/stksv' '$W/stke' '$W/stklk' &&
+       cp -a '$RL/stick' '$W/stks' &&
+       cp -a '$RL/stick' '$W/stksv' &&
+       mkdir -p '$W/stke' '$W/stklk' &&
+       qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk2.raw' tests/testdata/sim_link.txt --shots '$W/stklk' --stick '$W/stke' --link-serve '$W/stksv' 27216 --link-peer 27216 > '$W/stk2.log' 2>&1 &&
+       grep -q 'sim: LOAD 522 .* from the LINK player: ok' '$W/stk2.log' &&
+       grep '^stack:' '$W/stk2.log' > '$W/stk2.txt' &&
+       grep -q 'mdj_link_server#' '$W/stk2.txt' &&
+       grep -q 'app_link_job#' '$W/stk2.txt' &&
+       qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk3.raw' tests/testdata/sim_sync.txt --shots '$W/stklk' --stick '$W/stks' > '$W/stk3.log' 2>&1 &&
+       grep -q \"sim: LOAD 134 -> '\$A_TITLE' .*: ok\" '$W/stk3.log' &&
+       grep -q 'key sync: ' '$W/stk3.log' &&
+       grep '^stack:' '$W/stk3.log' > '$W/stk3.txt' &&
+       {
+         [ ! -f '$W/ta.flac' ] ||
+         {
+           cp '$RA.DAT' '$W/stk.DAT' &&
+           cp '$RA.EXT' '$W/stk.EXT' &&
+           qemu-arm-static '$W/arm/player_stk.armv5' --sim '$W/stk4.raw' tests/testdata/sim_usb.txt --track '$W/ta.flac' '$W/stk.DAT' '$W/stk.EXT' --shots '$W/stklk' > '$W/stk4.log' 2>&1 &&
+           grep -q 'ta.flac: FLAC 44100 Hz' '$W/stk4.log' &&
+           [ \$(grep -c 'usb: track reopened, decoding resumes' '$W/stk4.log') -ge 1 ] &&
+           grep '^stack:' '$W/stk4.log' > '$W/stk4.txt';
+         };
+       } &&
+       cat '$W/stk2.txt' '$W/stk3.txt' > '$W/stkR.txt' &&
+       { [ ! -f '$W/stk4.txt' ] || cat '$W/stk4.txt' >> '$W/stkR.txt'; } &&
+       awk '{for(i=1;i<NF;i++) if(\$(i+1)~/^B,?\$/&&\$i+0>131072) bad=1} END{exit bad}' '$W/stkR.txt'"
     sed 's/^/        /' "$W/stkR.txt" 2>/dev/null
-  else pskip "ARMv5 real-track session and the syscall audit against Linux 2.6.31 (they drive the player with MDJ_REAL's tracks)"; fi
+  else pskip "player.real_arm to stacks.real (17 checks): ARMv5 real-track session and the syscall audit against Linux 2.6.31 (they drive the player with MDJ_REAL's tracks)"; fi
 fi
-# soft-float / 64-bit division audit of the hot headers: compile to objects, list helper calls
-$ZIG -target arm-linux-musleabi -mcpu=arm926ej_s -Os -std=gnu11 -Isrc -c -o "$W/audit.o" tests/arm_audit.c 2>/dev/null
-if python3 - "$W/audit.o" <<'PY'
-import sys,lief
-b=lief.parse(sys.argv[1]); und=sorted({s.name for s in b.symbols if s.shndx==0 and s.name.startswith("__aeabi")})
-fl=[s for s in und if s.startswith(("__aeabi_d","__aeabi_f","__aeabi_i2","__aeabi_ui2","__aeabi_l2","__aeabi_ul2"))]
-print("        helpers needed by the headers (tests/arm_audit.c):",", ".join(und) if und else "none")
-sys.exit(1 if fl else 0)
-PY
-then pass "no soft-float helpers in the render/draw/parse paths (the ARM926 has no FPU)"; else fail "soft-float helpers present in the hot headers"; fi
+chk cost.no_soft_float "no soft-float helpers in the render, draw and parse paths (the ARM926 has no FPU)" \
+  "cost_no_soft_float"
 
-echo "== 9. CPU budget on the ARM926: exact instruction counts under qemu-arm (bench/armcount.sh, Addendum 29) =="
+section "9. CPU budget on the ARM926: exact instruction counts under qemu-arm (bench/armcount.sh, Addendum 29)"
 if [ $QEMU_OK = 0 ]; then
-  need "CPU budget (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  need "cost.build to cost.word_copies (11 checks): CPU budget (qemu-arm-static cannot run a static ARM binary here — see section 8)"
 else
-  chk "cpu_bench builds for ARMv5 with symbols (per-function table)" "$ARM -g -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/cpu_bench_sym.armv5' bench/cpu_bench.c $MAD src/atomics_mt.c -lm"
-  if [ -x "$W/cpu_bench_sym.armv5" ]; then
-    cnt(){ bash bench/armcount.sh "$W/cpu_bench_sym.armv5" "$@" | head -1 | awk '{print $4}'; }
-    num(){ case "$1" in ''|*[!0-9]*) return 1 ;; esac; }       # armcount gave a count (an empty one is a FAIL)
-    U0=$(cnt ui "$EXT" "$DAT" "$PDB" 0); U10=$(cnt ui "$EXT" "$DAT" "$PDB" 10)
-    if num "$U0" && num "$U10"; then UF=$(( (U10-U0)/10 ))
-      [ "$UF" -gt 0 ] && [ "$UF" -le 1000000 ] && pass "deck screen frame (RGB waveform, 25 fps on the box): $UF ARM instructions (<= 1.0 M; 2.4 M before Addendum 29)" || fail "deck screen frame costs $UF instructions (> 1.0 M)"
-    else fail "deck screen frame: armcount gave no count ('$U0', '$U10')"; fi
-    P0=$(FLIP=1 cnt ui "$EXT" "$DAT" "$PDB" 0); P10=$(FLIP=1 cnt ui "$EXT" "$DAT" "$PDB" 10)
-    if num "$P0" && num "$P10" && num "${UF:-}"; then PF=$(( (P10-P0)/10-UF ))
-      [ "$PF" -gt 0 ] && [ "$PF" -le 600000 ] && pass "the deck frame's way to the panel (test player C: mdj_fb_copy, FLIP=1: each frame compared with the one before, the spans that differ written turned as on the MDJ-900; the first of the ten a whole copy): $PF ARM instructions a frame (<= 0.6 M; the turned whole copy of the first unit's player about 0.32 M, its cost on the unit the memory's)" || fail "the deck frame's way to the panel costs $PF instructions (> 0.6 M)"
-    else fail "the deck frame's way to the panel: armcount gave no count ('$P0', '$P10')"; fi
-    K0=$(cnt keylock 0); K1=$(cnt keylock 1)
-    if num "$K0" && num "$K1"; then KF=$((K1-K0))
-      [ "$KF" -gt 0 ] && [ "$KF" -le 60000000 ] && pass "master tempo per second of audio (since test player 5, FINDINGS Addendum 76 §1, SoundTouch's TDStretch, its search spread over the periods: 46.1 M; the WSOLA's 39 M): $KF instructions (<= 60 M; 146 M before Addendum 29)" || fail "master tempo costs $KF instructions per second (> 60 M)"
-    else fail "master tempo: armcount gave no count ('$K0', '$K1')"; fi
-    KR0=$(cnt keylock 0 192000); KR1=$(cnt keylock 1 192000)
-    if num "$KR0" && num "$KR1" && num "${KF:-}"; then KR=$((KR1-KR0))
-      [ "$KR" -ge $((KF*95/100)) ] && [ "$KR" -le $((KF*105/100)) ] && pass "master tempo with a 192 kHz source: $KR instructions per second, within 5 % of the 44.1 kHz figure either way — a bypassed stretcher would cost ~15 M (Addendum 54: the stretcher runs at the output rate; the A53 deck set it up for 192 kHz and spent 261 M)" || fail "master tempo with a 192 kHz source costs $KR instructions per second (44.1 kHz: $KF)"
-    else fail "master tempo at 192 kHz: armcount gave no count ('$KR0', '$KR1')"; fi
-    # the keylock's search spread over the periods (test player 5, FINDINGS Addendum 76 §1): the largest 256-frame period of the keylock alone, its
-    # instructions between two calls of cpu_bench_mark() in the qemu log (bench/periodmax.c), at +2, +6 and -6 %, and the library's order (the whole
-    # search when a sequence is made) at +6 % as the control that the measure sees an unspread search
-    if gcc -O2 -Wall -Werror -o "$W/periodmax" bench/periodmax.c >/dev/null 2>&1; then
-      MK=$(nm "$W/cpu_bench_sym.armv5" | awk '$3=="cpu_bench_mark"{print $1}')
-      kper(){ qemu-arm-static -d exec,nochain,in_asm -D /dev/fd/3 "$W/cpu_bench_sym.armv5" keylock_periods "$@" 3>&1 >/dev/null 2>/dev/null | "$W/periodmax" "$MK" | sed -n 's/^periods \([0-9]*\), largest \([0-9]*\) instructions.*/\1 \2/p'; }
-      KP=""; kok=1; for tq in 66847 69468 61604; do r=$(kper $tq 2); read -r kn kl <<< "$r"; if [ "${kn:-}" = 344 ] && num "${kl:-}" && [ "$kl" -gt 0 ] && [ "$kl" -le 1000000 ]; then KP="$KP $kl"; else kok=0; KP="$KP ($r)"; fi; done
-      r=$(kper 69468 2 0); read -r kn KZ <<< "$r"
-      if [ $kok = 1 ] && [ -n "$MK" ] && num "$KZ" && [ "$KZ" -gt 2000000 ]; then pass "the keylock's search spread over the audio periods (test player 5, FINDINGS Addendum 76 §1; cpu_bench keylock_periods, 2 s, bench/periodmax.c): the largest 256-frame period of the keylock at +2, +6 and -6 % takes$KP ARM instructions (<= 1.0 M, the WSOLA's largest, today's peak; 0.26-0.28 M measured); in the library's order, the whole search in one period, $KZ (> 2 M: the measure sees it)"
-      else fail "the keylock's largest period: at +2, +6 and -6 %:$KP; in the library's order '$KZ' (wanted 344 periods each, the largest <= 1.0 M spread, > 2 M in the library's order)"; fi
-    else fail "bench/periodmax.c does not build"; fi
-    D0=$(cnt decode tests/testdata/synth_caseD_lame.mp3 0); D2=$(cnt decode tests/testdata/synth_caseD_lame.mp3 2)
-    if num "$D0" && num "$D2"; then DF=$(( (D2-D0)/2 ))
-      [ "$DF" -gt 0 ] && [ "$DF" -le 30000000 ] && pass "MP3 decode (libmad FPM_ARM) per second of audio: $DF instructions (<= 30 M)" || fail "MP3 decode costs $DF instructions per second (> 30 M)"
-    else fail "MP3 decode: armcount gave no count ('$D0', '$D2')"; fi
-    F0=$(cnt decode tests/testdata/synth_src.flac 0); F2=$(cnt decode tests/testdata/synth_src.flac 2)
-    if num "$F0" && num "$F2"; then FF=$(( (F2-F0)/2 ))
-      [ "$FF" -gt 0 ] && [ "$FF" -le 15000000 ] && pass "FLAC decode (dr_flac, integer) per second of audio: $FF instructions (<= 15 M; track A: 6.8 M)" || fail "FLAC decode costs $FF instructions per second (> 15 M)"
-    else fail "FLAC decode: armcount gave no count ('$F0', '$F2')"; fi
-    if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -v error -y -i tests/testdata/synth_src.wav -af "aresample=192000,aformat=sample_fmts=dbl,aeval=val(0)+0.00003*(2*random(0)-1)|val(1)+0.00003*(2*random(1)-1):c=same" -c:a flac -compression_level 8 -sample_fmt s32 -bits_per_raw_sample 24 "$W/f192.flac" 2>/dev/null; then
-      H0=$(cnt decode "$W/f192.flac" 0); H1=$(cnt decode "$W/f192.flac" 1)
-      if num "$H0" && num "$H1"; then HF=$((H1-H0))
-        [ "$HF" -gt 0 ] && [ "$HF" -le 60000000 ] && pass "FLAC 24-bit / 192 kHz, level 8 with a -90 dB noise floor (the highest rate the player takes, MDJ_SRC_MAX_RATE) per second of audio: $HF instructions (<= 60 M; an MP3 is ~20 M — Addendum 54)" || fail "FLAC 24/192 decode costs $HF instructions per second (> 60 M)"
-      else fail "FLAC 24/192 decode: armcount gave no count ('$H0', '$H1')"; fi
-    else pskip "FLAC 24/192 decode cost (Addendum 54): no ffmpeg to make the file"; fi
-    chk "the linked memcpy/memset/memmove are the word-wise ones from src/atomics_mt.c (atomics.c's, copied), not compiler_rt's byte loops" "nm '$W/cpu_bench_sym.armv5' | grep -q ' [Tt] memcpy$' && ! nm '$W/cpu_bench_sym.armv5' | grep -q 'memcpySmall'"
+  chk cost.build "the bench builds for ARMv5 with symbols" \
+    "$ARM -g -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/cpu_bench_sym.armv5' bench/cpu_bench.c $MAD src/atomics_mt.c -lm"
+  chk cost.periods_build "the counter of audio periods builds" \
+    "gcc -O2 -Wall -Werror -o '$W/periodmax' bench/periodmax.c"
+  # needs: cost.build
+  chk cost.deck_frame "the deck screen's frame costs at most 1.0 M ARM instructions" \
+    "cost_deck_frame"
+  # needs: cost.build
+  chk cost.panel_copy "the frame's way to the panel costs at most 0.6 M" \
+    "cost_panel_copy"
+  # needs: cost.build
+  chk cost.master_tempo "MASTER TEMPO costs at most 60 M a second of audio" \
+    "cost_master_tempo"
+  # needs: cost.build
+  chk cost.master_tempo_192k "with a 192 kHz source it costs the same, within 5 %" \
+    "cost_master_tempo_192k"
+  # needs: cost.build cost.periods_build
+  chk cost.tempo_periods "MASTER TEMPO's search is spread: no audio period takes more than 1.0 M" \
+    "cost_tempo_periods"
+  # needs: cost.build
+  chk cost.mp3 "an MP3's decode costs at most 30 M a second of audio" \
+    "cost_mp3"
+  # needs: cost.build
+  chk cost.flac "a FLAC's decode costs at most 15 M a second of audio" \
+    "cost_flac"
+  if command -v ffmpeg >/dev/null 2>&1; then
+    # needs: cost.build
+    chk cost.flac_192k "a FLAC of 24 bits and 192 kHz costs at most 60 M a second of audio" \
+      "cost_flac_192k"
+  else
+    pskip "cost.flac_192k: FLAC 24/192 decode cost (Addendum 54): no ffmpeg to make the file"
   fi
+  chk cost.word_copies "memcpy, memset and memmove are the word-wise ones" \
+    "nm '$W/cpu_bench_sym.armv5' | grep -q ' [Tt] memcpy$' &&
+     ! nm '$W/cpu_bench_sym.armv5' | grep -q 'memcpySmall'"
 fi
 cd "$ROOT"
-chk "the device's main loop draws through mdj_fb_due (test player 5, FINDINGS Addendum 76 §15; Sander's decision of 2026-11-21, DECISIONS Q130; a check of the player's source, which only the unit's device path runs): its one frame gate is mdj_fb_due(&a->fb,t,last_ui), a frame at most every 40 ms or, once the start has measured the panel's refresh, every 33.3 ms, and never before the hidden buffer's settle (display_safety_test [8] and [10] run mdj_fb_due itself in the four builds), and no other gate on last_ui (the player before drew at t-last_ui>40000 whatever the refresh)" "[ \$(grep -cF 'if(a->have_fb&&mdj_fb_due(&a->fb,t,last_ui)){ last_ui=t; app_draw(a,&a->fb); mdj_fb_flip(&a->fb);' player/src/mdj_player.c) = 1 ] && [ \$(grep -c 'mdj_fb_due(' player/src/mdj_player.c) = 1 ] && ! grep -q 'last_ui>' player/src/mdj_player.c"
-# test player 5's Build C (FINDINGS Addendum 76 §19): legs added here, after §9, so that the line numbers the builds before it, the
-# verifier and Addendum 76 cite for the legs above stay valid; each runs as the legs of its kind above (§5's deck_test, §6's sessions on the
-# stick layout)
-chk "deck_test [22] (test player 5, FINDINGS Addendum 76 §1 and §19; tests/deck_test.c [22], 8 checks, the host's run of leg 129 — the ASan+UBSan, 32-bit and ARMv5 deck_test legs run them too): a key step while the stretcher holds the look-ahead the clock rendered at the pitch before it, which the deck takes run by run at the pitch each part was rendered at (mdj_kl_src_q16, Build A's runs; until test player 5 all of it at the pitch of the moment, and with SoundTouch's look-ahead beat 47 of the key-step session went out 4.56 ms late) — with MASTER TEMPO on at 0 %, KEY SHIFT 0 -> +2 -> 0 -> -2 -> 0, each step taken with 3000 frames or more rendered ahead: the heard position (mdj_deck_heard_pos, BEAT SYNC's and the output clock's) moves on each period by the frames heard at the stretcher's tempo times the pitch they were rendered at, within 48 frames, over the 40 periods after the step (taken at the new pitch it moved -133 to 685 frames in a period); and playback leaving the stretcher a period after a key step (keylock off, KEY SHIFT +2 -> +1, then 0; MASTER TEMPO at +6 %, KEY SHIFT +2 -> 0, then KEYLOCK off) or once the clock rendered at the new pitch, the frames heard still the old pitch's (two runs ahead; +2 -> 0 and -2 -> +1, KEYLOCK off) goes on from the frame heard next, read back from the audio, within 2 frames (taken at the new pitch: 41 to 373 frames off)" "sed -n '/^\[22\]/,/^\$/p' '$W/dall.txt' > '$W/d22.txt'; [ \$(grep -c '^  ok' '$W/d22.txt') = 8 ] && ! grep -q 'FAIL' '$W/d22.txt'"
-if [ -n "${MDJ_REAL:-}" ] && [ -f "$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb" ]; then
-  RL="$(readlink -f "$MDJ_REAL")"; cd player
-  chk "master tempo on and the key shifted every 300 ms (0, +1, -1, +2 ...) at sync_trim_us=3000, at the device's pass rate (test player 5, FINDINGS Addendum 76 §19: Addendum 58 second review S2's session, tests/testdata/sim_kssteps.txt until Build A2 gave that name to the scenarios aimed at the S2 and rest-2 rules, DECISIONS Q133 — kept, its events unchanged, as tests/testdata/sim_ksmton.txt; MDJ_SIM_PERIOD=96, stall_check.py --trim --seams 0): every beat at its trimmed heard time, none superseded, none lost — each step leaves up to ~95 ms of the stretcher's look-ahead rendered at the pitch before it, which the deck takes at that pitch (mdj_kl_src_q16's runs, Addendum 76 §1); taken at the new pitch, the heard position jumped by the look-ahead times the step and beat 47 went out 4.56 ms late (the session's purpose before test player 5 kept, none superseded and every beat on time; its 2 unjudged beats, which the SoundTouch keylock's runs leave none of, are counted on the aimed scenarios, legs 279 and 280)" "printf 'sync_trim_us=3000\n' > '$W/trimKO.txt' && rm -rf '$W/stickKO' && cp -a '$RL/stick' '$W/stickKO' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKO.raw' tests/testdata/sim_ksmton.txt --shots '$W' --stick '$W/stickKO' --settings '$W/trimKO.txt' > '$W/trimKO.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trimKO.out' tests/testdata/sim_ksmton.txt --seams 0"
-  chk "the same at sync_trim_us=20000, at the device's pass rate and at the gate's (test player 5, FINDINGS Addendum 76 §19; tests/testdata/sim_ksmton.txt, the runs of Addendum 58 third review rest-2's leg before test player 5): every beat at its trimmed heard time, none superseded, none lost, in both (without the runs beat 47 went out 4.56 ms late at the device's 2.2 ms passes; the gate's 11.6 ms passes reach no beat with it)" "printf 'sync_trim_us=20000\n' > '$W/trimKO2.txt' && rm -rf '$W/stickKO2' && cp -a '$RL/stick' '$W/stickKO2' && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKO2.raw' tests/testdata/sim_ksmton.txt --shots '$W' --stick '$W/stickKO2' --settings '$W/trimKO2.txt' > '$W/trimKO2.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trimKO2.out' tests/testdata/sim_ksmton.txt --seams 0 && MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simKO3.raw' tests/testdata/sim_ksmton.txt --shots '$W' --stick '$W/stickKO2' --settings '$W/trimKO2.txt' > '$W/trimKO3.out' 2>&1 && python3 -I tests/stall_check.py --trim '$W/trimKO3.out' tests/testdata/sim_ksmton.txt --seams 0"
-  cd "$ROOT"
-else pskip "the key-step session with master tempo on (test player 5, FINDINGS Addendum 76 §19): MDJ_REAL with its stick/ layout"; fi
-
-# test player 5.1 (FINDINGS Addendum 77 §9-§13): legs added here, after Build C's, so that the line numbers the builds and Addenda before it cite
-# for the legs above stay valid; each runs as the legs of its kind above (§5's tests in the host, ASan+UBSan, 32-bit and ARMv5 builds, §9's CPU budget)
-cd player
-chk "span_test (test player 5.1, FINDINGS Addendum 77 §10, §11; tests/span_test.c, 16 checks), on the host and under ASan+UBSan, the same output: the clock's runs — at exactly 1.0 from a whole frame the frames copied as the window holds them (mdj_pcm_span1), and the 16 taps from a run of the ring looked up once (mdj_pcm_span) — give what test player 5's per-frame loop (a copy in the test) gives, bit for bit: the audio, the clock (position, playing, ended, the sinc bank) and what the window was told (want, seek_req, underruns), at the ring's wrap, the window's lower and upper edges, a cue's pre-roll and where the ring or a pre-roll listed before it takes over, the track's end, fractional positions, other rates and reverse, both interpolators, blocks of 1 to 4096 frames, flat buffers, 4,500 random renders (each pre-roll's frames marked, so a frame read from another source shows); and the runs are taken: a 256-frame period at 1.0 and at +6 % makes one lookup, none a frame (the per-frame loop: 256)" "gcc -O2 -std=gnu11 -Wall -Wno-misleading-indentation -Werror -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/span_test' tests/span_test.c -lm && '$W/span_test' > '$W/span.txt' && grep -q '^ALL SPAN TESTS PASSED (0 failures)\$' '$W/span.txt' && [ \$(grep -c '^  ok' '$W/span.txt') = 16 ] && ! grep -q 'FAIL' '$W/span.txt' && gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/span_san' tests/span_test.c -lm && ASAN_OPTIONS=detect_leaks=0 '$W/span_san' > '$W/span_san.txt' 2> '$W/span_san.err' && cmp -s '$W/span.txt' '$W/span_san.txt' && ! grep -q 'runtime error\|AddressSanitizer' '$W/span_san.err'"
-chk "span_test as a 32-bit binary passes, its output the host's (test player 5.1, FINDINGS Addendum 77 §10, §11)" "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/span32' tests/span_test.c && '$W/span32' > '$W/span32.txt' && cmp -s '$W/span.txt' '$W/span32.txt'"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 span_test passes as compiled for the unit (a static ARM EABI binary under qemu-arm), its output the host's (test player 5.1, FINDINGS Addendum 77 §10, §11)" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/span_test.armv5' tests/span_test.c src/atomics_mt.c -lm && file '$W/arm/span_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/span_test.armv5' > '$W/span_arm.txt' && cmp -s '$W/span.txt' '$W/span_arm.txt'"
-else need "ARMv5 span_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-cd "$ROOT"
-chk "deck_test [23] (test player 5.1, FINDINGS Addendum 77 §9 and §12; tests/deck_test.c [23], 16 checks, the host's run of leg 129 — the ASan+UBSan, 32-bit and ARMv5 deck_test legs run them too), read back from the audio (a ramp naming its frames), 256-frame periods: the screen and the jog display at the frame heard (mdj_deck_shown_pos, DECISIONS Q139) — with MASTER TEMPO at +2 and +6 % it moves on every picture 50 ms apart by the frames rendered x the tempo, within 4 frames, and lies within 10 ms of the frame heard, while the clock (the control) stood still on 15 % of the pictures or more and ran 50 ms or more ahead; at a hot cue at the cue as it is pressed and a period x the tempo on after the first period (the clock ~93 ms past it); in a 34 ms loop with more than two laps rendered ahead, in the loop within 10 ms of the frame heard; with REV going back, within 10 ms; after a pause, on the clock; and the stretcher on a paused deck (DECISIONS Q140), with MASTER TEMPO and with KEY SHIFT (keylock off): the tail heard, then silence, and over the next second no sequence made and no candidate searched (it worked on the zeros), PLAY heard from the first frame of the first period, from the frame it started from (18-78 ms of the stretcher's silence came first); the pause itself the same audio bit for bit as a twin deck's in SLIP PAUSE, whose stretcher goes on taking zeros (at -8, -6, 0, +6 and +8 %, paused at 8 moments of a sequence each: the stretcher stands only once nothing but silence is left in it); SEARCH held on such a deck, the scan heard from its first frame; with VINYL SPEED ADJUST's start and a hand on and off its platter, every frame of every period silent; SLIP PAUSE goes on through the stretcher, its background with it, the shown position on the stopped clock all the while (the zeros it takes are no track)" "sed -n '/^\[23\]/,/^\$/p' '$W/dall.txt' > '$W/d23.txt'; [ \$(grep -c '^  ok' '$W/d23.txt') = 16 ] && ! grep -q 'FAIL' '$W/d23.txt'"
-chk "the screen and the jog display show the frame heard (test player 5.1, FINDINGS Addendum 77 §9, DECISIONS Q139; a check of the player's source — deck_test [23] runs mdj_deck_shown_pos in the four builds): the deck screen takes its position from mdj_deck_shown_pos(d) and the jog display from mdj_deck_shown_pos(a->deck), once each, and neither from the clock any more (mdj_clock_frame, mdj_pos: with the keylock they stood still on a picture in four and ran 15-83 ms ahead of the sound)" "[ \$(grep -c 'uint32_t pos=mdj_deck_shown_pos(d); uint32_t rate=d->rate;' player/src/mdj_ui.h) = 1 ] && ! grep -q 'uint32_t pos=mdj_clock_frame(&d->clk); uint32_t rate=d->rate;' player/src/mdj_ui.h && [ \$(grep -c 'if(a->deck){ pos=mdj_deck_shown_pos(a->deck); cue=a->deck->cue;' player/src/mdj_player.c) = 1 ] && ! grep -q 'pos=mdj_pos(a->deck); cue=a->deck->cue;' player/src/mdj_player.c"
-# the keylock's cost through the decoded window (test player 5.1, FINDINGS Addendum 77 §10-§12): cpu_bench keylock_deck, the deck as the player renders
-# it through a window made by hand (no decoder), its 256-frame periods split at cpu_bench_mark() in the qemu log (bench/periodmax.c, §9's leg)
-if [ $QEMU_OK = 1 ] && [ -x "$W/cpu_bench_sym.armv5" ] && [ -x "$W/periodmax" ]; then
-  MK=$(nm "$W/cpu_bench_sym.armv5" | awk '$3=="cpu_bench_mark"{print $1}')
-  kdk(){ qemu-arm-static -d exec,nochain,in_asm -D /dev/fd/3 "$W/cpu_bench_sym.armv5" keylock_deck "$@" 3>&1 >/dev/null 2>/dev/null | "$W/periodmax" "$MK" | sed -n 's/^periods \([0-9]*\), largest \([0-9]*\) instructions (period [0-9]*), mean \([0-9]*\)$/\1 \2 \3/p'; }
-  isn(){ case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
-  read -r k6n k6l k6m <<< "$(kdk 6 1 1 0)"; read -r k2n k2l k2m <<< "$(kdk 2 1 1 0)"; read -r khn khl khm <<< "$(kdk 6 1 2 1)"; read -r kpn kpl kpm <<< "$(kdk 6 1 2 2)"
-  read -r kzn kzl kzm <<< "$(kdk 6 1 1 3)"; read -r kon kol kom <<< "$(kdk 6 0 1 3)"; read -r kfn kfl kfm <<< "$(kdk 6 1 1 4)"
-  KOK=1; for v in "$k6l" "$k6m" "$k2l" "$k2m" "$khl" "$kpl" "$kzm" "$kom" "$kfl" "$kfm"; do isn "$v" || KOK=0; done
-  if [ $KOK = 1 ] && [ "$k6n" = 172 ] && [ "$k2n" = 172 ] && [ "$khn" = 344 ] && [ "$kpn" = 344 ] && [ "$kzn" = 172 ] && [ "$kon" = 172 ] && [ "$kfn" = 172 ]; then
-    K6S=$((k6m*44100/256)); K2S=$((k2m*44100/256)); KZS=$((kzm*44100/256)); KOS=$((kom*44100/256)); KFS=$((kfm*44100/256))
-    if [ $K6S -le 45000000 ] && [ $K2S -le 45000000 ] && [ "$k6l" -le 500000 ] && [ "$k2l" -le 500000 ] && [ "$khl" -le 500000 ] && [ "$kpl" -le 500000 ] && [ $KZS -le 1000000 ] && [ $KZS -le $((2*KOS)) ] && [ $KFS -ge 50000000 ] && [ "$kfl" -ge 1000000 ]; then
-      pass "the keylock through the decoded window (test player 5.1, FINDINGS Addendum 77 §10-§12; cpu_bench keylock_deck, bench/periodmax.c, 256-frame periods): MASTER TEMPO at +6 % $K6S and at +2 % $K2S ARM instructions a second (<= 45 M; test player 5: 56.6 and 55.3 M, the clock's sinc a frame at 1.0), the largest period $k6l and $k2l (<= 0.5 M; 1.45 and 1.42 M, a sequence's input in one period); a hot cue every second inside the window, its largest period $khl, and into a cue's pre-roll and back every 0.4 s, $kpl (<= 0.5 M; 1.60 M, the stretcher's restart); paused, $KZS a second (<= 1 M and at most twice the paused deck's without the keylock, $KOS; 30.3 M on the zeros); the control, the clock at 1.0 from a fraction of a frame (MASTER TEMPO switched on while playing: no copy), $KFS a second and $kfl in its largest period (>= 50 M and >= 1 M: the measure sees the per-frame path)"
-    else fail "the keylock through the decoded window: MASTER TEMPO at +6 % $K6S and +2 % $K2S a second (<= 45 M), largest $k6l, $k2l (<= 0.5 M); hot cues $khl, the pre-roll $kpl (<= 0.5 M); paused $KZS a second (<= 1 M, <= 2 x $KOS); the control $KFS a second (>= 50 M), largest $kfl (>= 1 M)"; fi
-  else fail "the keylock through the decoded window: cpu_bench keylock_deck gave no count (periods $k6n $k2n $khn $kpn $kzn $kon $kfn: wanted 172 172 344 344 172 172 172)"; fi
-else need "the keylock's cost through the decoded window (test player 5.1): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
-
-# test player 6a (FINDINGS Addendum 78 §1, §2): legs added here, after test player 5.1's, so that the line numbers the builds and Addenda
-# before it cite for the legs above stay valid; each runs as the legs of its kind above (§5's tests on the host, under ASan+UBSan and
-# ThreadSanitizer, §7's 32-bit, §8's ARMv5 under qemu-arm, §5's sims on the synthetic track)
-cd player
-chk "reader_test (test player 6a, FINDINGS Addendum 78 §1, §11, §14; since test player 6b, FINDINGS Addendum 79 §1-§2, [5] the new nudge and [13] the pace; tests/reader_test.c, src/mdj_reader.h, 49 checks since release A59, FINDINGS Addendum 82 §2, §4 and §19: [13] also reads the deadlines the reader asks for; 53 since test player 6g, FINDINGS Addendum 90 §3 and §7: [11] the reader reads first, a check more, and [14] the nudge through a key's wait, three), on the host and under ASan+UBSan: [1] the mailbox keeps the keys' order: a key read while another waits for the main loop waits behind it, deck-only or not (10,000 random edges, every action in the order read; a reader acting at once on every deck-only key puts thousands out of order); [2] no key lost, a full mailbox counting what it could not take; [3] the BROWSE knob's turns summed while SHIFT is the same, never across a key; [4] every jog count reaches the model, fed every 4 reads of 1 ms and at once at a touch change, never while a key waits, and since test player 6b every read's count and time reaches the nudge, held while a key waits, none lost (since test player 6g fed read by read at the first open one: DECISIONS Q199); [5] the nudge (test player 6b, the CDJ's: src/mdj_nudge.h), fed every read: a push at 120, 180 and 270 degrees a second bends the deck as much fed by the reader as by the main loop's passes (within 3 %) and at every 1 ms read the same (within 1 %): it does not grow with the calls, as the old one did (the DJ review's PLATTER-9); [6] one read in six carries a count of the 6 ms sensor, its intervals 6 ms; [7] the touch line through the driver's keyboard_read_touchwheel: a touch seen three reads late, a one-read glitch a pulse of exactly three reads, which the reader counts; [8] the BROWSE knob's reversal filter at 1 ms reads; [9] the LED record mdj_out_write's byte for byte, the stick's mux in each; [10] the thread: every read and LED record on the reader's one thread, the posted state written once then its change, a refused record tried again after 100 ms, not at every read, stop ends it, a read about every millisecond; no read and no LED record while it holds the deck lock (its owner tracked: such a loop fails with a message, never deadlocks the test); [11] the guard (DECISIONS Q157), since test player 6g read first (Q200's fourth item; FINDINGS Addendum 90 §7): another thread holding the deck lock 60 ms, each hold begun right after a step (test player 6d, FINDINGS Addendum 81 §6: 6a's holds began anywhere, and one begun between the reader's read and its step failed the check ~2 % of runs; since 6g's fix round, its independent check's L8, the reader parked in its sleep after that step until the hold has begun, through the loop's own cns hook, so that a test thread held off the CPU cannot find a record in hand): in each of five the reader reads the device at its next period, keeps that record whole through the hold (its periods counted as kept, none skipped) and steps it after with that read's own time, the read in its first period of the hold by its own clock readings; in every hold its periods counted, going on through the hold, never a second read; the lock held at random 1-20 ms on a stand-in of the driver (the jog's count added up until a read takes it, a key's word up for the whole press): every record read stepped once and in order, every jog count, every press seen down and up; a record read just before another thread took the lock kept whole and stepped in the next free period; every record, a kept one too, stepped with its own read's time and the time since the record before (release A59, FINDINGS Addendum 82 §2: the independent check of 6a's follow-up stepped kept records with the period's time, mutation G8b, and every leg passed); [12] the wait: one reading of the clock a period; clock_nanosleep refused (EINVAL): a period's relative sleep, never a spin; [13] the pace (DECISIONS Q160): on a stand-in of the driver, a session of idle stretches, turns, touches and presses: every jog count, every press down and up and every touch change reaches the step across the changes of pace; idle, a read every 4 ms; a turn or a touch brings the 1 ms reads back at once, counted as the reader counts its own periods (release A59, FINDINGS Addendum 82 §4; 6b's check timed one gap, the next read within 2.5 ms, and failed when the test's ordinary thread was held off the CPU 4.75 ms beside busy loops): every read stepped once in a period of its own, the turn's first count shown at the first read after the driver's sample and the touch at the fourth from the line's change, the period after each 1 ms and the one before slow, then at least 25 reads in the 50 ms after each (the slow pace gives at most 13), and they go on 500 ms after the last count or touch; a run that does not end in 240 s fails, saying so" "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/reader_test' tests/reader_test.c -lm -lpthread && '$W/reader_test' > '$W/reader.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/reader.txt' && [ \$(grep -c '^  ok ' '$W/reader.txt') = 53 ] && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/reader_san' tests/reader_test.c -lm -lpthread && '$W/reader_san' > '$W/reader_san.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/reader_san.txt' && [ \$(grep -c '^  ok ' '$W/reader_san.txt') = 53 ]"
-chk "reader_test under ThreadSanitizer (test player 6a, FINDINGS Addendum 78 §1, §11): the reader's thread against the main side — the mailbox, the LED state and the stop flag under one lock, the LED records written outside it; since the guard ([11]) another thread holding the lock, at random, and taking it between a read and its step — race-free with NO suppression (run with the address space's randomisation off where the host's kernel needs it for TSan: setarch -R)" "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/reader_tsan' tests/reader_test.c -lm -lpthread && { SA=''; setarch \$(uname -m) -R true 2>/dev/null && SA=\"setarch \$(uname -m) -R\"; \$SA '$W/reader_tsan' > '$W/reader_tsan.txt' 2>&1; } && grep -qx 'PASSED: 0 failure(s)' '$W/reader_tsan.txt' && ! grep -q ThreadSanitizer '$W/reader_tsan.txt'"
-chk "reader_test as a 32-bit binary passes, its 53 checks (49 until test player 6g) (test player 6a, FINDINGS Addendum 78 §1, §11, §14; test player 6b, Addendum 79 §1-§2; test player 6d, Addendum 81 §6; release A59, Addendum 82 §2, §4)" "$X32 -Isrc -o '$W/reader32' tests/reader_test.c -lm && '$W/reader32' > '$W/reader32.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/reader32.txt' && [ \$(grep -c '^  ok ' '$W/reader32.txt') = 53 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 reader_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm (test player 6a, FINDINGS Addendum 78 §1, §11, §14; test player 6b, Addendum 79 §1-§2; test player 6d, Addendum 81 §6; release A59, Addendum 82 §2, §4, §19; 48 checks (44 until test player 6g: [11]'s read in the hold's first period and [14]'s three): the thread's cadence, its periods through a hold and [13]'s timing printed, not checked, under emulation; [13]'s pace as the reader counts it checked)" "$ARM -Isrc -o '$W/arm/reader_test.armv5' tests/reader_test.c src/atomics_mt.c -lm && file '$W/arm/reader_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/reader_test.armv5' --no-timing > '$W/reader_arm.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/reader_arm.txt' && [ \$(grep -c '^  ok ' '$W/reader_arm.txt') = 48 ]"
-else need "ARMv5 reader_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "jogrec_test (test player 6a, FINDINGS Addendum 78 §2; tests/jogrec_test.c, src/mdj_jogrec.h, 13 checks), on the host and under ASan+UBSan, the same files: [1] a synthetic session (20,000 reads, the deck's state changing, since test player 6b the nudge's level with it) round-trips exactly, read back byte by byte from the format, not the writer; [2] a full block (1,000 records, 1,500 reads) keeps the first 1,000, overwrites none, counts the rest and says it filled; [3] nothing written while the flag is absent (50 steps of the main loop with reads: no file, no block, nothing recorded), one recording with the flag, the file written once when it goes and never after; [4] a FIFO (without blocking), a symbolic link and a folder in the file's place refused, nothing written" "rm -rf '$W/jr1' '$W/jr2' && mkdir -p '$W/jr1' '$W/jr2' && gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/jogrec_test' tests/jogrec_test.c -lpthread && '$W/jogrec_test' '$W/jr1' > '$W/jogrec.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/jogrec.txt' && [ \$(grep -c '^  ok ' '$W/jogrec.txt') = 13 ] && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/jogrec_san' tests/jogrec_test.c -lpthread && '$W/jogrec_san' '$W/jr2' > '$W/jogrec_san.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/jogrec_san.txt' && cmp '$W/jr1/rt.bin' '$W/jr2/rt.bin' && cmp '$W/jr1/full.bin' '$W/jr2/full.bin'"
-chk "jogrec_test as a 32-bit binary passes, the same files as the host's (test player 6a, FINDINGS Addendum 78 §2)" "rm -rf '$W/jr3' && mkdir -p '$W/jr3' && $X32 -Isrc -o '$W/jogrec32' tests/jogrec_test.c && '$W/jogrec32' '$W/jr3' > '$W/jogrec32.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/jogrec32.txt' && cmp '$W/jr1/rt.bin' '$W/jr3/rt.bin' && cmp '$W/jr1/full.bin' '$W/jr3/full.bin'"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 jogrec_test passes as compiled for the unit, the same files as the host's (test player 6a, FINDINGS Addendum 78 §2)" "rm -rf '$W/jr4' && mkdir -p '$W/jr4' && $ARM -Isrc -o '$W/arm/jogrec_test.armv5' tests/jogrec_test.c src/atomics_mt.c && file '$W/arm/jogrec_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/jogrec_test.armv5' '$W/jr4' > '$W/jogrec_arm.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/jogrec_arm.txt' && cmp '$W/jr1/rt.bin' '$W/jr4/rt.bin' && cmp '$W/jr1/full.bin' '$W/jr4/full.bin'"
-else need "ARMv5 jogrec_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the jog recorder through the player (test player 6a, FINDINGS Addendum 78 §2; tests/testdata/sim_jogrec.txt + tests/jogrec_check.py, the synthetic track, --unit 0x0d): JOGREC 1, the flag file appearing, starts it; every raw record the reader reads is recorded — its time, the count as the driver gave it, the touch line, whether a count came, the 2 ms between — with the deck's state when it changes (playing, VINYL, the tempo PITCH set; since test player 6b the nudge's level, 1 here, in each); JOGREC 0 writes the file beside the shots: exactly the session's nine reads and three states, nothing from before or after; tools/mdj_jogrec.py reads it; the same file from the ASan+UBSan and 32-bit builds" "rm -rf '$W/jrs1' '$W/jrs2' '$W/jrs3' && mkdir -p '$W/jrs1' '$W/jrs2' '$W/jrs3' && '$W/mdj_player' --sim '$W/jrs1/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs1' --unit 0x0d $T3 > '$W/jrs1/log' 2>&1 && python3 -I tests/jogrec_check.py '$W/jrs1/mdj_jogrec.bin' | grep -q '^PASSED' && python3 -I ../tools/mdj_jogrec.py '$W/jrs1/mdj_jogrec.bin' | grep -q '12 records (9 reads, 3 of the deck.s state)' && grep -q 'jogrec: the flag is gone: 12 records (9 reads, 3 of the deck.s state) written to' '$W/jrs1/log' && '$W/player_san' --sim '$W/jrs2/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs2' --unit 0x0d $T3 > '$W/jrs2/log' 2>&1 && cmp '$W/jrs1/mdj_jogrec.bin' '$W/jrs2/mdj_jogrec.bin' && '$W/player32' --sim '$W/jrs3/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs3' --unit 0x0d $T3 > '$W/jrs3/log' 2>&1 && cmp '$W/jrs1/mdj_jogrec.bin' '$W/jrs3/mdj_jogrec.bin'"
-if [ $QEMU_OK = 1 ]; then
-  chk "the jog recorder through the player as compiled for the unit (test player 6a, FINDINGS Addendum 78 §2; the image's player under qemu-arm): its file passes jogrec_check.py on its own and is the host's" "rm -rf '$W/jrs4' && mkdir -p '$W/jrs4' && qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/jrs4/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs4' --unit 0x0d $T3 > '$W/jrs4/log' 2>&1 && python3 -I tests/jogrec_check.py '$W/jrs4/mdj_jogrec.bin' | grep -q '^PASSED' && cmp '$W/jrs1/mdj_jogrec.bin' '$W/jrs4/mdj_jogrec.bin'"
-else need "the jog recorder through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the keys' and the jog's order through the 1 ms reader (test player 6a, FINDINGS Addendum 78 §1; tests/testdata/sim_order.txt, the synthetic track, --unit 0x0d, QUANTIZE off in the settings): with the reader's mailbox taken once a render block (MDJ_SIM_DRAIN=block: a slow main loop) HOT CUE 1 and AUTO LOOP 4, deck-only, read while QUANTIZE waits for the main loop, wait behind it (through the main loop), and the platter grabbed while VINYL waits is fed after it, in VINYL's new mode (CDJ); the audio the same as with the mailbox taken after every record, where both acted at once, up to 3.9 s: the cue on the grid (the call lands on beat frame 41365), the loop where it was pressed; after it only the scratch's start moves, a pass later by design; the same under ASan+UBSan, its audio and its own trace" "printf 'quantize=0\n' > '$W/ordq1.txt' && cp '$W/ordq1.txt' '$W/ordq2.txt' && cp '$W/ordq1.txt' '$W/ordq3.txt' && MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/mdj_player' --sim '$W/ord1.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq1.txt' $T3 > '$W/ord1.log' 2>&1 && MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/mdj_player' --sim '$W/ord2.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq2.txt' $T3 > '$W/ord2.log' 2>&1 && cmp -n 687960 '$W/ord1.raw' '$W/ord2.raw' && grep -q 'sim: reader: HOT1 down at once' '$W/ord1.log' && grep -q 'sim: reader: AUTO_LOOP_4 down at once' '$W/ord1.log' && grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord2.log' && grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord2.log' && [ \"\$(grep 'touched 1' '$W/ord2.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ] && grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord1.log' && grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord2.log' && MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/player_san' --sim '$W/ord3.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq3.txt' $T3 > '$W/ord3.log' 2>&1 && cmp '$W/ord2.raw' '$W/ord3.raw' && grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord3.log' && grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord3.log' && [ \"\$(grep 'touched 1' '$W/ord3.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ]"
-chk "/dev/keyb has one reader and one writer of its LED records on the unit, the 1 ms reader (test player 6a, FINDINGS Addendum 78 §1, the DJ review's first risk; a check of the player's source, which only the unit's device path runs: reader_test [10] runs the reader's loop, and mdj_rd_led_flush's record is mdj_out_write's): the main loop reads the device only when the reader could not start (its read(kfd, guarded by !a->rd_thread; the other one is MDJ_DIAG's 40 s input capture, which with its LED walk runs before the reader starts), app_leds writes a record only then, mdj_out_flush is called nowhere in the player, the reader is started once, after app_diag, and stopped first thing at the one exit path" "[ \$(grep -c 'read(kfd' src/mdj_player.c) = 2 ] && [ \$(awk '/^static void app_diag\(/{f=1} f&&/read\(kfd/{n++} /^static void app_draw\(/{f=0} END{print n+0}' src/mdj_player.c) = 1 ] && grep -q 'if(!a->rd_thread&&kfd>=0){ int r=read(kfd' src/mdj_player.c && ! grep -q 'mdj_out_flush(' src/mdj_player.c && [ \$(grep -c 'mdj_rd_led_flush(' src/mdj_player.c) = 1 ] && grep -q 'if(!a->rd_thread&&a->out.dirty){ a->out.dirty=0; want=a->out.want; w=1; }' src/mdj_player.c && [ \$(grep -c 'mdj_thread_start(&a->rd_th,app_reader,a)' src/mdj_player.c) = 1 ] && awk '/^  app_diag\(a,kfd\);/{d=NR} /mdj_thread_start\(&a->rd_th,app_reader,a\)/{r=NR} END{exit !(d&&r&&d<r)}' src/mdj_player.c && awk '/^static void app_shutdown\(/{f=1;n=0} f{n++; if(n==3){ ok=index(\$0,\"a->rd.stop=1\")>0; f=0 }} END{exit !ok}' src/mdj_player.c"
-chk "the main loop writes the deck under its lock (test player 6a, FINDINGS Addendum 78 §1; a check of the player's source: the 1 ms reader acts on the deck at any time, under the lock): app_push_settings, which wrote the deck's settings (QUANTIZE, VINYL, MASTER TEMPO, the brake, the fader through act_pitch) without it, every caller holding none, now takes the lock around them" "awk '/^static void app_push_settings\(app_t\*a\)\{/{f=1} f&&/^  pthread_mutex_lock\(&a->mx\);/{l=NR} f&&/^  if\(a->deck\)\{ mdj_deck_t\*dk=a->deck; dk->quantize=/{d=NR} f&&/^  pthread_mutex_unlock\(&a->mx\);/{u=NR; exit} END{exit !(l&&d&&u&&l<d&&d<u)}' src/mdj_player.c"
-chk "the 1 ms reader allocates nothing, prints nothing and never waits for the deck lock on the unit (test player 6a, FINDINGS Addendum 78 §1, §11, §12; a check of the player's source: at SCHED_FIFO just below the audio thread, a spinning allocator lock or the stdio lock held by a lower thread would hold it, and the deck lock with it; a reader waiting for the deck lock would lend its priority to whoever holds it, DECISIONS Q157): the bodies of app_rd_step, app_reader and mdj_rd_loop call no malloc, calloc, realloc, free, strdup, app_toast, app_sync_cues or mdj_pcm_set_cues, every fprintf in them is the sim's trace (a->sim&&getenv), and none calls pthread_mutex_lock (the lock is tried); since the independent check of test player 6a (its M2), act_key's cases for the keys app_key_deck_only names (the list read from the code, the AUTO LOOP 2 .. LOOP ROLL range from the key enum: 21 case lines) and its AUTO LOOP block, the code the reader runs for a key, call none of those nor fprintf or printf. The leg is lexical: it reads those bodies and those cases only, so an allocating or printing callee (mdj_hot_press, mdj_auto_loop, app_sync_align and the deck's other calls) would pass it; since test player 6g's fix round (its independent check's L6) rdmain_test [6] and [7] count at run time, on the reader's thread, every allocator and every stdio call its step, the deck-only keys and their callees make, and the player does not print a line said on that thread (app_fprintf counts it, the main loop's app_rd_say says how many)" "for fn in 'static void app_rd_step(' 'static void* app_reader(' ; do awk -v h=\"\$fn\" 'index(\$0,h)==1{f=1} f{print; n+=gsub(/\\{/,\"{\"); n-=gsub(/\\}/,\"}\"); if(n==0) exit}' src/mdj_player.c; done > '$W/rd_body.c' && awk 'index(\$0,\"static inline void mdj_rd_loop(\")==1{f=1} f{print; n+=gsub(/\\{/,\"{\"); n-=gsub(/\\}/,\"}\"); if(n==0) exit}' src/mdj_reader.h >> '$W/rd_body.c' && [ \$(wc -l < '$W/rd_body.c') -gt 40 ] && ! sed 's:/\\*.*\\*/::g' '$W/rd_body.c' | grep -Eq '(^|[^_a-zA-Z0-9])(malloc|calloc|realloc|free|strdup|app_toast|app_sync_cues|mdj_pcm_set_cues) *\\(' && ! grep 'fprintf' '$W/rd_body.c' | grep -vq 'a->sim&&getenv(' && ! sed 's:/\\*.*\\*/::g' '$W/rd_body.c' | grep -q 'pthread_mutex_lock *(' && DK=\$(awk '/^static int app_key_deck_only\\(/{f=1} f{print} f&&/default: return 0;/{exit}' src/mdj_player.c | grep -o 'K_[A-Z0-9_]*' | LC_ALL=C sort -u | tr '\\n' ' ') && RG=\$(sed -n '/^enum { K_PLAY/,/K__N };/p' src/mdj_keymap.h | sed 's:/\\*.*\\*/::g' | tr ',' '\\n' | tr -d ' ' | grep -o '^K_[A-Z0-9_]*' | awk '/^K_AUTO_LOOP_2\$/{f=1} f{print} /^K_LOOP_ROLL\$/{exit}' | tr '\\n' ' ') && [ -n \"\$RG\" ] && [ -n \"\$DK\" ] && awk -v keys=\"\$DK \$RG\" 'BEGIN{n=split(keys,K,\" \"); for(i=1;i<=n;i++) D[K[i]]=1} index(\$0,\"static void act_key(app_t*a,int key,int down,int shift){\")==1{f=1; next} f&&/^}/{exit} f{ if(\$0 ~ /^    case K_/){ c=0; s=\$0; while(match(s,/case K_[A-Z0-9_]+:/)){ k=substr(s,RSTART+5,RLENGTH-6); if(k in D) c=1; s=substr(s,RSTART+RLENGTH) } } else if(\$0 ~ /^    default:/) c=0; if(index(\$0,\"  if(key>=K_AUTO_LOOP_2&&key<=K_AUTO_LOOP_1){\")==1) al=1; if(c||al) print; if(al&&\$0 ~ /return; }\$/) al=0 }' src/mdj_player.c > '$W/rd_cases.c' && [ \$(grep -c 'case K_' '$W/rd_cases.c') = 21 ] && grep -q 'key>=K_AUTO_LOOP_2&&key<=K_AUTO_LOOP_1' '$W/rd_cases.c' && ! sed 's:/\\*.*\\*/::g' '$W/rd_cases.c' | grep -Eq '(^|[^_a-zA-Z0-9])(malloc|calloc|realloc|free|strdup|app_toast|app_sync_cues|mdj_pcm_set_cues|fprintf|printf) *\\('"
-chk "the keys' and the jog's order through the 1 ms reader as a 32-bit binary (test player 6a, FINDINGS Addendum 78 §1; sim_order.txt as above, MDJ_SIM_DRAIN=block): HOT CUE 1 and AUTO LOOP 4 wait behind QUANTIZE, the grab is fed in VINYL's new mode, the call lands on beat frame 41365; its audio the host's with the mailbox taken after every record up to 3.9 s, and the host's with it taken once a block in full" "printf 'quantize=0\n' > '$W/ordq4.txt' && MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/player32' --sim '$W/ord4.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq4.txt' $T3 > '$W/ord4.log' 2>&1 && cmp -n 687960 '$W/ord1.raw' '$W/ord4.raw' && cmp '$W/ord2.raw' '$W/ord4.raw' && grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord4.log' && grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord4.log' && [ \"\$(grep 'touched 1' '$W/ord4.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ] && grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord4.log'"
-if [ $QEMU_OK = 1 ]; then
-  chk "the keys' and the jog's order through the 1 ms reader as compiled for the unit (test player 6a, FINDINGS Addendum 78 §1; the image's player under qemu-arm, sim_order.txt as above): the same checks within its own build, its libmad being FPM_ARM's — with the mailbox taken after every record HOT CUE 1 and AUTO LOOP 4 act at once, with it taken once a render block they wait behind QUANTIZE and the grab is fed in VINYL's new mode; the audio the same up to 3.9 s, the call on beat frame 41365 in both" "printf 'quantize=0\n' > '$W/ordq5.txt' && cp '$W/ordq5.txt' '$W/ordq6.txt' && MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ord6.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq6.txt' $T3 > '$W/ord6.log' 2>&1 && MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ord5.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq5.txt' $T3 > '$W/ord5.log' 2>&1 && cmp -n 687960 '$W/ord6.raw' '$W/ord5.raw' && grep -q 'sim: reader: HOT1 down at once' '$W/ord6.log' && grep -q 'sim: reader: AUTO_LOOP_4 down at once' '$W/ord6.log' && grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord5.log' && grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord5.log' && [ \"\$(grep 'touched 1' '$W/ord5.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ] && grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord6.log' && grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord5.log'"
-else need "the keys' and the jog's order through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-cd "$ROOT"
-
-# test player 6a, Build B (FINDINGS Addendum 78 §6, §7): legs added here, after Build A's, so that the line numbers the builds and Addenda
-# before it cite for the legs above stay valid; each runs as the legs of its kind above (§5's tests on the host and under ASan+UBSan, §7's
-# 32-bit, §8's ARMv5 under qemu-arm)
-cd player
-chk "farjump_test (test player 6a, Build B; FINDINGS Addendum 78 §6, §7; DECISIONS Q144, the far-jump study's two safe parts; tests/farjump_test.c, src/mdj_pcm.h, 44 checks since test player 6f2, 47 since its check's fixes), on the host and under ASan+UBSan with leak checks, the same output, on WAV sources it writes: [1] a cue's pre-roll is 0.544 s of the source and never fewer frames than before (24,000 at 44.1 kHz and below, 26,122 at 48, 52,244 at 96, 104,489 at 192 kHz), and the pre-rolls the decoder builds at a cue point and at the slip shadow are that long and the source's; [2] one decoder step from windows laid out by hand, against test player 5.1's step (a copy in the test; its fill order since test player 6d the window's, Addendum 81 §1, so that [2]-[4] compare 6a's guard and pre-rolls alone): a playhead at the window's top (its taps reaching above it) or above it, up to a pre-roll above, that a valid pre-roll holds with 1152 frames after it, fills on from the top — the window kept, no seek, the new frames the source's — where today's step re-centres; every other case exactly today's step (more than a pre-roll above, the pre-roll invalid, 1151 frames after the playhead, no pre-roll, an empty window, the track's end, under the window, inside it); [3] ten far hot cue jumps 1.5 s apart at +6 %, MASTER TEMPO on and off, on a model of the unit's one CPU (the far-jump re-check's, in integers: the study's instruction counts for MP3 44.1 and 48 kHz and FLAC 24/96 and 24/192, nominal and the slow corner; the decoder's priority as mdj_decprio_update gives it; a step seen only once its CPU is paid): one re-centre a jump and no silence, where today's step restarts behind the pre-roll (FLAC 24/96, both corners; 24/192 nominal) and goes silent (but for 24/96 nominal with MASTER TEMPO on: today's smallest margin 32 ms), the MP3s' smallest margin after a jump no smaller than today's, FLAC 24/192 at the slow corner with less silence than today's (with MASTER TEMPO on, not none); [4] test player 4's case: 25 s of steady play over pre-rolled cue points beside 1, 3 and 5 busy threads (FLAC 24/96, both corners): no silence, what the decoder keeps ahead and its urgent stretches exactly today's; [5] (test player 6f's check, M1, FINDINGS Addendum 85 §11) ten far hot cue jumps 4 s apart (MP3 44.1 kHz, MASTER TEMPO off) and 3 s apart (MP3 48 kHz, MASTER TEMPO on) beside a busy nice-0 thread at the slow corner, rules A and B, without and with the 4 s before the hot cues (and 6f's 0.544 s from them): without the main loop's kick all eight runs go silent, with it (mdj_decprio_kick at each of its passes, 2 ms apart while not drawing and right after each flip) none; since test player 6f2 (FINDINGS Addendum 86; DECISIONS Q217; 44 checks; [3]-[5] under rule A, 6f's default, as written) the same jumps with the store from the hot cues (1 s since DECISIONS Q218; 2 s as 6f2 was first built): under A, B and U no silent period without the kick or with it, and U without a store none with the kick; since test player 6f2's check (its M1, FINDINGS Addendum 86 §14; DECISIONS Q221; 47 checks) [6] the deck's transport playing backwards (mdj_deck_back) in 16 states laid out by hand (REV playing, SEARCH back scanning playing or paused, SEARCH forward with REV: yes; paused REV, SEARCH back with REV, the platter under a hand or coasting, SLIP PAUSE: no; CDJ mode's touched jog with REV: yes), and reverse play on the model: two seconds from A, a far hot cue jump to B, REV at 1x for 8 s or SEARCH back at 4x for 3 s from 1 and 3 s after it, with and without the 4 s kept before B, beside 1-3 busy threads (MP3 44.1 kHz, the slow corner): U as checked, the main loop never setting back, silent in 10 of the 12 REV runs and all 12 SEARCH back runs; with the fix (the main loop's pass setting back from the deck, as app_input_drain does) REV silent in none, as B and A, SEARCH back silent only where B is too, and fewer silent periods than as checked in every run where it had any" "rm -rf '$W/fj1' '$W/fj2' '$W/fjmad' && mkdir -p '$W/fj1' '$W/fj2' '$W/fjmad' && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/farjump_test' tests/farjump_test.c $MAD -lm && '$W/farjump_test' '$W/fj1' > '$W/fj.txt' && grep -qx 'PASSED: 0 failure(s)' '$W/fj.txt' && [ \$(grep -c '^  ok' '$W/fj.txt') = 47 ] && ! grep -q 'FAIL' '$W/fj.txt' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/fjmad/'\$(basename \$f .c).o || exit 1; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/farjump_san' tests/farjump_test.c '$W'/fjmad/*.o -lm && ASAN_OPTIONS=detect_leaks=1 '$W/farjump_san' '$W/fj2' > '$W/fj_san.txt' 2> '$W/fj_san.err' && cmp -s '$W/fj.txt' '$W/fj_san.txt' && ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/fj_san.err'"
-chk "farjump_test as a 32-bit binary passes, its output the host's (test player 6a, Build B; FINDINGS Addendum 78 §6, §7)" "rm -rf '$W/fj3' && mkdir -p '$W/fj3' && $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/farjump32' tests/farjump_test.c $MAD && '$W/farjump32' '$W/fj3' > '$W/fj32.txt' && cmp -s '$W/fj.txt' '$W/fj32.txt'"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 farjump_test passes as compiled for the unit (a static ARM EABI binary under qemu-arm), its output the host's (test player 6a, Build B; FINDINGS Addendum 78 §6, §7)" "rm -rf '$W/fj4' && mkdir -p '$W/fj4' && $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/farjump_test.armv5' tests/farjump_test.c $MAD src/atomics_mt.c && file '$W/arm/farjump_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/farjump_test.armv5' '$W/fj4' > '$W/fj_arm.txt' && cmp -s '$W/fj.txt' '$W/fj_arm.txt'"
-else need "ARMv5 farjump_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-cd "$ROOT"
-
-# test player 6a's follow-up (FINDINGS Addendum 78 §11-§15; DECISIONS Q147, Q157; the independent check's M1, M2 and lows): legs added here, after
-# Build B's, so that the line numbers cited for the legs above stay valid; each runs as the legs of its kind above (§5's tests on the host and
-# under ASan+UBSan and ThreadSanitizer, §7's 32-bit, §8's ARMv5 under qemu-arm, §5's checks of the source)
-cd player
-chk "rdmain_test (test player 6a's follow-up, FINDINGS Addendum 78 §11-§14; DECISIONS Q147, Q157; tests/rdmain_test.c: the player's own input path, src/mdj_player.c included whole with its main renamed, a socketpair for /dev/keyb, the deck loaded without its decoder thread, no audio thread; 17 checks since release A59, 18 since test player 6f2 (FINDINGS Addendum 86: [3] with a per-frame record running, the reader's own counts read in its loop's tick after the deck lock is let go, and stored), 21 since test player 6g's fix round (FINDINGS Addendum 90 §11: [7])), on the host and under ASan+UBSan with leak checks: [1] the switch (Q147): its flag there, app_noreader says so in one log line naming it and the reader is not to start, else it starts and nothing is said; [2] the main loop with the reader off, against test player 5.1: every key edge acted on in the pass that read it, in 5.1's order (a deck-only key and a main-loop one in either order, SHIFT's, PLAY), nothing left waiting after a pass; the jog model fed once a pass with that read's own count, time and touch, mdj_jog's arguments exactly as 5.1's main loop gave them; the fader in its pass; the hatch's two prompts and its hand-over in the passes 5.1's handler gives; the LED records app_leds writes 5.1's mdj_out_flush's byte for byte, a refused one tried again with the next state; [3] the real reader thread beside the device main loop's functions: TEMPO RANGE acted on by the main loop, not the reader; every edge a feeder makes (every key the MDJ-900 has but the browser's and the loads') acted on once, in the order made; on the reader's thread only the deck-only keys, by the test's own copy of the list; nothing lost; the LED records 14 bytes with the stick's mux (16, wrongly, before release A59: FINDINGS Addendum 82 §2); the hatch's hand-over; the main loop holding the deck lock 30 ms: the reader skips those periods, the player's count, and reads on; [4] a HOT CUE read while BROWSE's push loads a track (the deck lock released, the load blocked on a FIFO) is not acted on until that key is done (the check's X6); [5] one read during CONTINUE's load is not acted on during it, but after it (the check's finding 3); [6] (release A59, FINDINGS Addendum 82 §2: the independent check of 6a's follow-up found the reader's no-allocation rule pinned only by reading the source) over [3]-[5] no allocator call on the reader's thread once its function runs, counted by thread: its step, the deck-only keys it acts on and their callees (a HOT CUE registering its pre-roll at once, the check's X1, fails here); [7] (test player 6g's fix round, its independent check's L6: SAFETY D5's no print with the deck lock held rested for the reader on the lexical leg above, which reads no callee) over [3]-[5] no stdio call on the reader's thread, with the deck lock or without it (fprintf, vfprintf, printf, fwrite, fputs, fputc, putc, putchar, puts, perror, fflush, the player's headers' calls too, hooked before the first of them is included), and nothing said there through the player's fprintf (its count 0); a line said on the real reader's thread through the player's fprintf (act_key's hook, a deck-only key acted on in the reader) not printed, no stdio call there, counted, and said once by the main loop's own app_rd_say; every deck-only key of the test's list acted on as the reader acts on one (act_key under the deck lock, its context set) on a thread named as the reader, down and up, unshifted and with SHIFT, from four states of the deck: no stdio call there, nothing said through the player's fprintf, and no allocator call either ([6]'s count)" "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/rdmain' tests/rdmain_test.c $MAD -lpthread -lm && '$W/rdmain' tests/testdata '$W' > '$W/rdmain.txt' 2> '$W/rdmain.err' && grep -qx 'PASSED: 0 failure(s)' '$W/rdmain.txt' && [ \$(grep -c '^  ok ' '$W/rdmain.txt') = 21 ] && mkdir -p '$W/rdmo' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/rdmo/'\$(basename \$f .c).o || exit 1; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/rdmain_san' tests/rdmain_test.c '$W/rdmo/'*.o -lpthread -lm && '$W/rdmain_san' tests/testdata '$W' > '$W/rdmain_san.txt' 2> '$W/rdmain_san.err' && grep -qx 'PASSED: 0 failure(s)' '$W/rdmain_san.txt' && [ \$(grep -c '^  ok ' '$W/rdmain_san.txt') = 21 ]"
-chk "rdmain_test under ThreadSanitizer (test player 6a's follow-up, FINDINGS Addendum 78 §12, §14; the independent check's M1): the player's real 1 ms reader thread against the device main loop's own functions and the test's feeder, the decoder and audio threads left out (the window's lock-free split, reported on its own: Addendum 78 §14), race-free with NO suppression, its 21 checks since test player 6g's fix round (18 since test player 6f2) passing (run with the address space's randomisation off where the host's kernel needs it for TSan: setarch -R); a key the main loop owns acted on in the reader (the check's X2: TEMPO RANGE) is reported here as well as in [3]" "gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=thread -o '$W/rdmain_tsan' tests/rdmain_test.c $MAD -lpthread -lm && { SA=''; setarch \$(uname -m) -R true 2>/dev/null && SA=\"setarch \$(uname -m) -R\"; \$SA '$W/rdmain_tsan' tests/testdata '$W' > '$W/rdmain_tsan.txt' 2> '$W/rdmain_tsan.err'; } && grep -qx 'PASSED: 0 failure(s)' '$W/rdmain_tsan.txt' && [ \$(grep -c '^  ok ' '$W/rdmain_tsan.txt') = 21 ] && ! grep -q ThreadSanitizer '$W/rdmain_tsan.err' '$W/rdmain_tsan.txt'"
-chk "rdmain_test as a 32-bit binary passes, its 21 checks since test player 6g's fix round, 18 since test player 6f2 (test player 6a's follow-up, FINDINGS Addendum 78 §11-§14)" "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/rdmain32' tests/rdmain_test.c $MAD -lpthread -lm && '$W/rdmain32' tests/testdata '$W' > '$W/rdmain32.txt' 2> '$W/rdmain32.err' && grep -qx 'PASSED: 0 failure(s)' '$W/rdmain32.txt' && [ \$(grep -c '^  ok ' '$W/rdmain32.txt') = 21 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 rdmain_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 21 checks since test player 6g's fix round, 18 since test player 6f2 (test player 6a's follow-up, FINDINGS Addendum 78 §11-§14)" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/rdmain.armv5' tests/rdmain_test.c $MAD src/atomics_mt.c -lpthread -lm && file '$W/arm/rdmain.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/rdmain.armv5' tests/testdata '$W' > '$W/rdmain_arm.txt' 2> '$W/rdmain_arm.err' && grep -qx 'PASSED: 0 failure(s)' '$W/rdmain_arm.txt' && [ \$(grep -c '^  ok ' '$W/rdmain_arm.txt') = 21 ]"
-else need "ARMv5 rdmain_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the switch is wired as rdmain_test runs it (DECISIONS Q147; FINDINGS Addendum 78 §11; a check of the player's source, whose device path only the unit runs): MDJ_NOREADER_FLAG is /tmp/mdj_noreader (RAM on the unit); main asks app_noreader once, after app_diag, and starts the reader only when it answers 0; the main loop's input is app_input_pass, after that, once a pass: with the reader off it reads /dev/keyb there through the reader's step, as when the thread cannot start" "grep -q '^#define MDJ_NOREADER_FLAG \"/tmp/mdj_noreader\" ' src/mdj_player.c && grep -q 'int off=app_noreader(MDJ_NOREADER_FLAG), tr=off?0:mdj_thread_start(&a->rd_th,app_reader,a); a->rd_thread=!off&&tr==0;' src/mdj_player.c && [ \$(grep -c 'app_noreader(' src/mdj_player.c) = 2 ] && [ \$(grep -c 'app_input_pass(a,kfd,t,&last);' src/mdj_player.c) = 1 ] && awk '/^  app_diag\\(a,kfd\\);/{d=NR} /int off=app_noreader\\(MDJ_NOREADER_FLAG\\)/{r=NR} /^    app_input_pass\\(a,kfd,t,&last\\);/{p=NR} END{exit !(d&&r&&p&&d<r&&r<p)}' src/mdj_player.c"
-chk "the 1 ms reader's deck-only keys are test player 6a's list exactly (FINDINGS Addendum 78 §1, §12; the independent check's M1: a key added there would act in the reader on state the main loop reads unlocked): app_key_deck_only names PLAY (not with BEAT SYNC on and not master), CUE, HOT CUE 1-8, LOOP IN, LOOP OUT, RELOOP, /2, X2, AUTOLOOP, BEAT LOOP, CALL -/+, SLIP, REV, SEARCH -/+, PITCH BEND -/+, BEAT JUMP -/+, MEMORY and DELETE, and the range AUTO LOOP 2 .. LOOP ROLL, which the key enum fills with the eight AUTO LOOP buttons and LOOP ROLL; nothing else" "[ \"\$(awk '/^static int app_key_deck_only\\(/{f=1} f{print} f&&/default: return 0;/{exit}' src/mdj_player.c | grep -o 'K_[A-Z0-9_]*' | LC_ALL=C sort -u | tr '\\n' ' ')\" = 'K_AUTOLOOP K_AUTO_LOOP_2 K_BEAT_JUMP_BACK K_BEAT_JUMP_FWD K_BEAT_LOOP K_CALL_NEXT K_CALL_PREV K_CUE K_DELETE K_DIR_REVERSE K_HOT1 K_HOT2 K_HOT3 K_HOT4 K_HOT5 K_HOT6 K_HOT7 K_HOT8 K_LOOP_DOUBLE K_LOOP_HALF K_LOOP_IN K_LOOP_OUT K_LOOP_ROLL K_MEMORY K_PITCH_BEND_DOWN K_PITCH_BEND_UP K_PLAY K_RELOOP K_SEARCH_BACK K_SEARCH_FWD K_SLIP ' ] && grep -q '^  if(k>=K_AUTO_LOOP_2&&k<=K_LOOP_ROLL) return 1; ' src/mdj_player.c && grep -q '^    case K_PLAY: return !(a->sync.sync&&!a->sync.master);\$' src/mdj_player.c && [ \"\$(sed -n '/^enum { K_PLAY/,/K__N };/p' src/mdj_keymap.h | sed 's:/\\*.*\\*/::g' | tr ',' '\\n' | tr -d ' ' | grep -o '^K_[A-Z0-9_]*' | awk '/^K_AUTO_LOOP_2\$/{f=1} f{print} /^K_LOOP_ROLL\$/{exit}' | tr '\\n' ' ')\" = 'K_AUTO_LOOP_2 K_AUTO_LOOP_4 K_AUTO_LOOP_8 K_AUTO_LOOP_16 K_AUTO_LOOP_1_8 K_AUTO_LOOP_1_4 K_AUTO_LOOP_1_2 K_AUTO_LOOP_1 K_LOOP_ROLL ' ]"
-chk "the 1 ms reader runs below the audio thread (FINDINGS Addendum 78 §12; the independent check's M2): MDJ_RD_PRIO (mdj_reader.h) is above 0 and below MDJ_AUDIO_PRIO, the SCHED_FIFO priority thread_prio_audio gives the audio thread; those are the player's only two priorities; and its build asserts it (a reader at or above the audio thread does not compile); since release A60's review (its low L2) thread_prio_audio keeps the kernel's answer in g_au_fifo (1 granted, the refusal's error negated), the device's decoder thread gives its window that word first (dec_thread: w->rt, mdj_pcm.h frees a cue part's buffer only while it is 1) and the main loop says a refusal once after taking the audio thread's lines (app_au_rt_say); aulog_test [2] and [5] and preroll_test [13] run them" "rp=\$(sed -n 's/^#define MDJ_RD_PRIO \\([0-9]*\\) .*/\\1/p' src/mdj_reader.h) && ap=\$(sed -n 's/^#define MDJ_AUDIO_PRIO \\([0-9]*\\) .*/\\1/p' src/mdj_player.c) && [ -n \"\$rp\" ] && [ -n \"\$ap\" ] && [ \$rp -gt 0 ] && [ \$rp -lt \$ap ] && grep -q 'struct sched_param sp={.sched_priority=MDJ_AUDIO_PRIO}; int e=pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp); __atomic_store_n(&g_au_fifo,e?-e:1,__ATOMIC_RELAXED); }\$' src/mdj_player.c && grep -q '^static void\* dec_thread(void\*arg){ app_t\*a=arg; mdj_pcm_t\*w=&a->win; w->rt=&g_au_fifo; ' src/mdj_player.c && grep -q '^    app_au_take(); app_au_rt_say(); ' src/mdj_player.c && [ \$(grep -c 'g_au_fifo' src/mdj_player.c) = 4 ] && [ \$(grep -c '\\(->\\|\\.\\)rt=' src/mdj_player.c) = 1 ] && grep -q 'struct sched_param sp={.sched_priority=MDJ_RD_PRIO}; int e=pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);' src/mdj_player.c && [ \$(grep -c 'sched_priority' src/mdj_player.c) = 2 ] && grep -q '^_Static_assert(MDJ_RD_PRIO>0&&MDJ_RD_PRIO<MDJ_AUDIO_PRIO,' src/mdj_player.c"
-chk "test player 6a's two unlocked accesses closed, and CONTINUE's load holding the reader off (FINDINGS Addendum 78 §13; the independent check's finding 3; a check of the player's source, rdmain_test [5] running the hold): load_gen is bumped only under the deck lock (LOOP ROLL reads it in the reader); app_unload reads the deck's cue count only under it; app_track_ended sets the reader's hold under the lock before CONTINUE's load and clears it after" "[ \$(grep -c 'load_gen++' src/mdj_player.c) = 1 ] && grep -q 'pthread_mutex_lock(&a->mx); a->load_gen++; pthread_mutex_unlock(&a->mx);' src/mdj_player.c && awk '/^static void app_unload\\(app_t\\*a\\)\\{/{f=1} f&&/cue_gen/{ if(index(\$0,\"pthread_mutex_lock(&a->mx);\")==0) bad=1; n++ } f&&/^}/{exit} END{exit !(n==2&&!bad)}' src/mdj_player.c && awk '/^static int app_track_ended\\(app_t\\*a\\)\\{/{f=1} f&&/pthread_mutex_lock\\(&a->mx\\); a->rd.hold=1; pthread_mutex_unlock\\(&a->mx\\);/{h=NR} f&&/app_load_track\\(a,t,a->browse_remote\\)/{l=NR} f&&/pthread_mutex_lock\\(&a->mx\\); a->rd.hold=0;/{c=NR} f&&/^}/{exit} END{exit !(h&&l&&c&&h<l&&l<c)}' src/mdj_player.c"
-cd "$ROOT"
-
-# test player 6b (FINDINGS Addendum 79 §1-§3; DECISIONS Q154-Q156, Q160, Q170, Q171): legs added here, after test player 6a's follow-up's, so
-# that the line numbers cited for the legs above stay valid; each runs as the legs of its kind above (§5's tests on the host and under
-# ASan+UBSan, §7's 32-bit, §8's ARMv5 under qemu-arm, §5's sims on the synthetic track)
-cd player
-chk "nudge_test (test player 6b, FINDINGS Addendum 79 §1, §6; DECISIONS Q154-Q156, Q170: the CDJ-2000NXS2's nudge as its own firmware does it; since test player 6c, Addendum 80 §2, Q174, level A only, exactly the CDJ; tests/nudge_test.c, src/mdj_nudge.h, src/mdj_deck.h, 33 checks; the firmware's rule written in the test from the measurement, not from the header), on the host and under ASan+UBSan: [1] the CDJ's measured points exactly (110 -> 0.60 %, 135 -> 2.04, 180 -> 4.80, 270 -> 10.20, 360 -> 15.60, 540 -> 26.40, 720 -> 37.32; P 545-550 -> 0.12, P 551-556 -> 0; 805 and over -> 42), the rule (P rounded, pct = (277780 / P + 5) / 10, 0.12 % a percent above 50, at most 42 %) at every eighth of a degree a second to 1500 both ways; its table, a steady turn at 12 speeds, its count every 6 ms read every 1 ms, six phases: no bend at any read under the zero, the mean within 0.1 points of the rule at every speed, a turn back as much back, at most 42 %, every read's bend a whole number of steps, steady within 0.6 points read by read; [2] the first bend exactly at the first read after the end of the first fixed 60 ms block whose counts came to 50 (the CDJ's 42 of 3240 a turn), at 135-360 degrees a second, six phases each; a push of 7.6 degrees split by a block's end never bending, inside one block bending at its end; a quick push of less never bending; the bend held while the next count is not yet 8 ms late, then 0 within 28 ms of the last count and exactly 0 after (no tail); the threshold, a block of 50 counts opening the check and 49 not; the blocks running on through a pause in the counts (a second push 65 ms after the first bending at once), not through reads away for 130 ms; the counter's change taken with its sign (a tremble forward and back in one block opening nothing); [3] the deck: a push at 270 degrees a second makes the rate 1.102x, back to exactly 1.0 after; under the hand no nudge in VINYL mode, the same push nudging in CDJ mode; none on a paused deck; after a grab of 0.3 s or 20 ms, let go at 0.9x (faster than the tempo it coasts since test player 6c), the nudge starting afresh; with no read after the push the render's own clock ending it within 28 ms and a period; the bend added to the tempo as a share of nominal speed (at +6 % and -6 % 1.162x and 1.042x, not 1.168 and 1.036); the clamps (1000 degrees a second 1.42x; at +80 % 2.0x; backwards at -80 % 0); [4] the keylock (Q155): a 1 kHz sine at a 10.2 % nudge comes out at 1 kHz with MASTER TEMPO on while the frame heard moves 1.102x (at +6 %: 1.162x, still 1 kHz), and at 1.102 kHz without it; [5] one level (Q174): the header's rule the CDJ's (its zero at 50 %, 0.12 % a percent, the check 42 of 3240 counts, 42 %), no level table, and the bend and the deck's read taking no level (the level switch's file is gone: its tests with it); [6] SEARCH held takes no nudge: exactly 4x with MASTER TEMPO and without; [7] a read of 2^30 - 1 counts bends +42 %, backwards -42 % (nothing wraps); a run that does not end in 120 s fails, saying so" "rm -rf '$W/nd1' '$W/nd2' && mkdir -p '$W/nd1' '$W/nd2' && gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/nudge_test' tests/nudge_test.c -lm && '$W/nudge_test' '$W/nd1' > '$W/nudge.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/nudge.txt' && [ \$(grep -c '^  ok ' '$W/nudge.txt') = 33 ] && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/nudge_san' tests/nudge_test.c -lm && '$W/nudge_san' '$W/nd2' > '$W/nudge_san.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/nudge_san.txt' && [ \$(grep -c '^  ok ' '$W/nudge_san.txt') = 33 ]"
-chk "nudge_test as a 32-bit binary passes, its 33 checks (test player 6b, FINDINGS Addendum 79 §1, §6; level A only since test player 6c, Addendum 80 §2)" "rm -rf '$W/nd3' && mkdir -p '$W/nd3' && $X32 -Isrc -o '$W/nudge32' tests/nudge_test.c -lm && '$W/nudge32' '$W/nd3' > '$W/nudge32.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/nudge32.txt' && [ \$(grep -c '^  ok ' '$W/nudge32.txt') = 33 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 nudge_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 33 checks (test player 6b, FINDINGS Addendum 79 §1, §6; level A only since test player 6c, Addendum 80 §2)" "rm -rf '$W/nd4' && mkdir -p '$W/nd4' && $ARM -Isrc -o '$W/arm/nudge_test.armv5' tests/nudge_test.c src/atomics_mt.c -lm && file '$W/arm/nudge_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/nudge_test.armv5' '$W/nd4' > '$W/nudge_arm.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/nudge_arm.txt' && [ \$(grep -c '^  ok ' '$W/nudge_arm.txt') = 33 ]"
-else need "ARMv5 nudge_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the nudge through the player, level A only (test player 6b, FINDINGS Addendum 79 §1, §3, §6; since test player 6c, Addendum 80 §2, DECISIONS Q174, its one level; tests/testdata/sim_nudge.txt + tests/nudge_check.py, the synthetic track, --unit 0x0d, MDJ_SIM_PERIOD=256, the device's period): the jog's PUSHes read every 1 ms through the real decode and the reader's step; the level switch is gone: its sim events NUDGELEVEL and NUDGEGONE are unknown to the player (3 and 1), no NUDGE toast at all, every push at level A (6b's player switched to B and C at them); for consistency with the C code, each push's shift (the frame heard against the deck's tempo) within 8 % and 0.4 ms of the checker's model, which is src/mdj_nudge.h's own algorithm (the 20 ms window, the late rule, the fixed 60 ms blocks from the nudge's clock the player's line names — each push's the last one's plus its reads — the CDJ's P and percent, the steps, the 42 % clamp) written again in Python (with keylock within 12 % and 1.5 ms): it shows the player feeds and applies the estimator as its rule says, not that the rule is the CDJ's, which nudge_test [1] checks against the measured figures; for fidelity, against the CDJ's own firmware as measured in the emulator (the main tree's FINDINGS Addendum 68): a 1 s push at 180 degrees a second moving the track within 2 ms of the CDJ's 46.2 ms, a push at 90 not moving it (the CDJ's 0.0); the three pushes at 180 the same; a turn back moving it back as far; the jog recorder's state records carrying the level, A, in every one; the same file and pushes from the ASan+UBSan and 32-bit builds" "rm -rf '$W/nds1' '$W/nds2' '$W/nds3' && mkdir -p '$W/nds1' '$W/nds2' '$W/nds3' && MDJ_SIM_PERIOD=256 '$W/mdj_player' --sim '$W/nds1/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds1' --unit 0x0d $T3 > '$W/nds1/log' 2>&1 && python3 -I tests/nudge_check.py '$W/nds1/log' '$W/nds1/mdj_jogrec.bin' | grep -q '^PASSED' && MDJ_SIM_PERIOD=256 '$W/player_san' --sim '$W/nds2/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds2' --unit 0x0d $T3 > '$W/nds2/log' 2>&1 && python3 -I tests/nudge_check.py '$W/nds2/log' '$W/nds2/mdj_jogrec.bin' | grep -q '^PASSED' && cmp '$W/nds1/mdj_jogrec.bin' '$W/nds2/mdj_jogrec.bin' && MDJ_SIM_PERIOD=256 '$W/player32' --sim '$W/nds3/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds3' --unit 0x0d $T3 > '$W/nds3/log' 2>&1 && python3 -I tests/nudge_check.py '$W/nds3/log' '$W/nds3/mdj_jogrec.bin' | grep -q '^PASSED' && cmp '$W/nds1/mdj_jogrec.bin' '$W/nds3/mdj_jogrec.bin' && [ \"\$(grep '^sim: push' '$W/nds1/log')\" = \"\$(grep '^sim: push' '$W/nds2/log')\" ] && [ \"\$(grep '^sim: push' '$W/nds1/log')\" = \"\$(grep '^sim: push' '$W/nds3/log')\" ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "the nudge through the player as compiled for the unit, level A only (test player 6b, FINDINGS Addendum 79 §1, §3; since test player 6c, Addendum 80 §2; the image's player under qemu-arm): nudge_check.py passes on its log and file on its own, the recorder's file and the pushes' lines the host's" "rm -rf '$W/nds4' && mkdir -p '$W/nds4' && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/nds4/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds4' --unit 0x0d $T3 > '$W/nds4/log' 2>&1 && python3 -I tests/nudge_check.py '$W/nds4/log' '$W/nds4/mdj_jogrec.bin' | grep -q '^PASSED' && cmp '$W/nds1/mdj_jogrec.bin' '$W/nds4/mdj_jogrec.bin' && [ \"\$(grep '^sim: push' '$W/nds1/log')\" = \"\$(grep '^sim: push' '$W/nds4/log')\" ]"
-else need "the nudge through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-cd "$ROOT"
-
-# test player 6c (FINDINGS Addendum 80 §1-§5; DECISIONS Q174, Q177-Q180, W46): legs added here, after test player 6b's, so that the line
-# numbers cited for the legs above stay valid; each runs as the legs of its kind above (§5's tests on the host and under ASan+UBSan, §7's
-# 32-bit, §8's ARMv5 under qemu-arm, §5's sims on the synthetic track)
-cd player
-chk "mirror_test (test player 6c, FINDINGS Addendum 80 §1; DECISIONS Q179: the digital output's dropouts, the main tree's Addendum 71; tests/mirror_test.c, src/mdj_audio.h, 19 checks since 6c's follow-up, Addendum 80 §10), on the host and under ASan+UBSan: the S/PDIF mirror through mdj_mirror_open/_write/_depth/_rewind themselves against a model of the two cards on one simulated clock as the stock 2.6.31 kernel runs them (the hardware pointer a period at a time, the start and stop thresholds, non-blocking writes, the 15 ms stop with interrupts off at a mirror xrun): [1] the S/PDIF's clock +-78 and +-300 ppm and 0 against the DAC card's, 10 minutes at 256 x 4: no mirror xrun, no dropout of the main output, no write refused (test player 6b's mirror ran dry every ~149 s at +78 ppm), and its start at the main output's depth plus a period; [3] one 12 ms hold-up of the audio thread, [3b] 15 ms at +-78 ppm: no xrun; [4] the main output stepped up to 256 x 5 (mdj_mirror_depth): none, and the mirror after each write at least as deep as it; [5] rewind on jumps (audio_rewind): the mirror given back as much as the DAC, holding at least as much as it after each jump (6b's went down to the DAC's margin and came back under it), no xrun with a jump every 2 s; [6] a card that refuses 8 periods: the main output's own geometry, 256 x 4, not the driver's nearest (128 x 4), kept at three periods, its drift corrected; [6b] (6c's follow-up) a card that refuses 8 but takes 7, 6 or 5 periods: the most it takes, 256 x 7, 6, 5 (6c as built: 256 x 4), its drift corrected (and, info, how 10-15 ms hold-ups fare on each: the 4-period fallback corrects drift, not hold-ups); [7] no mirror (--pcm2 none): no call at all; [8] (6c's follow-up) a busy device (EBUSY): one open's ~2 s of retries, not one for each geometry (6c as built: two, ~4 s in the audio thread), a device not there: one open" "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/mirror_test' tests/mirror_test.c -lm && '$W/mirror_test' > '$W/mirror.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/mirror.txt' && [ \$(grep -c '^  ok ' '$W/mirror.txt') = 19 ] && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/mirror_san' tests/mirror_test.c -lm && '$W/mirror_san' > '$W/mirror_san.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/mirror_san.txt' && [ \$(grep -c '^  ok ' '$W/mirror_san.txt') = 19 ]"
-chk "mirror_test as a 32-bit binary passes, its 19 checks (test player 6c, FINDINGS Addendum 80 §1, §10)" "$X32 -Isrc -o '$W/mirror32' tests/mirror_test.c -lm && '$W/mirror32' > '$W/mirror32.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/mirror32.txt' && [ \$(grep -c '^  ok ' '$W/mirror32.txt') = 19 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 mirror_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 19 checks (test player 6c, FINDINGS Addendum 80 §1, §10)" "$ARM -Isrc -o '$W/arm/mirror_test.armv5' tests/mirror_test.c src/atomics_mt.c -lm && file '$W/arm/mirror_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/mirror_test.armv5' > '$W/mirror_arm.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/mirror_arm.txt' && [ \$(grep -c '^  ok ' '$W/mirror_arm.txt') = 19 ]"
-else need "ARMv5 mirror_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "backspin_test (test player 6c, FINDINGS Addendum 80 §4; DECISIONS Q177, Q178: the CDJ-2000NXS2's VINYL rule around the hand, as the main tree's Addendum 70 measured it on its firmware; tests/backspin_test.c, src/mdj_deck.h, 35 checks since 6c's follow-up, Addendum 80 §10; the platter's counts as the MDJ-900's driver gives them, read every 1 ms through the reader's own feeds), on the host and under ASan+UBSan: [1] let go turning back at 12 degrees a second a coast, at 10 none (the start from 0.05x); forward at 1.10x a coast, at 0.90x playing on at once; at +6 % 1.07x a coast and 1.05x not; let go while the platter's meter reads 6 % (a count back every 8 ms) a coast, 5 % (every 9 ms) none; a still platter the start from 0; [2] a coast follows the platter as under the hand (-2x for 0.6 s takes the track back 1.2 s) until it turns back slower than 11 degrees a second, then the start forward from about that speed at the start's rate; a forward spin's ends at the tempo, playing on; a platter stopped dead at -1x: the tempo at once, at +50 % the start from its last speed as a share of the tempo; a coast whose reads stop ends 120 ms after the last; [3] the ramps straight lines in speed, the whole swing in the knob's time at 0 % and at +50 %, a part of it that share; [4] a hand resting on a playing deck brakes it at the brake's rate and the deck stands, on a starting deck from where it got to, let go the start from where the brake got to; a still hand after a scratch stands the track, no brake; [5] PLAY/PAUSE brake and start at the knob's rates in VINYL mode; CDJ mode unchanged: at once, a touch does nothing but the nudge, no coast; [6] VINYL SPEED ADJUST on TOUCH: the let-go at once; on RELEASE: a resting hand stops at once; [7] PAUSE during a coast pauses at once; since 6c's follow-up (DECISIONS Q178, Q181): [8] VINYL switched off (mdj_vinyl_set, as the VINYL key and a settings push do it) during a backspin's coast ends it at once and CDJ mode runs no start ramp as the platter slows (keylock off and on; the independent check's medium), during PLAY's start ramp the tempo at once, during PAUSE's brake paused at once, during the touch's brake the tempo at once; [9] a hand resting on the platter during PAUSE's brake: the brake goes on from the ramp's speed (0.75, 0.58, 0.36x 50, 300 and 600 ms after a touch at 0.79x, 1,411 ms), and let go the deck stays paused (as cdjbackspin.py); held until the brake has run out it stands paused under the hand, a turn is the scratch, the let-go leaves it paused; PAUSE under a hand resting on a deck that coasted or was scratched before: it stands (6c as built: 0.7 s back, the scratch's stale state); [10] the CDJ's follow limit, 7.99x: a backspin at 10x under the hand goes back at 7.99x, the coast after a let-go at 10x at 7.99x too (no jump), 7.5x 1:1, a flick at 10x the platter's turn with every part over 7.99x at 7.99x (10,555.6 ms within 25), one at 6.75x 1:1" "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/backspin_test' tests/backspin_test.c -lm -lpthread && '$W/backspin_test' > '$W/backspin.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/backspin.txt' && [ \$(grep -c '^  ok ' '$W/backspin.txt') = 35 ] && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/backspin_san' tests/backspin_test.c -lm -lpthread && '$W/backspin_san' > '$W/backspin_san.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/backspin_san.txt' && [ \$(grep -c '^  ok ' '$W/backspin_san.txt') = 35 ]"
-chk "backspin_test as a 32-bit binary passes, its 35 checks (test player 6c, FINDINGS Addendum 80 §4, §10)" "$X32 -Isrc -o '$W/backspin32' tests/backspin_test.c -lm && '$W/backspin32' > '$W/backspin32.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/backspin32.txt' && [ \$(grep -c '^  ok ' '$W/backspin32.txt') = 35 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 backspin_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 35 checks (test player 6c, FINDINGS Addendum 80 §4, §10)" "$ARM -Isrc -o '$W/arm/backspin_test.armv5' tests/backspin_test.c src/atomics_mt.c -lm && file '$W/arm/backspin_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/backspin_test.armv5' > '$W/backspin_arm.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/backspin_arm.txt' && [ \$(grep -c '^  ok ' '$W/backspin_arm.txt') = 35 ]"
-else need "ARMv5 backspin_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "knob_test (test player 6c, FINDINGS Addendum 80 §5; DECISIONS W46, Q180, and Q181 since its follow-up, Addendum 80 §10: the START and STOP TIME knobs on the CDJ's scale; tests/knob_test.c, src/mdj_knob.h, 12 checks; the CDJ's step table written in the test), on the host and under ASan+UBSan: [1] T(v) the CDJ's time at each byte of its table within 0.06 ms (64 -> 60 ms, 128 -> 330, 192 -> 1,411, 255 -> 5,548), linear in between, 0 up to 11, never falling; [2] v = 255 (k - kmin) / (kmax - kmin) rounded and held to 0-255, the default range 0-254 since test player 6d (Addendum 81 §5: the ends the unit reads), a knob turned round; [3] the two knobs: START knob[0] (record byte 37) and STOP knob[1] (byte 38) by default, each 0-254, instant fully left and 5,548 ms fully right at 254, a calibration naming one leaving the other at its default; [4] the knobs on unit types 0x01, 0x05, 0x09, 0x0d only; [5] the calibration's content, a line a knob, 'start <byte 0-2> <kmin> <kmax>' and 'stop ...', 5 taken and 24 refused (6c's one-knob line among them); [6] its file: absent the defaults, too long (64 bytes; 63 taken), a symbolic link, a folder, a FIFO (its open not blocking; one with a writer left unread): ignored; a run that does not end in 60 s fails, saying so" "rm -rf '$W/kn1' '$W/kn2' && mkdir -p '$W/kn1' '$W/kn2' && gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/knob_test' tests/knob_test.c -lm && '$W/knob_test' '$W/kn1' > '$W/knob.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/knob.txt' && [ \$(grep -c '^  ok ' '$W/knob.txt') = 12 ] && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/knob_san' tests/knob_test.c -lm && '$W/knob_san' '$W/kn2' > '$W/knob_san.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/knob_san.txt' && [ \$(grep -c '^  ok ' '$W/knob_san.txt') = 12 ]"
-chk "knob_test as a 32-bit binary passes, its 12 checks (test player 6c, FINDINGS Addendum 80 §5, §10)" "rm -rf '$W/kn3' && mkdir -p '$W/kn3' && $X32 -Isrc -o '$W/knob32' tests/knob_test.c -lm && '$W/knob32' '$W/kn3' > '$W/knob32.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/knob32.txt' && [ \$(grep -c '^  ok ' '$W/knob32.txt') = 12 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 knob_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 12 checks (test player 6c, FINDINGS Addendum 80 §5, §10)" "rm -rf '$W/kn4' && mkdir -p '$W/kn4' && $ARM -Isrc -o '$W/arm/knob_test4.armv5' tests/knob_test.c src/atomics_mt.c -lm && file '$W/arm/knob_test4.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/knob_test4.armv5' '$W/kn4' > '$W/knob_arm.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/knob_arm.txt' && [ \$(grep -c '^  ok ' '$W/knob_arm.txt') = 12 ]"
-else need "ARMv5 knob_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the CDJ's VINYL rule through the player against the CDJ's model (test player 6c, FINDINGS Addendum 80 §4; DECISIONS Q177, Q178; tests/backspin_check.py, the model cdjbackspin.py's simulate_cdj copied from the main tree's Addendum 70, the synthetic track, --unit 0x0d, MDJ_SIM_PERIOD=256): eight synthetic jog traces (a backspin flick, the flick caught, a scratch let go creeping forward, a forward spin, a hand resting 1 s, a slow turn back, PAUSE and PLAY, and since 6c's follow-up, Addendum 80 §10, a hand resting on the platter during PAUSE's brake: the brake on from the ramp's speed, paused after the let-go), each with the START and STOP TIME knobs both at the CDJ's bytes 0, 128 and 192 (its 0, 330 and 1,411 ms; two knobs since 6c's follow-up, DECISIONS Q181; since test player 6d, Addendum 81 §5, the raw 0, 127 and 191 on the default range 0-254), read every 1 ms through the real decode and the reader's step (JOGFILE); and since release A59 (FINDINGS Addendum 82 §2: the independent check of 6c's follow-up), the CDJ's 7.99x follow limit end to end, three traces at 10x on a 45 s 44.1 kHz WAV of a quiet tone the checker writes (a flick slowing as the flick does, a hold let go still turning at 10x, a forward spin: a player without the limit ends seconds from the model); in all 33 sessions the player's states (the hand, the coast, the brake to PAUSE, the start, PLAY) in the model's order, each change within 30 ms of the model's, the track's position within 20 ms of the model's within 30 ms (the scratch's and the speed meter's lag at a backspin's 6.75x), at the end within 25 ms (test player 6b's deck plays on at once when the top is let go: seconds apart); the same from the ASan+UBSan and 32-bit builds, their logs the host's" "rm -rf '$W/bs1' '$W/bs2' '$W/bs3' && python3 -I tests/backspin_check.py --make '$W/bs1' && python3 -I tests/backspin_check.py --wav '$W/bs1/x10.wav' && cp -r '$W/bs1' '$W/bs2' && cp -r '$W/bs1' '$W/bs3' && for f in '$W'/bs1/*_*.txt; do n=\$(basename \$f .txt); TR=\"$T3\"; case \$n in *10_*) TR=\"--track $W/bs1/x10.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT\";; esac; MDJ_SIM_PERIOD=256 '$W/mdj_player' --sim /dev/null \$f --shots '$W/bs1' --unit 0x0d \$TR > '$W/bs1/'\$n.log 2>&1 || exit 1; MDJ_SIM_PERIOD=256 '$W/player_san' --sim /dev/null \$f --shots '$W/bs2' --unit 0x0d \$TR > '$W/bs2/'\$n.log 2>&1 || exit 1; MDJ_SIM_PERIOD=256 '$W/player32' --sim /dev/null \$f --shots '$W/bs3' --unit 0x0d \$TR > '$W/bs3/'\$n.log 2>&1 || exit 1; [ \"\$(grep '^sim: bs' '$W/bs1/'\$n.log)\" = \"\$(grep '^sim: bs' '$W/bs2/'\$n.log)\" ] && [ \"\$(grep '^sim: bs' '$W/bs1/'\$n.log)\" = \"\$(grep '^sim: bs' '$W/bs3/'\$n.log)\" ] || exit 1; done && python3 -I tests/backspin_check.py --check '$W/bs1' | grep -q '^PASSED: 33 sessions' && python3 -I tests/backspin_check.py --check '$W/bs2' | grep -q '^PASSED: 33 sessions' && python3 -I tests/backspin_check.py --check '$W/bs3' | grep -q '^PASSED: 33 sessions'"
-if [ $QEMU_OK = 1 ]; then
-  chk "the CDJ's VINYL rule through the player as compiled for the unit (test player 6c, FINDINGS Addendum 80 §4; the image's player under qemu-arm): backspin_check.py passes on its 33 sessions (the 10x traces on the WAV since release A59), their logs the host's" "rm -rf '$W/bs4' && cp -r '$W/bs1' '$W/bs4' && rm -f '$W'/bs4/*.log && for f in '$W'/bs4/*_*.txt; do n=\$(basename \$f .txt); TR=\"$T3\"; case \$n in *10_*) TR=\"--track $W/bs4/x10.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT\";; esac; MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null \$f --shots '$W/bs4' --unit 0x0d \$TR > '$W/bs4/'\$n.log 2>&1 || exit 1; [ \"\$(grep '^sim: bs' '$W/bs1/'\$n.log)\" = \"\$(grep '^sim: bs' '$W/bs4/'\$n.log)\" ] || exit 1; done && python3 -I tests/backspin_check.py --check '$W/bs4' | grep -q '^PASSED: 33 sessions'"
-else need "the CDJ's VINYL rule through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the START and STOP TIME knobs through the player (test player 6c, FINDINGS Addendum 80 §5; DECISIONS W46, Q180, and Q181 since its follow-up, Addendum 80 §10: two knobs, like the CDJ; tests/testdata/sim_knob.txt and sim_knobunit.txt + tests/knob_check.py, the synthetic track, MDJ_SIM_PERIOD=256, beside backspin_check.py's traces): the knobs' bytes in every record (KNOB), the calibration's file beside the shots (KNOBCAL, /tmp/mdj_knobcal on the unit); on an MDJ-900 (--unit 0x0d) the raw line, the three bytes and each knob's time on the CDJ's scale, when they change and at most once a second (exactly 127 0 0: start 330 ms, stop 0 ms; 64 0 0: start 60 ms, stop 0 ms; 64 191 7: start 60 ms, stop 1411 ms: since test player 6d, Addendum 81 §5, the default range 0-254 makes the raw 127 and 191 the CDJ's 128 and 192; 6c's 0-255 gave 329 and 1367 ms); the calibration's lines (start byte 1, 128-0 with stop at its default, 0-254; the defaults again when the file goes; none for a byte 3 nor for 6c's one-knob line); the deck's brake and start in four PAUSE/PLAY traces 0/60 ms (STOP at 0, START at 64), 1,411/60 (STOP at 191, VINYL SPEED ADJUST on TOUCH routing nothing on an MDJ-900), 1,411/0 (START reading knob[1] turned round), 1,411/60 (the defaults again), within two blocks; the same session on a 20 s 48 kHz synthetic WAV (knob_check.py --wav48) the same ramps: they count output frames (6c's sub-change, given its test by the follow-up: in the source's frames they were 8.8 % long); with the knobs at 191 and 127 and the settings' brake_ms 500, start_ms 250 and VINYL SPEED ADJUST on TOUCH: on an MDJ-900 the STOP knob's 330 ms brake and the START knob's 1,411 ms start, and after a resting hand's let-go its 1,411 ms start, on an MDJ-500 (--unit 0x15) the settings' 500/250 and, VSA on TOUCH, the let-go at once; the same from the ASan+UBSan and 32-bit builds" "rm -rf '$W/kq1' '$W/kq2' '$W/kq3' && python3 -I tests/backspin_check.py --make '$W/kq1' && python3 -I tests/knob_check.py --wav48 '$W/kq1/k48.wav' && cp -r '$W/kq1' '$W/kq2' && cp -r '$W/kq1' '$W/kq3' && for b in 1:mdj_player 2:player_san 3:player32; do k=\${b%%:*}; p=\${b#*:}; MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq'\$k --unit 0x0d $T3 > '$W/kq'\$k/log 2>&1 && python3 -I tests/knob_check.py '$W/kq'\$k/log | grep -q '^PASSED' && MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq'\$k --unit 0x0d --track '$W/kq'\$k/k48.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/kq'\$k/log48 2>&1 && grep -q '^loaded .*k48.wav: WAV 48000 Hz' '$W/kq'\$k/log48 && python3 -I tests/knob_check.py '$W/kq'\$k/log48 | grep -q '^PASSED' && MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq'\$k --unit 0x0d $T3 > '$W/kq'\$k/u0d 2>&1 && MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq'\$k --unit 0x15 $T3 > '$W/kq'\$k/u15 2>&1 && python3 -I tests/knob_check.py --unit '$W/kq'\$k/u0d '$W/kq'\$k/u15 | grep -q '^PASSED' || exit 1; done"
-if [ $QEMU_OK = 1 ]; then
-  chk "the START and STOP TIME knobs through the player as compiled for the unit (test player 6c, FINDINGS Addendum 80 §5, §10; the image's player under qemu-arm): knob_check.py passes on the knobs' session, on it from the 48 kHz WAV and on the two units'" "rm -rf '$W/kq4' && python3 -I tests/backspin_check.py --make '$W/kq4' && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq4' --unit 0x0d $T3 > '$W/kq4/log' 2>&1 && python3 -I tests/knob_check.py '$W/kq4/log' | grep -q '^PASSED' && python3 -I tests/knob_check.py --wav48 '$W/kq4/k48.wav' && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq4' --unit 0x0d --track '$W/kq4/k48.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/kq4/log48' 2>&1 && grep -q '^loaded .*k48.wav: WAV 48000 Hz' '$W/kq4/log48' && python3 -I tests/knob_check.py '$W/kq4/log48' | grep -q '^PASSED' && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq4' --unit 0x0d $T3 > '$W/kq4/u0d' 2>&1 && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq4' --unit 0x15 $T3 > '$W/kq4/u15' 2>&1 && python3 -I tests/knob_check.py --unit '$W/kq4/u0d' '$W/kq4/u15' | grep -q '^PASSED'"
-else need "the START and STOP TIME knobs through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the self-tuning's step-up line says whether the new buffer is kept (test player 6c, FINDINGS Addendum 80 §3: it said 'saved in the settings' on Sander's read-only stick, Addendum 69 §4 of the main tree; tests/testdata/sim_stepup.txt, the synthetic track): an xrun while live (XRUN) with --settings FILE: 'stepping the buffer up to 256 x 5 (29.0 ms), to be saved in the settings', and FILE then holds audio_periods=5; without (a --track session writes no settings): '... kept for this run only', and nothing written; a second xrun within 10 s: no step; from the host, ASan+UBSan and 32-bit builds" "for p in mdj_player player_san player32; do rm -rf '$W/su' && mkdir -p '$W/su' && MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_stepup.txt --settings '$W/su/s.txt' $T3 > '$W/su/a' 2>&1 && grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), to be saved in the settings' '$W/su/a' && grep -qx 'audio: xrun while live at 256 x 5 (within 10 s of the last step)' '$W/su/a' && grep -qx 'audio_periods=5' '$W/su/s.txt' && MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_stepup.txt $T3 > '$W/su/b' 2>&1 && grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), kept for this run only' '$W/su/b' && ! grep -q 'to be saved' '$W/su/b' && [ \"\$(ls '$W/su')\" = \"\$(printf 'a\nb\ns.txt')\" ] || exit 1; done"
-if [ $QEMU_OK = 1 ]; then
-  chk "the step-up line from the player as compiled for the unit (test player 6c, FINDINGS Addendum 80 §3; the image's player under qemu-arm): the same lines and the settings file" "rm -rf '$W/su4' && mkdir -p '$W/su4' && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_stepup.txt --settings '$W/su4/s.txt' $T3 > '$W/su4/a' 2>&1 && grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), to be saved in the settings' '$W/su4/a' && grep -qx 'audio_periods=5' '$W/su4/s.txt' && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_stepup.txt $T3 > '$W/su4/b' 2>&1 && grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), kept for this run only' '$W/su4/b'"
-else need "the step-up line from the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the nudge's level switch is gone (test player 6c, FINDINGS Addendum 80 §2; DECISIONS Q174, level A only): no /tmp/mdj_nudge_level in the player's sources, nor in the image's player as built (its strings); the sims' NUDGELEVEL is unknown to it (the nudge sim's leg above)" "! grep -rq 'mdj_nudge_level' src/ && ! grep -aq 'mdj_nudge_level' '$W/arm/mdj_player.armv5' && grep -aq 'mdj_knobcal' '$W/arm/mdj_player.armv5'"
-# test player 6c's follow-up (FINDINGS Addendum 80 §10; DECISIONS Q178, Q181; the independent check's medium and lows): legs added here, after
-# 6c's, so that the line numbers cited above stay valid; each runs as the legs of its kind above
-chk "VINYL switched off during a backspin's coast, through the player (test player 6c's follow-up, FINDINGS Addendum 80 §10: the independent check's medium; src/mdj_deck.h mdj_vinyl_set; tests/testdata/sim_vinyloff.txt + tests/coast_check.py --vinyl, --unit 0x0d, MDJ_SIM_PERIOD=256, a 20 s 48 kHz synthetic WAV (knob_check.py --wav48) and a stick whose synthetic My Settings say JOG MODE CDJ (coast_check.py --mysetting), beside backspin_check.py's traces): a backspin flick with START and STOP at 1,411 ms, VINYL pressed (its ladder, bank 0 at 2095, one raw record) 2.2 s in while the platter coasts back at about 1x: the coast over within two blocks and, to the trace's end, no coast and no start ramp, the deck playing forward in CDJ mode (6c as built: the coast went on to about 2.48 s and its end ran VINYL's start from 0.05x in CDJ mode); the same with My Settings loaded during the coast (MYSETTINGS: app_push_settings, the other way out of VINYL mode), the load said, CDJ; and no beat packet and no PLAY in phase while the platter drives the track (6c's app_pl_next_beat and app_sync_align, given a test by its follow-up; tests/testdata/sim_coastbeat.txt + coast_check.py --beats, MDJ_SIM_TRACE=1, the sim's Pro DJ Link player 2 at 128 BPM): no beat due while a forward spin's coast runs (6b's rule sent them: the platter was no longer touched) nor while a resting hand's brake runs, beats before and after each; with BEAT SYNC on, PLAY during a backspin's coast pauses and starts nothing in phase, the PLAY after it in phase (one line); from the host, ASan+UBSan and 32-bit builds" "rm -rf '$W/cv1' '$W/cv2' '$W/cv3' && python3 -I tests/backspin_check.py --make '$W/cv1' && python3 -I tests/knob_check.py --wav48 '$W/cv1/k48.wav' && python3 -I tests/coast_check.py --mysetting '$W/cv1/msc' && cp -r '$W/cv1' '$W/cv2' && cp -r '$W/cv1' '$W/cv3' && for b in 1:mdj_player 2:player_san 3:player32; do k=\${b%%:*}; p=\${b#*:}; MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_vinyloff.txt --shots '$W/cv'\$k --unit 0x0d --stick '$W/cv'\$k/msc --track '$W/cv'\$k/k48.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cv'\$k/vinyl 2>&1 && python3 -I tests/coast_check.py --vinyl '$W/cv'\$k/vinyl | grep -q '^PASSED' && MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_coastbeat.txt --shots '$W/cv'\$k --unit 0x0d $T3 > '$W/cv'\$k/beats 2>&1 && python3 -I tests/coast_check.py --beats '$W/cv'\$k/beats | grep -q '^PASSED' || exit 1; done"
-if [ $QEMU_OK = 1 ]; then
-  chk "VINYL switched off during a coast, and no beat and no PLAY in phase while the platter drives the track, through the player as compiled for the unit (test player 6c's follow-up, FINDINGS Addendum 80 §10; the image's player under qemu-arm): coast_check.py --vinyl and --beats pass on its sim_vinyloff.txt and sim_coastbeat.txt sessions" "rm -rf '$W/cv4' && python3 -I tests/backspin_check.py --make '$W/cv4' && python3 -I tests/knob_check.py --wav48 '$W/cv4/k48.wav' && python3 -I tests/coast_check.py --mysetting '$W/cv4/msc' && MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_vinyloff.txt --shots '$W/cv4' --unit 0x0d --stick '$W/cv4/msc' --track '$W/cv4/k48.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cv4/vinyl' 2>&1 && python3 -I tests/coast_check.py --vinyl '$W/cv4/vinyl' | grep -q '^PASSED' && MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_coastbeat.txt --shots '$W/cv4' --unit 0x0d $T3 > '$W/cv4/beats' 2>&1 && python3 -I tests/coast_check.py --beats '$W/cv4/beats' | grep -q '^PASSED'"
-else need "VINYL switched off during a coast through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-# test player 6d (FINDINGS Addendum 81 §1-§3; the main tree's DECISIONS Q182-Q185: the window's fill order after a jump and the decoder's urgency,
-# Gemini's way): legs added here, after 6c's follow-up's, so that the line numbers cited above stay valid; each runs as the legs of its kind above
-chk "fillorder_test (test player 6d, FINDINGS Addendum 81 §1-§4; the main tree's DECISIONS Q183, Q185; tests/fillorder_test.c, src/mdj_pcm.h, src/mdj_decprio.h, 19 checks since release A59; test player 6c's fill step and urgency rule copied in the test as the before), on the host and under ASan+UBSan with leak checks, the same output, on a WAV source it writes: [1] after a far jump, the playhead parked and then playing at an eighth of the decoder's speed: 2 s ahead, 2 s behind, ahead to 4 s, behind to 7 s and on to 20 s while the ahead side holds at most 4.5 s and a frame, only then the rest ahead to 39 s, every frame the source's (6c: its 39 s ahead before 7 s behind); [2] the top-up: ahead 3.9 s with the behind side filling, forward; 4.1 s, behind; 4.1 s with the decoder at the top, forward without a seek; 4.5 s, behind; playing through the behind fill the ahead side never under 4 s less a back-fill step's play, each top-up one run with one seek; [3] behind first while the playhead moves backwards, the direction from its moves (back 256 frames to 2 s backwards, further a jump, on 256 forwards, less as it was): moving back with 5 s behind and 3 s ahead, behind first (6c: ahead), from 6 s behind on to the whole 20 s past 6.7 s, then a whole chunk at a time, not from 10 s behind; a full window moving back gives up its newest frames for the back-fill (6c: nothing); a jump inside the window throws nothing away; REV at 1x for 30 s from a full window, the decoder at four times the real time, no silent period (6c: 43); [4] a far hot cue and a big backspin (8x held 0.3 s, the slow corner; 0.8 s, nominal; about 11 and 15 s back) 1, 2 and 3 s after it, through the real deck and reader feeds on farjump_test.c's model of the unit's one CPU (MP3 44.1 kHz, MASTER TEMPO off and on): 2 and 3 s after it 6c's runs out of the window, 6d's does not; 1 s after it either does, 6d no longer; [5] the refill after a far jump on that model, 6c's and 6d's figures printed: 6d's 4 s ahead and 7 s behind and its 20 s behind sooner, the screen at least 20 frames a second, none over 40 ms; [6] (release A59, FINDINGS Addendum 82 §2: the independent check of 6d found the 7 s behind unpinned) the thresholds as mdj_pcm_init sets them: 4, 4.5, 7 and 6.7 s at 44.1, 48, 96 and 192 kHz, each at most its side's margin (at 192 kHz behind_lo and rev_from 5 s); since test player 6f (FINDINGS Addendum 85; DECISIONS Q199, Q203; 25 checks) [7] [4]'s backspins under the urgency rules A, B and N, without and with 4 s kept before the hot cue (copied into the window at the jump, 12 instructions' worth a frame copied on the model): with them no silent period 1, 2 or 3 s after the jump under every rule, both corners, MASTER TEMPO off and on; without them B no worse than A 2 and 3 s after; [8] [5]'s refill under A, B and N, without and with the 4 s: the screen in the first 2 s at least as fast under B as under A and under N as under B, the decoder urgent no longer, with the 4 s 4 s ahead and 7 s behind sooner under every rule and the screen no slower, at least 20 frames a second and none over 40 ms; [9] after a load (the CUE point and eight hot cues, playing) every pre-roll whole in the background with the screen at 28 frames a second or more, the before parts the source's; a hot cue moved: its pre-roll alone rebuilt, the other eight slots untouched; since test player 6f2 (FINDINGS Addendum 86; DECISIONS Q215, Q217; 36 checks; a silent period now an underrun or the silent stop's hold) [3]'s and [7]'s runs with the silent stop, [4] on the engine's path before it (the window's glue switched: 6c's and 6d's fill orders compared on the stutter they were written for); [7] rule U too: where its backspins run out, every silence the silent stop's (no underrun, no stretch backwards between two silences under 0.8 s of the track, no re-centre asked and the decoder at its background level while it holds); [8] U's screen in the first 2 s at least as fast as B's, its decoder urgent no longer; [10] the silent stop: backwards into the window's lowest frame every frame the source's, the last 128 faded out to it, then held silent there (no underrun, no re-centre), held while less than 0.8 s is decoded below, backwards again from 0.8 s with the sound faded back in over 128 frames, forwards from the held frame faded in, a jump ending the hold, the 4-tap and the 16-tap paths; the track's start's hold unchanged; through the deck on [4]'s model under U the backspins 1 s after a far hot cue without a store: no underrun and no stretch under 0.8 s (before 6f2: underruns and a back-fill chunk's 0.2 s bursts); a render call whose last frame is the window's lowest: held from the next call on, no underrun (the clamp after the loop, both interpolators)" "rm -rf '$W/fo1' '$W/fo2' '$W/fomad' && mkdir -p '$W/fo1' '$W/fo2' '$W/fomad' && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/fillorder_test' tests/fillorder_test.c $MAD -lm -lpthread && '$W/fillorder_test' '$W/fo1' > '$W/fo.txt' && grep -qx 'PASSED: 0 failure(s)' '$W/fo.txt' && [ \$(grep -c '^  ok' '$W/fo.txt') = 36 ] && ! grep -q 'FAIL' '$W/fo.txt' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/fomad/'\$(basename \$f .c).o || exit 1; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/fillorder_san' tests/fillorder_test.c '$W'/fomad/*.o -lm -lpthread && ASAN_OPTIONS=detect_leaks=1 '$W/fillorder_san' '$W/fo2' > '$W/fo_san.txt' 2> '$W/fo_san.err' && cmp -s '$W/fo.txt' '$W/fo_san.txt' && ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/fo_san.err'"
-chk "fillorder_test as a 32-bit binary passes, its output the host's (test player 6d, FINDINGS Addendum 81 §1-§4)" "rm -rf '$W/fo3' && mkdir -p '$W/fo3' && $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/fillorder32' tests/fillorder_test.c $MAD && '$W/fillorder32' '$W/fo3' > '$W/fo32.txt' && cmp -s '$W/fo.txt' '$W/fo32.txt'"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 fillorder_test passes as compiled for the unit (a static ARM EABI binary under qemu-arm), its output the host's (test player 6d, FINDINGS Addendum 81 §1-§4)" "rm -rf '$W/fo4' && mkdir -p '$W/fo4' && $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/fillorder_test.armv5' tests/fillorder_test.c $MAD src/atomics_mt.c && file '$W/arm/fillorder_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/fillorder_test.armv5' '$W/fo4' > '$W/fo_arm.txt' && cmp -s '$W/fo.txt' '$W/fo_arm.txt'"
-else need "ARMv5 fillorder_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "a far hot cue, a big backspin 1, 2 and 3 s after it, then reverse play from a whole window, through the player (test player 6d, FINDINGS Addendum 81 §1-§2; tests/testdata/sim_fillorder.txt + tests/fillorder_check.py, a 100 s synthetic WAV and a synthetic backspin trace (fillorder_check.py --make), --unit 0x0d, MDJ_SIM_PERIOD=512, MDJ_SIM_TRACE=1): three times a far jump back to 5 s, then hot cue A (about 60.1 s, outside the window) and 1, 2 and 3 s after it the backspin (8x held 0.3 s, about 11 s of track back): each starts after the jump, goes back at least 9 s, and no window underrun while it runs (the sim's decoder, six steps a block, back-fills faster than any backspin: 6c's player passes this part too; the unit's timing is fillorder_test's [4]); then REV for 40 s from about 72 s, the window whole: at least 35 s back and no window underrun (6c's player: 37 underruns under its full window's bottom); since test player 6f2 (DECISIONS Q215) a silent stop's hold counted as silence too, in the backspins and in REV; from the host, ASan+UBSan and 32-bit builds" "rm -rf '$W/fq1' '$W/fq2' '$W/fq3' && python3 -I tests/fillorder_check.py --make '$W/fq1' && cp -r '$W/fq1' '$W/fq2' && cp -r '$W/fq1' '$W/fq3' && for b in 1:mdj_player 2:player_san 3:player32; do k=\${b%%:*}; p=\${b#*:}; MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 '$W/'\$p --sim /dev/null tests/testdata/sim_fillorder.txt --shots '$W/fq'\$k --unit 0x0d --track '$W/fq'\$k/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/fq'\$k/log 2>&1 && python3 -I tests/fillorder_check.py '$W/fq'\$k/log tests/testdata/sim_fillorder.txt | grep -q '^PASSED' || exit 1; done"
-if [ $QEMU_OK = 1 ]; then
-  chk "a far hot cue and a big backspin after it, then reverse play, through the player as compiled for the unit (test player 6d, FINDINGS Addendum 81 §1-§2; the image's player under qemu-arm): fillorder_check.py passes on its sim_fillorder.txt" "rm -rf '$W/fq4' && python3 -I tests/fillorder_check.py --make '$W/fq4' && MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_fillorder.txt --shots '$W/fq4' --unit 0x0d --track '$W/fq4/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/fq4/log' 2>&1 && python3 -I tests/fillorder_check.py '$W/fq4/log' tests/testdata/sim_fillorder.txt | grep -q '^PASSED'"
-else need "the fill-order sim through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the silent stop through the player (test player 6f2, FINDINGS Addendum 86; Sander's decision of 2026-12-04, DECISIONS Q215; tests/testdata/sim_silentstop.txt + tests/fillorder_check.py --stop, fillorder_check.py --make's 100 s synthetic WAV, --unit 0x0d, MDJ_SIM_PERIOD=512, MDJ_SIM_FPS=30, MDJ_SIM_TRACE=1): the stick pulled with the window round 50 s (nothing more decoded), REV at 1x: the silent stop at the window's lowest frame + 1 when the playhead gets there (within two blocks), held there silent, traced every block until REV 0 and nowhere else, no window underrun from the pull to the end (no re-centre asked); forwards again from the held frame, a second later 0.9-1.1 s on; the per-frame record (MDJ_SIM_FPS=30) counting the held renders through the hold; from the host, ASan+UBSan and 32-bit builds; and the host build's self-check against the sequential decode (MDJ_SIM_REF: fillorder_check.py --ref's file) holding through the hold and its fade back in at a 64-frame period, where the fade reaches into a block played plainly at 1x (the sim leaves blocks held or fading out of its comparison: a gain, as a ramp is)" "rm -rf '$W/ss1' '$W/ss2' '$W/ss3' && python3 -I tests/fillorder_check.py --make '$W/ss1' && cp -r '$W/ss1' '$W/ss2' && cp -r '$W/ss1' '$W/ss3' && for b in 1:mdj_player 2:player_san 3:player32; do k=\${b%%:*}; p=\${b#*:}; MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 '$W/'\$p --sim /dev/null tests/testdata/sim_silentstop.txt --shots '$W/ss'\$k --unit 0x0d --track '$W/ss'\$k/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ss'\$k/log 2>&1 && python3 -I tests/fillorder_check.py --stop '$W/ss'\$k/log | grep -q '^PASSED' || exit 1; done && python3 -I tests/fillorder_check.py --ref '$W/ss1' && MDJ_SIM_REF='$W/ss1/fo.raw' MDJ_SIM_PERIOD=64 '$W/mdj_player' --sim /dev/null tests/testdata/sim_silentstop.txt --shots '$W/ss1' --unit 0x0d --track '$W/ss1/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ss1/log64' 2>&1 && grep -q ' [1-9][0-9]* held by the silent stop.*, self-check ok' '$W/ss1/log64' && rm -f '$W/ss1/fo.raw'"
-if [ $QEMU_OK = 1 ]; then
-  chk "the silent stop through the player as compiled for the unit (test player 6f2, FINDINGS Addendum 86; the image's player under qemu-arm): fillorder_check.py --stop passes on its sim_silentstop.txt" "rm -rf '$W/ss4' && python3 -I tests/fillorder_check.py --make '$W/ss4' && MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_silentstop.txt --shots '$W/ss4' --unit 0x0d --track '$W/ss4/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ss4/log' 2>&1 && python3 -I tests/fillorder_check.py --stop '$W/ss4/log' | grep -q '^PASSED'"
-else need "the silent stop through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the decoder thread judges its priority by the window's margins since test player 6d (FINDINGS Addendum 81 §3; a check of the player's source: dec_thread, which only the unit's device path runs — the sim pumps the decoder itself, and fillorder_test's model calls the rule with the same fields): mdj_decprio_update gets the window's ahead_lo, ahead_hi, behind_lo and its reading of the playhead's direction (6c's call passed the near margin)" "grep -q 'mdj_decprio_update(&a->dprio,w->seek_req,w->want,w->base,w->len,w->total,w->ahead_lo,w->ahead_hi,w->behind_lo,w->keep_behind,w->cap,w->rev)' src/mdj_player.c && [ \$(grep -c 'mdj_decprio_update(' src/mdj_player.c) = 1 ]"
-# release A59 (FINDINGS Addendum 82): legs added here, after test player 6d's, so that the line numbers cited above stay valid; each runs
-# as the legs of its kind above
-chk "the real-time audio thread never calls stdio: its lines go to the main loop (release A59, FINDINGS Addendum 82 §3; test player 6c's report, Addendum 80 §6: musl's stdio lock has no priority inheritance, so a lower thread inside a print could hold the SCHED_FIFO audio thread up; tests/aulog_test.c, src/mdj_aulog.h, src/mdj_player.c included whole, 17 checks since the round's third step: [4] a crash writes the ring's lines out after the mute, FINDINGS Addendum 82 §19; 18 since test player 6f2, FINDINGS Addendum 86: [2] run with a per-frame record going all along, the audio thread's renders counted and its own getrusage once a second, app_fr_ru), on the host and under ASan+UBSan with leak checks: [1] the ring: lines taken once and in order, a full ring refusing at once and counting, the count said once, a long line cut with its newline, one producer and one consumer thread over 20,000 lines none lost but those counted; [2] the player's own audio_thread on a stand-in PCM and mirror (open, close and ioctl of their paths answered by the test: a queue paced at 8x, an xrun, a failed write, a refused geometry, a node the device guard refuses), driven as the main loop drives it — its start, a timed key, live, an xrun, live, the step-up (the guard's refusal, the reopen failed and tried again, then done), live, 6 periods refused, live, a failed write, its summary: no stdio and no allocator call on its thread (each counted by thread), every line written by the main loop's own app_au_take, in the order made, in the words of before (perror's for the failures; the latency line's 'queued N fr)' without the old stray 0); [3] the main thread's lines printed at once; 21 checks since release A60's review (its low L2): [2] the grant kept in the audio thread's word (1), nothing said; [5] its SCHED_FIFO refused (EPERM, the stand-in's answer to thread_prio_audio on a thread standing in for the audio thread): the refusal kept in the word, no stdio and no allocator call on that thread, and the main loop's own app_au_rt_say says it once, never the audio thread; 23 since test player 6g's fix round (its independent check's L5, FINDINGS Addendum 90 §11): [4] the same child with a line also said under the deck lock (the player's app_mx_lock and app_fprintf: buffered, the lock held at the crash): that line after the ring's three, written by the crash handler (app_au_crash); and, once the audio thread has ended, the deck lock's holder record clear, nothing waiting in its buffer (the test's own locks taken with the real calls, not through the player's deck-lock wrappers: through them [5]'s line was lost under qemu-arm, the round's second trimmed run's one new failure); 24 since test player 6h (FINDINGS Addendum 91 §4, 6g's fresh look's L-b): the main loop's pass also runs its readers of the words the audio thread writes (app_out_lead, app_audio_step: au_lat_frames, au_periods_now, au_xrun_seq) every pass, and app_audio_step saw the xrun and said so on this thread" "rm -rf '$W/au1' '$W/au2' '$W/aumad' && mkdir -p '$W/au1' '$W/au2' '$W/aumad' && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/aulog_test' tests/aulog_test.c $MAD -lpthread -lm && '$W/aulog_test' '$W/au1' > '$W/au.txt' 2> '$W/au.err' && grep -qx 'PASSED: 0 failure(s)' '$W/au.txt' && [ \$(grep -c '^  ok ' '$W/au.txt') = 24 ] && ! grep -q 'FAIL' '$W/au.txt' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/aumad/'\$(basename \$f .c).o || exit 1; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/aulog_san' tests/aulog_test.c '$W'/aumad/*.o -lpthread -lm && ASAN_OPTIONS=detect_leaks=1 '$W/aulog_san' '$W/au2' > '$W/au_san.txt' 2> '$W/au_san.err' && grep -qx 'PASSED: 0 failure(s)' '$W/au_san.txt' && [ \$(grep -c '^  ok ' '$W/au_san.txt') = 24 ] && ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/au_san.err'"
-chk "aulog_test as a 32-bit binary passes, its 24 checks since test player 6h (FINDINGS Addendum 91 §4: the main loop's readers each pass), 23 since test player 6g's fix round (21 since release A60's review, its low L2; 18 since test player 6f2; release A59, FINDINGS Addendum 82 §3, §19)" "rm -rf '$W/au3' && mkdir -p '$W/au3' && $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/aulog32' tests/aulog_test.c $MAD -lpthread -lm && '$W/aulog32' '$W/au3' > '$W/au32.txt' 2> '$W/au32.err' && grep -qx 'PASSED: 0 failure(s)' '$W/au32.txt' && [ \$(grep -c '^  ok ' '$W/au32.txt') = 24 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 aulog_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 24 checks since test player 6h (FINDINGS Addendum 91 §4: the main loop's readers each pass), 23 since test player 6g's fix round (21 since release A60's review, its low L2; 18 since test player 6f2; release A59, FINDINGS Addendum 82 §3, §19: the ring's acquire loads and release stores through src/atomics_mt.c's helpers, as the player's)" "rm -rf '$W/au4' && mkdir -p '$W/au4' && $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/aulog_test.armv5' tests/aulog_test.c $MAD src/atomics_mt.c -lpthread -lm && file '$W/arm/aulog_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/aulog_test.armv5' '$W/au4' > '$W/au_arm.txt' 2> '$W/au_arm.err' && grep -qx 'PASSED: 0 failure(s)' '$W/au_arm.txt' && [ \$(grep -c '^  ok ' '$W/au_arm.txt') = 24 ]"
-else need "ARMv5 aulog_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the audio thread's hand-off under ThreadSanitizer (release A59, FINDINGS Addendum 82 §3; aulog_test --ring: [1] alone, its 4 checks, one producer and one consumer thread over 20,000 lines), race-free with NO suppression (run with the address space's randomisation off where the host's kernel needs it for TSan: setarch -R)" "rm -rf '$W/au5' && mkdir -p '$W/au5' && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=thread -o '$W/aulog_tsan' tests/aulog_test.c $MAD -lpthread -lm && { SA=''; setarch \$(uname -m) -R true 2>/dev/null && SA=\"setarch \$(uname -m) -R\"; \$SA '$W/aulog_tsan' '$W/au5' --ring > '$W/au_tsan.txt' 2> '$W/au_tsan.err'; } && grep -qx 'PASSED: 0 failure(s)' '$W/au_tsan.txt' && [ \$(grep -c '^  ok ' '$W/au_tsan.txt') = 4 ] && ! grep -q ThreadSanitizer '$W/au_tsan.err' '$W/au_tsan.txt'"
-chk "the audio thread's prints in the player's source (release A59, FINDINGS Addendum 82 §3; a check of the source, lexical as the allocator leg in §5: a callee is not read — aulog_test runs the thread): no stdio print in audio_thread()'s body (fprintf, printf, vfprintf, perror, puts, fputs, fwrite, putc, fputc, putchar, dprintf); src/mdj_audio.h prints only through MDJ_AUDIO_SAY and MDJ_AUDIO_ERR and src/mdj_devguard.h through MDJ_DEVGUARD_SAY, each defaulting to stderr in one line; src/mdj_player.c routes both to app_au_say before their headers; app_au_take once in the main loop's pass and twice in app_shutdown; since the round's third step (FINDINGS Addendum 82 §19) main installs the crash handler through app_crash_install, which sets mdj_crash_flush to app_au_crash before it installs, and nothing else installs it (aulog_test [4] runs the handler)" "awk '/^static void\\* audio_thread\\(void\\*arg\\)\\{/{f=1} f{print; n+=gsub(/\\{/,\"{\"); n-=gsub(/\\}/,\"}\"); if(n==0) exit}' src/mdj_player.c > '$W/au_body2.c' && [ \$(wc -l < '$W/au_body2.c') -gt 40 ] && ! sed 's:/\\*.*\\*/::g' '$W/au_body2.c' | grep -Eq '(^|[^_a-zA-Z0-9])(fprintf|printf|vfprintf|perror|puts|fputs|fwrite|putc|fputc|putchar|dprintf) *\\(' && [ \$(grep -c 'app_au_say(' '$W/au_body2.c') -ge 10 ] && [ \$(grep -Ec '(^|[^_a-zA-Z0-9])(fprintf|perror|printf|puts|fputs|fwrite) *\\(' src/mdj_audio.h) = 1 ] && grep -qx '#define MDJ_AUDIO_SAY(...) fprintf(stderr,__VA_ARGS__)' src/mdj_audio.h && [ \$(grep -Ec '(^|[^_a-zA-Z0-9])(fprintf|perror|printf|puts|fputs|fwrite) *\\(' src/mdj_devguard.h) = 1 ] && grep -qx '#define MDJ_DEVGUARD_SAY(...) fprintf(stderr,__VA_ARGS__)' src/mdj_devguard.h && a=\$(grep -n '^#define MDJ_AUDIO_SAY(...) app_au_say(__VA_ARGS__)\$' src/mdj_player.c | cut -d: -f1) && b=\$(grep -n '^#include \"mdj_audio.h\"\$' src/mdj_player.c | cut -d: -f1) && [ -n \"\$a\" ] && [ -n \"\$b\" ] && [ \$a -lt \$b ] && c=\$(grep -n '^#define MDJ_DEVGUARD_SAY(...) app_au_say(__VA_ARGS__)\$' src/mdj_player.c | cut -d: -f1) && d=\$(grep -n '^#include \"' src/mdj_player.c | head -1 | cut -d: -f1) && [ -n \"\$c\" ] && [ \$c -lt \$d ] && awk '/^static void app_shutdown\\(app_t\\*a,int code,const char\\*why\\)\\{/{f=1} f{print; if(/_exit\\(code\\);/) exit}' src/mdj_player.c | grep -c '^  app_au_take();' | grep -qx 2 && awk '/^  int64_t last=now_us\\(\\), last_ui=0, last_stick=0;/{f=1} f{print; if(/^  app_shutdown\\(a,a->term/) exit}' src/mdj_player.c | grep -c '^    app_au_take();' | grep -qx 1 && grep -q 'if(a->have_out){ app_crash_install(&a->out); ' src/mdj_player.c && grep -q '^static void app_crash_install(mdj_out_t\*o){ mdj_crash_flush=app_au_crash; mdj_out_crash_mute_install(o); }' src/mdj_player.c && [ \$(grep -c 'mdj_out_crash_mute_install(' src/mdj_player.c) = 1 ]"
-# release A59, its second fix step (FINDINGS Addendum 82 §8-§14; DECISIONS Q193-Q196): legs added here, after the first step's, so that
-# the line numbers cited above stay valid; each runs as the legs of its kind above
-chk "a track whose last MP3 frame does not decode (synth_caseD_lame.mp3 cut 200 B short) ends where the decoder found its end, through the player (the efficiency review of the release round: before, the clock held one frame short of the index's end with the window missing every period, the decoder re-centring at nice -5 and the deck never ending; tests/testdata/sim_end.txt, MDJ_SIM_TRACE=1): 'end of track' once and no window underrun; from the host, ASan+UBSan and 32-bit builds" "head -c \$(( \$(stat -c %s tests/testdata/synth_caseD_lame.mp3) - 200 )) tests/testdata/synth_caseD_lame.mp3 > '$W/eot_cut.mp3' && for p in mdj_player player_san player32; do ASAN_OPTIONS=detect_leaks=0 MDJ_SIM_TRACE=1 '$W/'\$p --sim /dev/null tests/testdata/sim_end.txt --track '$W/eot_cut.mp3' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/eot_'\$p.log 2>&1 && [ \$(grep -c '^end of track: nothing to continue with' '$W/eot_'\$p.log) = 1 ] && ! grep -q '^sim: underrun' '$W/eot_'\$p.log || exit 1; done"
-if [ $QEMU_OK = 1 ]; then
-  chk "a track whose last MP3 frame does not decode ends where the decoder found its end, through the player as compiled for the unit (the image's player under qemu-arm; tests/testdata/sim_end.txt): 'end of track' once and no window underrun" "head -c \$(( \$(stat -c %s tests/testdata/synth_caseD_lame.mp3) - 200 )) tests/testdata/synth_caseD_lame.mp3 > '$W/eot_cut4.mp3' && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_end.txt --track '$W/eot_cut4.mp3' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/eot_arm.log' 2>&1 && [ \$(grep -c '^end of track: nothing to continue with' '$W/eot_arm.log') = 1 ] && ! grep -q '^sim: underrun' '$W/eot_arm.log'"
-else need "the end-of-track sim through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the player's shared helpers stay out of line in the host, ASan+UBSan and 32-bit players (the efficiency review's eff-06, DECISIONS Q193; FINDINGS Addendum 82 §9; tests/noinline_check.py: each of the 33 helpers it made __attribute__((noinline,unused)) static has a function of its own, a local FUNC symbol, in the binary's symbol table; before it 8, 16 and 6 of the 33)" "python3 -I tests/noinline_check.py '$W/mdj_player' '$W/player_san' '$W/player32' > '$W/noinl.txt' 2>&1 && grep -qx PASSED '$W/noinl.txt' && [ \$(grep -c '^ok ' '$W/noinl.txt') = 3 ]"
-chk "the player's shared helpers stay out of line as compiled for the unit (eff-06, FINDINGS Addendum 82 §9; tests/noinline_check.py on the object of the image's own compile of src/mdj_player.c, PLAYER_ARM_C, which the image's link takes: the linked player is stripped): all 33 (before it 5)" "$PLAYER_ARM_C -DHAVE_CONFIG_H -Isrc/mp3 -c -o '$W/arm/mdj_player_ni.o' src/mdj_player.c && python3 -I tests/noinline_check.py '$W/arm/mdj_player_ni.o' > '$W/noinl4.txt' 2>&1 && grep -qx PASSED '$W/noinl4.txt'"
-chk "the UI's copy of the deck leaves out the keylock's 32 KB staging block (the efficiency review's eff-07, DECISIONS Q195; FINDINGS Addendum 82 §9; tests/decksnap_test.c: the player's own app_draw, the synthetic track loaded): after a frame the copy's kl_src is as allocated and every other byte the deck's, 2 checks, host and ASan+UBSan with leak checks" "rm -rf '$W/dso' && mkdir -p '$W/dso' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/dso/'\$(basename \$f .c).o || exit 1; done && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/decksnap' tests/decksnap_test.c $MAD -lpthread -lm && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/decksnap_san' tests/decksnap_test.c '$W/dso/'*.o -lpthread -lm && for b in decksnap decksnap_san; do '$W/'\$b tests/testdata > '$W/'\$b.txt 2> '$W/'\$b.err && grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.txt && [ \$(grep -c '^  ok ' '$W/'\$b.txt) = 2 ] || exit 1; done"
-chk "decksnap_test as a 32-bit binary passes, its 2 checks (eff-07, FINDINGS Addendum 82 §9)" "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/decksnap32' tests/decksnap_test.c $MAD -lpthread -lm && '$W/decksnap32' tests/testdata > '$W/decksnap32.txt' 2> '$W/decksnap32.err' && grep -qx 'PASSED: 0 failure(s)' '$W/decksnap32.txt' && [ \$(grep -c '^  ok ' '$W/decksnap32.txt') = 2 ]"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 decksnap_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 2 checks (eff-07, FINDINGS Addendum 82 §9; the deck as the unit lays it out)" "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/decksnap.armv5' tests/decksnap_test.c $MAD src/atomics_mt.c -lpthread -lm && qemu-arm-static '$W/arm/decksnap.armv5' tests/testdata > '$W/decksnap_arm.txt' 2> '$W/decksnap_arm.err' && grep -qx 'PASSED: 0 failure(s)' '$W/decksnap_arm.txt' && [ \$(grep -c '^  ok ' '$W/decksnap_arm.txt') = 2 ]"
-else need "ARMv5 decksnap_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "nothing is allocated or freed while the deck lock is held (the ninth review's player-1, DECISIONS Q49, Q57, Q157, Q196; FINDINGS Addendum 82 §10; SAFETY D5; tests/lockalloc_test.c: the player with its deck lock held and its allocator calls counted per thread, malloc to munmap and a thread's start and join): the paths its verifier named, one by one ([0] the hooks count and reach the player; [1] a track unloaded by the next load and at the end; [2] the LINK library arriving over the one browsed, and unchanged; [3] the stick pulled with its library; [4] the drain's BROWSE into a playlist, BACK, SORT, BACK and MENU out of the LINK player's list; [5] the LINK player falling silent; [6] since release A59's fourth step (FINDINGS Addendum 82 §23), the playlist's index not allocated: BROWSE refused, its no-memory line said with the lock let go; [7] since test player 6g (FINDINGS Addendum 90 §2; DECISIONS Q199's second item), the main loop's lines made with the deck lock held written once it is let go, and no stdio print with the lock held anywhere: 16 checks, 12 before), then two synthetic sessions through the player's own main (sim_session.txt, sim_cues.txt: its shots, hot cues and memory cues, the load and the unload): no allocator call under the lock, host and ASan+UBSan with leak checks" "rm -rf '$W/lao' '$W/lash' && mkdir -p '$W/lao' '$W/lash' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/lao/'\$(basename \$f .c).o || exit 1; done && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/lockalloc' tests/lockalloc_test.c $MAD -lpthread -lm && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/lockalloc_san' tests/lockalloc_test.c '$W/lao/'*.o -lpthread -lm && for b in lockalloc lockalloc_san; do '$W/'\$b --unit tests/testdata > '$W/'\$b.u.txt 2> '$W/'\$b.u.err && grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.u.txt && [ \$(grep -c '^  ok ' '$W/'\$b.u.txt) = 16 ] || exit 1; for s in sim_session sim_cues; do '$W/'\$b --sim /dev/null tests/testdata/\$s.txt --shots '$W/lash' --track tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/'\$b.\$s.txt 2> '$W/'\$b.\$s.err && grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.\$s.txt || exit 1; done; done"
-chk "lockalloc_test as a 32-bit binary: no allocator call under the deck lock, its 16 checks (12 until test player 6g) and the two synthetic sessions (player-1, FINDINGS Addendum 82 §10)" "rm -rf '$W/lash32' && mkdir -p '$W/lash32' && $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/lockalloc32' tests/lockalloc_test.c $MAD -lpthread -lm && '$W/lockalloc32' --unit tests/testdata > '$W/lockalloc32.u.txt' 2> '$W/lockalloc32.u.err' && grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc32.u.txt' && [ \$(grep -c '^  ok ' '$W/lockalloc32.u.txt') = 16 ] && for s in sim_session sim_cues; do '$W/lockalloc32' --sim /dev/null tests/testdata/\$s.txt --shots '$W/lash32' --track tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/lockalloc32.'\$s.txt 2> '$W/lockalloc32.'\$s.err && grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc32.'\$s.txt || exit 1; done"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 lockalloc_test as compiled for the unit, a static ARM EABI binary under qemu-arm (the deck lock and zig's allocator as the unit has them): no allocator call under the deck lock, its 16 checks (12 until test player 6g) and the two synthetic sessions (player-1, FINDINGS Addendum 82 §10)" "rm -rf '$W/lash4' && mkdir -p '$W/lash4' && $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/lockalloc.armv5' tests/lockalloc_test.c $MAD src/atomics_mt.c -lpthread -lm && qemu-arm-static '$W/arm/lockalloc.armv5' --unit tests/testdata > '$W/lockalloc_arm.u.txt' 2> '$W/lockalloc_arm.u.err' && grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.u.txt' && [ \$(grep -c '^  ok ' '$W/lockalloc_arm.u.txt') = 16 ] && for s in sim_session sim_cues; do qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/\$s.txt --shots '$W/lash4' --track tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/lockalloc_arm.'\$s.txt 2> '$W/lockalloc_arm.'\$s.err && grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.'\$s.txt || exit 1; done"
-else need "ARMv5 lockalloc_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the stick fixes without a library (the ninth review's stick-1 and stick-2, DECISIONS Q49, Q196; FINDINGS Addendum 82 §11; tests/stickmount_test.c --synthetic: the player in its sim mode, its rename, access and fsync answered as a FAT the kernel sets read-only mid-write and as a pull mid-write): [1] a settings replace not known to be on the stick is a failed try, the change pending, three tries 10 s apart and the WRITE ERROR toast, written once the fsync works; [2] the kernel's read-only flag during a settings write ends the tries at once: the READ-ONLY toast, no rename in 120 s of the device loop's flush, the shutdown's flush, nor after the long-EJECT remount; [3] during a cue write: write-back off at once and the READ-ONLY toast, no write at the next edit; the player asking the kernel (a write access to the stick's folder) — 13 checks, host, ASan+UBSan with leak checks and 32-bit" "rm -rf '$W/smo' '$W/smt' && mkdir -p '$W/smo' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/smo/'\$(basename \$f .c).o || exit 1; done && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/smo/host' tests/stickmount_test.c $MAD -lpthread -lm && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/smo/san' tests/stickmount_test.c '$W/smo/'*.o -lpthread -lm && $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/smo/x32' tests/stickmount_test.c $MAD -lpthread -lm && for b in host san x32; do rm -rf '$W/smt' && mkdir -p '$W/smt' && '$W/smo/'\$b --synthetic tests/testdata '$W/smt' '$W/smo/'\$b.log > '$W/smo/'\$b.out 2>&1 && grep -qx 'PASSED (13 checks)' '$W/smo/'\$b.out || exit 1; done"
-if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 stickmount_test --synthetic as compiled for the unit, a static ARM EABI binary under qemu-arm: stick-1 and stick-2 without a library, its 13 checks (FINDINGS Addendum 82 §11)" "rm -rf '$W/smt4' && mkdir -p '$W/smt4' && $ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/stickmount.armv5' tests/stickmount_test.c $MAD src/atomics_mt.c -lpthread -lm && qemu-arm-static '$W/arm/stickmount.armv5' --synthetic tests/testdata '$W/smt4' '$W/smt4.log' > '$W/smt4.out' 2>&1 && grep -qx 'PASSED (13 checks)' '$W/smt4.out'"
-else need "ARMv5 stickmount_test --synthetic (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+section "a key step with MASTER TEMPO on (test player 5, FINDINGS Addendum 76)"
+chk deck.key_step "deck_test [22]: a key step while the stretcher holds its look-ahead" \
+  "sed -n '/^\[22\]/,/^\$/p' '$W/dall.txt' > '$W/d22.txt';
+   [ \$(grep -c '^  ok' '$W/d22.txt') = 8 ] &&
+   ! grep -q 'FAIL' '$W/d22.txt'"
 if [ -n "${MDJ_REAL:-}" ] && [ -f "$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb" ]; then
   RL="$(readlink -f "$MDJ_REAL")"
-  chk "the stick fixes through the mounts (stick-1, the eighth review's critic-2, DECISIONS Q49, Q54, Q196; FINDINGS Addendum 82 §11-§12; tests/stickmount_test.c STICK, the sticks made in its work folder with MDJ_REAL's export linked in): [4] the kernel's flag on a mounted stick ends its tries, and a re-insert writes the next change; [5] the MDJ-900 (0x0d): K1's MDJ_KEYMAP.txt (a key, PLAY moved, PITCH=, JOG=, ROTATE=, BROWSE_DIR=, LED_PLAY=) in force, K2 with no file read with the unit's measured defaults (every key, PLAY and CUE on their measured buttons, PITCH=, JOG=, ROTATE=, the directions, the LED map: HARDWARE-ABI, 2026-11-16), K3 with JOG= alone that and the defaults, K1 again its file; [6] the MDJ-500 (0x11), whose defaults have no PLAY and CUE: after K4's file, K2 keeps K4's PLAY and CUE and puts the rest back to the defaults, K5's PLAY=- unmaps PLAY and CUE stays — 13 checks, host, ASan+UBSan with leak checks and 32-bit" "rm -rf '$W/smm' && mkdir -p '$W/smm/stick/PIONEER/rekordbox' && ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/smm/stick/PIONEER/rekordbox/export.pdb' && for b in host san x32; do rm -rf '$W/smm/w' && mkdir -p '$W/smm/w' && '$W/smo/'\$b '$W/smm/stick' '$W/smm/w' '$W/smm/'\$b.log > '$W/smm/'\$b.out 2>&1 && grep -qx 'PASSED (13 checks)' '$W/smm/'\$b.out || exit 1; done"
+  cd player
+  chk beats.key_shift_3000 "master tempo on and the key shifted every 300 ms, sync_trim_us 3000" \
+    "printf 'sync_trim_us=3000\n' > '$W/trimKO.txt' &&
+     rm -rf '$W/stickKO' &&
+     cp -a '$RL/stick' '$W/stickKO' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKO.raw' tests/testdata/sim_ksmton.txt --shots '$W' --stick '$W/stickKO' --settings '$W/trimKO.txt' > '$W/trimKO.out' 2>&1 &&
+     python3 -I tests/stall_check.py --trim '$W/trimKO.out' tests/testdata/sim_ksmton.txt --seams 0"
+  chk beats.key_shift_20000 "the same at sync_trim_us 20000" \
+    "printf 'sync_trim_us=20000\n' > '$W/trimKO2.txt' &&
+     rm -rf '$W/stickKO2' &&
+     cp -a '$RL/stick' '$W/stickKO2' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 MDJ_SIM_PERIOD=96 '$W/mdj_player' --sim '$W/simKO2.raw' tests/testdata/sim_ksmton.txt --shots '$W' --stick '$W/stickKO2' --settings '$W/trimKO2.txt' > '$W/trimKO2.out' 2>&1 &&
+     python3 -I tests/stall_check.py --trim '$W/trimKO2.out' tests/testdata/sim_ksmton.txt --seams 0 &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_BLOCKS=1 '$W/mdj_player' --sim '$W/simKO3.raw' tests/testdata/sim_ksmton.txt --shots '$W' --stick '$W/stickKO2' --settings '$W/trimKO2.txt' > '$W/trimKO3.out' 2>&1 &&
+     python3 -I tests/stall_check.py --trim '$W/trimKO3.out' tests/testdata/sim_ksmton.txt --seams 0"
+  cd "$ROOT"
+else pskip "beats.key_shift_3000, beats.key_shift_20000: the key-step session with master tempo on (test player 5, FINDINGS Addendum 76 §19): MDJ_REAL with its stick/ layout"; fi
+
+section "the clock's runs, the frame heard (test player 5.1, FINDINGS Addendum 77)"
+cd player
+chk span.host "span_test, host and ASan+UBSan: the clock's runs give what the per-frame loop gave" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/span_test' tests/span_test.c -lm &&
+   '$W/span_test' > '$W/span.txt' &&
+   grep -q '^ALL SPAN TESTS PASSED (0 failures)\$' '$W/span.txt' &&
+   [ \$(grep -c '^  ok' '$W/span.txt') = 20 ] &&
+   ! grep -q 'FAIL' '$W/span.txt' &&
+   gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/span_san' tests/span_test.c -lm &&
+   ASAN_OPTIONS=detect_leaks=0 '$W/span_san' > '$W/span_san.txt' 2> '$W/span_san.err' &&
+   cmp -s '$W/span.txt' '$W/span_san.txt' &&
+   ! grep -q 'runtime error\|AddressSanitizer' '$W/span_san.err'"
+chk span.x32 "span_test as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/span32' tests/span_test.c &&
+   '$W/span32' > '$W/span32.txt' &&
+   cmp -s '$W/span.txt' '$W/span32.txt'"
+if [ $QEMU_OK = 1 ]; then
+  chk span.arm "span_test as compiled for the unit" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/span_test.armv5' tests/span_test.c src/atomics_mt.c -lm &&
+     file '$W/arm/span_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/span_test.armv5' > '$W/span_arm.txt' &&
+     cmp -s '$W/span.txt' '$W/span_arm.txt'"
+else need "span.arm: ARMv5 span_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+cd "$ROOT"
+chk deck.shown_frame "deck_test [23]: the screen and the jog display at the frame heard" \
+  "sed -n '/^\[23\]/,/^\$/p' '$W/dall.txt' > '$W/d23.txt';
+   [ \$(grep -c '^  ok' '$W/d23.txt') = 16 ] &&
+   ! grep -q 'FAIL' '$W/d23.txt'"
+chk source.shown_frame "the screen and the jog display take the frame heard" \
+  "words 14"
+if [ $QEMU_OK = 1 ]; then
+  # needs: cost.build cost.periods_build
+  chk cost.tempo_window "MASTER TEMPO through the decoded window: at most 45 M a second, no period above 0.5 M" \
+    "cost_tempo_window"
+else need "cost.tempo_window: the keylock's cost through the decoded window (test player 5.1): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
+
+section "the 1 ms reader, the jog recorder (test player 6a, FINDINGS Addendum 78)"
+cd player
+chk reader.host "reader_test, host and ASan+UBSan: the 1 ms reader keeps the keys' order" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/reader_test' tests/reader_test.c -lm -lpthread &&
+   '$W/reader_test' > '$W/reader.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/reader.txt' &&
+   [ \$(grep -c '^  ok ' '$W/reader.txt') = 55 ] &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/reader_san' tests/reader_test.c -lm -lpthread &&
+   '$W/reader_san' > '$W/reader_san.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/reader_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/reader_san.txt') = 55 ]"
+chk reader.tsan "the reader's thread against the main side, race-free under ThreadSanitizer" \
+  "gcc -O1 -g -std=gnu11 -fsanitize=thread -Isrc -o '$W/reader_tsan' tests/reader_test.c -lm -lpthread &&
+   {
+     SA='';
+     setarch \$(uname -m) -R true 2>/dev/null &&
+     SA=\"setarch \$(uname -m) -R\";
+     \$SA '$W/reader_tsan' > '$W/reader_tsan.txt' 2>&1;
+   } &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/reader_tsan.txt' &&
+   ! grep -q ThreadSanitizer '$W/reader_tsan.txt'"
+chk reader.x32 "reader_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/reader32' tests/reader_test.c -lm &&
+   '$W/reader32' > '$W/reader32.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/reader32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/reader32.txt') = 55 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk reader.arm "reader_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/reader_test.armv5' tests/reader_test.c src/atomics_mt.c -lm &&
+     file '$W/arm/reader_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/reader_test.armv5' --no-timing > '$W/reader_arm.txt' 2>&1 &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/reader_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/reader_arm.txt') = 50 ]"
+else need "reader.arm: ARMv5 reader_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk jogrec.host "jogrec_test, host and ASan+UBSan: the jog recorder's file" \
+  "rm -rf '$W/jr1' '$W/jr2' &&
+   mkdir -p '$W/jr1' '$W/jr2' &&
+   gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/jogrec_test' tests/jogrec_test.c -lpthread &&
+   '$W/jogrec_test' '$W/jr1' > '$W/jogrec.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/jogrec.txt' &&
+   [ \$(grep -c '^  ok ' '$W/jogrec.txt') = 13 ] &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/jogrec_san' tests/jogrec_test.c -lpthread &&
+   '$W/jogrec_san' '$W/jr2' > '$W/jogrec_san.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/jogrec_san.txt' &&
+   cmp '$W/jr1/rt.bin' '$W/jr2/rt.bin' &&
+   cmp '$W/jr1/full.bin' '$W/jr2/full.bin'"
+chk jogrec.x32 "jogrec_test as a 32-bit binary" \
+  "rm -rf '$W/jr3' &&
+   mkdir -p '$W/jr3' &&
+   $X32 -Isrc -o '$W/jogrec32' tests/jogrec_test.c &&
+   '$W/jogrec32' '$W/jr3' > '$W/jogrec32.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/jogrec32.txt' &&
+   cmp '$W/jr1/rt.bin' '$W/jr3/rt.bin' &&
+   cmp '$W/jr1/full.bin' '$W/jr3/full.bin'"
+if [ $QEMU_OK = 1 ]; then
+  chk jogrec.arm "jogrec_test as compiled for the unit" \
+    "rm -rf '$W/jr4' &&
+     mkdir -p '$W/jr4' &&
+     $ARM -Isrc -o '$W/arm/jogrec_test.armv5' tests/jogrec_test.c src/atomics_mt.c &&
+     file '$W/arm/jogrec_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/jogrec_test.armv5' '$W/jr4' > '$W/jogrec_arm.txt' 2>&1 &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/jogrec_arm.txt' &&
+     cmp '$W/jr1/rt.bin' '$W/jr4/rt.bin' &&
+     cmp '$W/jr1/full.bin' '$W/jr4/full.bin'"
+else need "jogrec.arm: ARMv5 jogrec_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk jogrec.sim "the jog recorder through the player" \
+  "rm -rf '$W/jrs1' '$W/jrs2' '$W/jrs3' &&
+   mkdir -p '$W/jrs1' '$W/jrs2' '$W/jrs3' &&
+   '$W/mdj_player' --sim '$W/jrs1/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs1' --unit 0x0d $T3 > '$W/jrs1/log' 2>&1 &&
+   python3 -I tests/jogrec_check.py '$W/jrs1/mdj_jogrec.bin' | kept | grep -q '^PASSED' &&
+   python3 -I ../tools/mdj_jogrec.py '$W/jrs1/mdj_jogrec.bin' | kept | grep -q '12 records (9 reads, 3 of the deck.s state)' &&
+   grep -q 'jogrec: the flag is gone: 12 records (9 reads, 3 of the deck.s state) written to' '$W/jrs1/log' &&
+   '$W/player_san' --sim '$W/jrs2/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs2' --unit 0x0d $T3 > '$W/jrs2/log' 2>&1 &&
+   cmp '$W/jrs1/mdj_jogrec.bin' '$W/jrs2/mdj_jogrec.bin' &&
+   '$W/player32' --sim '$W/jrs3/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs3' --unit 0x0d $T3 > '$W/jrs3/log' 2>&1 &&
+   cmp '$W/jrs1/mdj_jogrec.bin' '$W/jrs3/mdj_jogrec.bin'"
+if [ $QEMU_OK = 1 ]; then
+  chk jogrec.sim_arm "the jog recorder through the image's player" \
+    "rm -rf '$W/jrs4' &&
+     mkdir -p '$W/jrs4' &&
+     qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/jrs4/a.raw' tests/testdata/sim_jogrec.txt --shots '$W/jrs4' --unit 0x0d $T3 > '$W/jrs4/log' 2>&1 &&
+     python3 -I tests/jogrec_check.py '$W/jrs4/mdj_jogrec.bin' | kept | grep -q '^PASSED' &&
+     cmp '$W/jrs1/mdj_jogrec.bin' '$W/jrs4/mdj_jogrec.bin'"
+else need "jogrec.sim_arm: the jog recorder through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk order.sim "the keys' and the jog's order through the 1 ms reader" \
+  "printf 'quantize=0\n' > '$W/ordq1.txt' &&
+   cp '$W/ordq1.txt' '$W/ordq2.txt' &&
+   cp '$W/ordq1.txt' '$W/ordq3.txt' &&
+   MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/mdj_player' --sim '$W/ord1.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq1.txt' $T3 > '$W/ord1.log' 2>&1 &&
+   MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/mdj_player' --sim '$W/ord2.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq2.txt' $T3 > '$W/ord2.log' 2>&1 &&
+   cmp -n 687960 '$W/ord1.raw' '$W/ord2.raw' &&
+   grep -q 'sim: reader: HOT1 down at once' '$W/ord1.log' &&
+   grep -q 'sim: reader: AUTO_LOOP_4 down at once' '$W/ord1.log' &&
+   grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord2.log' &&
+   grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord2.log' &&
+   [ \"\$(grep 'touched 1' '$W/ord2.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ] &&
+   grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord1.log' &&
+   grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord2.log' &&
+   MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/player_san' --sim '$W/ord3.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq3.txt' $T3 > '$W/ord3.log' 2>&1 &&
+   cmp '$W/ord2.raw' '$W/ord3.raw' &&
+   grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord3.log' &&
+   grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord3.log' &&
+   [ \"\$(grep 'touched 1' '$W/ord3.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ]"
+chk source.one_reader "/dev/keyb has one reader and one writer of its LED records" \
+  "words 22"
+chk source.deck_writes_locked "the main loop writes the deck's settings under its lock" \
+  "words 3"
+chk source.deck_past_lock "nobody uses the deck by another name once its lock was let go, but two with reasons" \
+  "words 1"
+chk source.reader_rules "what the reader prints stands behind the simulator's question, and no code is built for the unit's processor alone" \
+  "words 3"
+chk order.sim_x32 "the keys' and the jog's order as a 32-bit binary" \
+  "printf 'quantize=0\n' > '$W/ordq4.txt' &&
+   MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 '$W/player32' --sim '$W/ord4.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq4.txt' $T3 > '$W/ord4.log' 2>&1 &&
+   cmp -n 687960 '$W/ord1.raw' '$W/ord4.raw' &&
+   cmp '$W/ord2.raw' '$W/ord4.raw' &&
+   grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord4.log' &&
+   grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord4.log' &&
+   [ \"\$(grep 'touched 1' '$W/ord4.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ] &&
+   grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord4.log'"
+if [ $QEMU_OK = 1 ]; then
+  chk order.sim_arm "the keys' and the jog's order through the image's player" \
+    "printf 'quantize=0\n' > '$W/ordq5.txt' &&
+     cp '$W/ordq5.txt' '$W/ordq6.txt' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ord6.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq6.txt' $T3 > '$W/ord6.log' 2>&1 &&
+     MDJ_SIM_DRAIN=block MDJ_SIM_TRACE=1 MDJ_SIM_RDTRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ord5.raw' tests/testdata/sim_order.txt --shots '$W' --unit 0x0d --settings '$W/ordq5.txt' $T3 > '$W/ord5.log' 2>&1 &&
+     cmp -n 687960 '$W/ord6.raw' '$W/ord5.raw' &&
+     grep -q 'sim: reader: HOT1 down at once' '$W/ord6.log' &&
+     grep -q 'sim: reader: AUTO_LOOP_4 down at once' '$W/ord6.log' &&
+     grep -q 'sim: reader: HOT1 down to the main loop' '$W/ord5.log' &&
+     grep -q 'sim: reader: AUTO_LOOP_4 down to the main loop' '$W/ord5.log' &&
+     [ \"\$(grep 'touched 1' '$W/ord5.log' | head -1 | grep -o 'VINYL [01]')\" = 'VINYL 0' ] &&
+     grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord6.log' &&
+     grep -q '^sim: ev 1800 LADDER 0 1835 -> pos 41365 ' '$W/ord5.log'"
+else need "order.sim_arm: the keys' and the jog's order through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+cd "$ROOT"
+
+section "the far jump (test player 6a, FINDINGS Addendum 78)"
+cd player
+chk farjump.host "farjump_test, host and ASan+UBSan: a far jump lands with its pre-roll" \
+  "rm -rf '$W/fj1' '$W/fj2' '$W/fjmad' &&
+   mkdir -p '$W/fj1' '$W/fj2' '$W/fjmad' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/farjump_test' tests/farjump_test.c $MAD -lm &&
+   '$W/farjump_test' '$W/fj1' > '$W/fj.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/fj.txt' &&
+   [ \$(grep -c '^  ok' '$W/fj.txt') = 64 ] &&
+   ! grep -q 'FAIL' '$W/fj.txt' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/fjmad/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/farjump_san' tests/farjump_test.c '$W'/fjmad/*.o -lm &&
+   ASAN_OPTIONS=detect_leaks=1 '$W/farjump_san' '$W/fj2' > '$W/fj_san.txt' 2> '$W/fj_san.err' &&
+   cmp -s '$W/fj.txt' '$W/fj_san.txt' &&
+   ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/fj_san.err'"
+chk farjump.x32 "farjump_test as a 32-bit binary" \
+  "rm -rf '$W/fj3' &&
+   mkdir -p '$W/fj3' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/farjump32' tests/farjump_test.c $MAD &&
+   '$W/farjump32' '$W/fj3' > '$W/fj32.txt' &&
+   cmp -s '$W/fj.txt' '$W/fj32.txt'"
+if [ $QEMU_OK = 1 ]; then
+  chk farjump.arm "farjump_test as compiled for the unit" \
+    "rm -rf '$W/fj4' &&
+     mkdir -p '$W/fj4' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/farjump_test.armv5' tests/farjump_test.c $MAD src/atomics_mt.c &&
+     file '$W/arm/farjump_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/farjump_test.armv5' '$W/fj4' > '$W/fj_arm.txt' &&
+     cmp -s '$W/fj.txt' '$W/fj_arm.txt'"
+else need "farjump.arm: ARMv5 farjump_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+cd "$ROOT"
+
+section "the reader beside the main loop (test player 6a, FINDINGS Addendum 78)"
+cd player
+chk rdmain.host "rdmain_test, host and ASan+UBSan: the player's own reader thread beside its main loop" \
+  "gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/rdmain' tests/rdmain_test.c $MAD -lpthread -lm &&
+   '$W/rdmain' tests/testdata '$W' > '$W/rdmain.txt' 2> '$W/rdmain.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/rdmain.txt' &&
+   [ \$(grep -c '^  ok ' '$W/rdmain.txt') = 29 ] &&
+   mkdir -p '$W/rdmo' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/rdmo/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/rdmain_san' tests/rdmain_test.c '$W/rdmo/'*.o -lpthread -lm &&
+   '$W/rdmain_san' tests/testdata '$W' > '$W/rdmain_san.txt' 2> '$W/rdmain_san.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/rdmain_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/rdmain_san.txt') = 29 ]"
+chk rdmain.tsan "rdmain_test, race-free under ThreadSanitizer" \
+  "gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=thread -o '$W/rdmain_tsan' tests/rdmain_test.c $MAD -lpthread -lm &&
+   {
+     SA='';
+     setarch \$(uname -m) -R true 2>/dev/null &&
+     SA=\"setarch \$(uname -m) -R\";
+     \$SA '$W/rdmain_tsan' tests/testdata '$W' > '$W/rdmain_tsan.txt' 2> '$W/rdmain_tsan.err';
+   } &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/rdmain_tsan.txt' &&
+   [ \$(grep -c '^  ok ' '$W/rdmain_tsan.txt') = 29 ] &&
+   ! grep -q ThreadSanitizer '$W/rdmain_tsan.err' '$W/rdmain_tsan.txt'"
+chk rdmain.x32 "rdmain_test as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/rdmain32' tests/rdmain_test.c $MAD -lpthread -lm &&
+   '$W/rdmain32' tests/testdata '$W' > '$W/rdmain32.txt' 2> '$W/rdmain32.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/rdmain32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/rdmain32.txt') = 29 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk rdmain.arm "rdmain_test as compiled for the unit" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/rdmain.armv5' tests/rdmain_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     file '$W/arm/rdmain.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/rdmain.armv5' tests/testdata '$W' > '$W/rdmain_arm.txt' 2> '$W/rdmain_arm.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/rdmain_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/rdmain_arm.txt') = 29 ]"
+else need "rdmain.arm: ARMv5 rdmain_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk source.reader_start "the 1 ms reader starts behind the diagnostics, and the main loop's passes behind that" \
+  "words 3"
+chk source.priorities "the 1 ms reader runs below the audio thread" \
+  "words 15"
+chk source.unlocked_closed "three accesses to the deck stay under its lock" \
+  "words 13"
+cd "$ROOT"
+
+section "the CDJ's nudge (test player 6b, FINDINGS Addendum 79)"
+cd player
+chk nudge.host "nudge_test, host and ASan+UBSan: the CDJ's measured nudge" \
+  "rm -rf '$W/nd1' '$W/nd2' &&
+   mkdir -p '$W/nd1' '$W/nd2' &&
+   gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/nudge_test' tests/nudge_test.c -lm &&
+   '$W/nudge_test' '$W/nd1' > '$W/nudge.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/nudge.txt' &&
+   [ \$(grep -c '^  ok ' '$W/nudge.txt') = 33 ] &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/nudge_san' tests/nudge_test.c -lm &&
+   '$W/nudge_san' '$W/nd2' > '$W/nudge_san.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/nudge_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/nudge_san.txt') = 33 ]"
+chk nudge.x32 "nudge_test as a 32-bit binary" \
+  "rm -rf '$W/nd3' &&
+   mkdir -p '$W/nd3' &&
+   $X32 -Isrc -o '$W/nudge32' tests/nudge_test.c -lm &&
+   '$W/nudge32' '$W/nd3' > '$W/nudge32.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/nudge32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/nudge32.txt') = 33 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk nudge.arm "nudge_test as compiled for the unit" \
+    "rm -rf '$W/nd4' &&
+     mkdir -p '$W/nd4' &&
+     $ARM -Isrc -o '$W/arm/nudge_test.armv5' tests/nudge_test.c src/atomics_mt.c -lm &&
+     file '$W/arm/nudge_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/nudge_test.armv5' '$W/nd4' > '$W/nudge_arm.txt' 2>&1 &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/nudge_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/nudge_arm.txt') = 33 ]"
+else need "nudge.arm: ARMv5 nudge_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk nudge.sim "the nudge through the player" \
+  "rm -rf '$W/nds1' '$W/nds2' '$W/nds3' &&
+   mkdir -p '$W/nds1' '$W/nds2' '$W/nds3' &&
+   MDJ_SIM_PERIOD=256 '$W/mdj_player' --sim '$W/nds1/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds1' --unit 0x0d $T3 > '$W/nds1/log' 2>&1 &&
+   python3 -I tests/nudge_check.py '$W/nds1/log' '$W/nds1/mdj_jogrec.bin' | kept | grep -q '^PASSED' &&
+   MDJ_SIM_PERIOD=256 '$W/player_san' --sim '$W/nds2/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds2' --unit 0x0d $T3 > '$W/nds2/log' 2>&1 &&
+   python3 -I tests/nudge_check.py '$W/nds2/log' '$W/nds2/mdj_jogrec.bin' | kept | grep -q '^PASSED' &&
+   cmp '$W/nds1/mdj_jogrec.bin' '$W/nds2/mdj_jogrec.bin' &&
+   MDJ_SIM_PERIOD=256 '$W/player32' --sim '$W/nds3/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds3' --unit 0x0d $T3 > '$W/nds3/log' 2>&1 &&
+   python3 -I tests/nudge_check.py '$W/nds3/log' '$W/nds3/mdj_jogrec.bin' | kept | grep -q '^PASSED' &&
+   cmp '$W/nds1/mdj_jogrec.bin' '$W/nds3/mdj_jogrec.bin' &&
+   [ \"\$(grep '^sim: push' '$W/nds1/log')\" = \"\$(grep '^sim: push' '$W/nds2/log')\" ] &&
+   [ \"\$(grep '^sim: push' '$W/nds1/log')\" = \"\$(grep '^sim: push' '$W/nds3/log')\" ]"
+if [ $QEMU_OK = 1 ]; then
+  chk nudge.sim_arm "the nudge through the image's player" \
+    "rm -rf '$W/nds4' &&
+     mkdir -p '$W/nds4' &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/nds4/a.raw' tests/testdata/sim_nudge.txt --shots '$W/nds4' --unit 0x0d $T3 > '$W/nds4/log' 2>&1 &&
+     python3 -I tests/nudge_check.py '$W/nds4/log' '$W/nds4/mdj_jogrec.bin' | kept | grep -q '^PASSED' &&
+     cmp '$W/nds1/mdj_jogrec.bin' '$W/nds4/mdj_jogrec.bin' &&
+     [ \"\$(grep '^sim: push' '$W/nds1/log')\" = \"\$(grep '^sim: push' '$W/nds4/log')\" ]"
+else need "nudge.sim_arm: the nudge through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+cd "$ROOT"
+
+section "the digital output, a platter let go, START and STOP TIME (test player 6c, FINDINGS Addendum 80)"
+cd player
+chk mirror.host "mirror_test, host and ASan+UBSan: the digital output follows the analogue one" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/mirror_test' tests/mirror_test.c -lm &&
+   '$W/mirror_test' > '$W/mirror.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/mirror.txt' &&
+   [ \$(grep -c '^  ok ' '$W/mirror.txt') = 19 ] &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/mirror_san' tests/mirror_test.c -lm &&
+   '$W/mirror_san' > '$W/mirror_san.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/mirror_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/mirror_san.txt') = 19 ]"
+chk mirror.x32 "mirror_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/mirror32' tests/mirror_test.c -lm &&
+   '$W/mirror32' > '$W/mirror32.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/mirror32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/mirror32.txt') = 19 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk mirror.arm "mirror_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/mirror_test.armv5' tests/mirror_test.c src/atomics_mt.c -lm &&
+     file '$W/arm/mirror_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/mirror_test.armv5' > '$W/mirror_arm.txt' 2>&1 &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/mirror_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/mirror_arm.txt') = 19 ]"
+else need "mirror.arm: ARMv5 mirror_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk backspin.host "backspin_test, host and ASan+UBSan: the CDJ's VINYL rule for a platter let go" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/backspin_test' tests/backspin_test.c -lm -lpthread &&
+   '$W/backspin_test' > '$W/backspin.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/backspin.txt' &&
+   [ \$(grep -c '^  ok ' '$W/backspin.txt') = 35 ] &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/backspin_san' tests/backspin_test.c -lm -lpthread &&
+   '$W/backspin_san' > '$W/backspin_san.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/backspin_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/backspin_san.txt') = 35 ]"
+chk backspin.x32 "backspin_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/backspin32' tests/backspin_test.c -lm &&
+   '$W/backspin32' > '$W/backspin32.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/backspin32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/backspin32.txt') = 35 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk backspin.arm "backspin_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/backspin_test.armv5' tests/backspin_test.c src/atomics_mt.c -lm &&
+     file '$W/arm/backspin_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/backspin_test.armv5' > '$W/backspin_arm.txt' 2>&1 &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/backspin_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/backspin_arm.txt') = 35 ]"
+else need "backspin.arm: ARMv5 backspin_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk knob.host "knob_test, host and ASan+UBSan: the START and STOP TIME knobs" \
+  "gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/knob_test' tests/knob_test.c -lm &&
+   '$W/knob_test' > '$W/knob.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/knob.txt' &&
+   [ \$(grep -c '^  ok ' '$W/knob.txt') = 5 ] &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/knob_san' tests/knob_test.c -lm &&
+   '$W/knob_san' > '$W/knob_san.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/knob_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/knob_san.txt') = 5 ]"
+chk knob.x32 "knob_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/knob32' tests/knob_test.c -lm &&
+   '$W/knob32' > '$W/knob32.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/knob32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/knob32.txt') = 5 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk knob.arm "knob_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/knob_test4.armv5' tests/knob_test.c src/atomics_mt.c -lm &&
+     file '$W/arm/knob_test4.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/knob_test4.armv5' > '$W/knob_arm.txt' 2>&1 &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/knob_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/knob_arm.txt') = 5 ]"
+else need "knob.arm: ARMv5 knob_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk backspin.sim "the CDJ's VINYL rule through the player, against the CDJ's model" \
+  "rm -rf '$W/bs1' '$W/bs2' '$W/bs3' &&
+   python3 -I tests/backspin_check.py --make '$W/bs1' &&
+   python3 -I tests/backspin_check.py --wav '$W/bs1/x10.wav' &&
+   cp -r '$W/bs1' '$W/bs2' &&
+   cp -r '$W/bs1' '$W/bs3' &&
+   for f in '$W'/bs1/*_*.txt; do
+     n=\$(basename \$f .txt);
+     TR=\"$T3\";
+     case \$n in *10_*) TR=\"--track $W/bs1/x10.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT\";;
+     esac;
+     MDJ_SIM_PERIOD=256 '$W/mdj_player' --sim /dev/null \$f --shots '$W/bs1' --unit 0x0d \$TR > '$W/bs1/'\$n.log 2>&1 ||
+     exit 1;
+     MDJ_SIM_PERIOD=256 '$W/player_san' --sim /dev/null \$f --shots '$W/bs2' --unit 0x0d \$TR > '$W/bs2/'\$n.log 2>&1 ||
+     exit 1;
+     MDJ_SIM_PERIOD=256 '$W/player32' --sim /dev/null \$f --shots '$W/bs3' --unit 0x0d \$TR > '$W/bs3/'\$n.log 2>&1 ||
+     exit 1;
+     [ \"\$(grep '^sim: bs' '$W/bs1/'\$n.log)\" = \"\$(grep '^sim: bs' '$W/bs2/'\$n.log)\" ] &&
+     [ \"\$(grep '^sim: bs' '$W/bs1/'\$n.log)\" = \"\$(grep '^sim: bs' '$W/bs3/'\$n.log)\" ] ||
+     exit 1;
+   done &&
+   python3 -I tests/backspin_check.py --check '$W/bs1' | kept | grep -q '^PASSED: 33 sessions' &&
+   python3 -I tests/backspin_check.py --check '$W/bs2' | kept | grep -q '^PASSED: 33 sessions' &&
+   python3 -I tests/backspin_check.py --check '$W/bs3' | kept | grep -q '^PASSED: 33 sessions'"
+if [ $QEMU_OK = 1 ]; then
+  chk backspin.sim_arm "the CDJ's VINYL rule through the image's player" \
+    "rm -rf '$W/bs4' &&
+     cp -r '$W/bs1' '$W/bs4' &&
+     rm -f '$W'/bs4/*.log &&
+     for f in '$W'/bs4/*_*.txt; do
+       n=\$(basename \$f .txt);
+       TR=\"$T3\";
+       case \$n in *10_*) TR=\"--track $W/bs4/x10.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT\";;
+       esac;
+       MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null \$f --shots '$W/bs4' --unit 0x0d \$TR > '$W/bs4/'\$n.log 2>&1 ||
+       exit 1;
+       [ \"\$(grep '^sim: bs' '$W/bs1/'\$n.log)\" = \"\$(grep '^sim: bs' '$W/bs4/'\$n.log)\" ] ||
+       exit 1;
+     done &&
+     python3 -I tests/backspin_check.py --check '$W/bs4' | kept | grep -q '^PASSED: 33 sessions'"
+else need "backspin.sim_arm: the CDJ's VINYL rule through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk knob.sim "the START and STOP TIME knobs through the player" \
+  "rm -rf '$W/kq1' '$W/kq2' '$W/kq3' &&
+   python3 -I tests/backspin_check.py --make '$W/kq1' &&
+   python3 -I tests/knob_check.py --wav48 '$W/kq1/k48.wav' &&
+   cp -r '$W/kq1' '$W/kq2' &&
+   cp -r '$W/kq1' '$W/kq3' &&
+   for b in 1:mdj_player 2:player_san 3:player32; do
+     k=\${b%%:*};
+     p=\${b#*:};
+     MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq'\$k --unit 0x0d $T3 > '$W/kq'\$k/log 2>&1 &&
+     python3 -I tests/knob_check.py '$W/kq'\$k/log | kept | grep -q '^PASSED' &&
+     MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq'\$k --unit 0x0d --track '$W/kq'\$k/k48.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/kq'\$k/log48 2>&1 &&
+     grep -q '^loaded .*k48.wav: WAV 48000 Hz' '$W/kq'\$k/log48 &&
+     python3 -I tests/knob_check.py '$W/kq'\$k/log48 | kept | grep -q '^PASSED' &&
+     MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq'\$k --unit 0x0d $T3 > '$W/kq'\$k/u0d 2>&1 &&
+     MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq'\$k --unit 0x15 $T3 > '$W/kq'\$k/u15 2>&1 &&
+     python3 -I tests/knob_check.py --unit '$W/kq'\$k/u0d '$W/kq'\$k/u15 | kept | grep -q '^PASSED' ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk knob.sim_arm "the START and STOP TIME knobs through the image's player" \
+    "rm -rf '$W/kq4' &&
+     python3 -I tests/backspin_check.py --make '$W/kq4' &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq4' --unit 0x0d $T3 > '$W/kq4/log' 2>&1 &&
+     python3 -I tests/knob_check.py '$W/kq4/log' | kept | grep -q '^PASSED' &&
+     python3 -I tests/knob_check.py --wav48 '$W/kq4/k48.wav' &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knob.txt --shots '$W/kq4' --unit 0x0d --track '$W/kq4/k48.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/kq4/log48' 2>&1 &&
+     grep -q '^loaded .*k48.wav: WAV 48000 Hz' '$W/kq4/log48' &&
+     python3 -I tests/knob_check.py '$W/kq4/log48' | kept | grep -q '^PASSED' &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq4' --unit 0x0d $T3 > '$W/kq4/u0d' 2>&1 &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_knobunit.txt --shots '$W/kq4' --unit 0x15 $T3 > '$W/kq4/u15' 2>&1 &&
+     python3 -I tests/knob_check.py --unit '$W/kq4/u0d' '$W/kq4/u15' | kept | grep -q '^PASSED'"
+else need "knob.sim_arm: the START and STOP TIME knobs through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk stepup.sim "the self-tuning's line says whether the new buffer is kept" \
+  "for p in mdj_player player_san player32; do
+     rm -rf '$W/su' &&
+     mkdir -p '$W/su' &&
+     MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_stepup.txt --settings '$W/su/s.txt' $T3 > '$W/su/a' 2>&1 &&
+     grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), to be saved in the settings' '$W/su/a' &&
+     grep -qx 'audio: xrun while live at 256 x 5 (within 10 s of the last step)' '$W/su/a' &&
+     grep -qx 'audio_periods=5' '$W/su/s.txt' &&
+     MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_stepup.txt $T3 > '$W/su/b' 2>&1 &&
+     grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), kept for this run only' '$W/su/b' &&
+     ! grep -q 'to be saved' '$W/su/b' &&
+     [ \"\$(ls '$W/su')\" = \"\$(printf 'a\nb\ns.txt')\" ] ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk stepup.sim_arm "the same line from the image's player" \
+    "rm -rf '$W/su4' &&
+     mkdir -p '$W/su4' &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_stepup.txt --settings '$W/su4/s.txt' $T3 > '$W/su4/a' 2>&1 &&
+     grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), to be saved in the settings' '$W/su4/a' &&
+     grep -qx 'audio_periods=5' '$W/su4/s.txt' &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_stepup.txt $T3 > '$W/su4/b' 2>&1 &&
+     grep -qx 'audio: xrun while live: stepping the buffer up to 256 x 5 (29.0 ms), kept for this run only' '$W/su4/b'"
+else need "stepup.sim_arm: the step-up line from the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk nudge.no_switch "the nudge's level switch is gone" \
+  "! grep -rq 'mdj_nudge_level' src/ &&
+   ! grep -aq 'mdj_nudge_level' '$W/arm/mdj_player.armv5' &&
+   grep -aq 'mdj_jogrec' '$W/arm/mdj_player.armv5'"
+section "VINYL switched off during a coast (test player 6c, FINDINGS Addendum 80)"
+chk vinyloff.sim "VINYL switched off during a backspin's coast" \
+  "rm -rf '$W/cv1' '$W/cv2' '$W/cv3' &&
+   python3 -I tests/backspin_check.py --make '$W/cv1' &&
+   python3 -I tests/knob_check.py --wav48 '$W/cv1/k48.wav' &&
+   python3 -I tests/coast_check.py --mysetting '$W/cv1/msc' &&
+   cp -r '$W/cv1' '$W/cv2' &&
+   cp -r '$W/cv1' '$W/cv3' &&
+   for b in 1:mdj_player 2:player_san 3:player32; do
+     k=\${b%%:*};
+     p=\${b#*:};
+     MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_vinyloff.txt --shots '$W/cv'\$k --unit 0x0d --stick '$W/cv'\$k/msc --track '$W/cv'\$k/k48.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cv'\$k/vinyl 2>&1 &&
+     python3 -I tests/coast_check.py --vinyl '$W/cv'\$k/vinyl | kept | grep -q '^PASSED' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=256 '$W/'\$p --sim /dev/null tests/testdata/sim_coastbeat.txt --shots '$W/cv'\$k --unit 0x0d $T3 > '$W/cv'\$k/beats 2>&1 &&
+     python3 -I tests/coast_check.py --beats '$W/cv'\$k/beats | kept | grep -q '^PASSED' ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk vinyloff.sim_arm "the same through the image's player, and no beat while the platter drives the track" \
+    "rm -rf '$W/cv4' &&
+     python3 -I tests/backspin_check.py --make '$W/cv4' &&
+     python3 -I tests/knob_check.py --wav48 '$W/cv4/k48.wav' &&
+     python3 -I tests/coast_check.py --mysetting '$W/cv4/msc' &&
+     MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_vinyloff.txt --shots '$W/cv4' --unit 0x0d --stick '$W/cv4/msc' --track '$W/cv4/k48.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cv4/vinyl' 2>&1 &&
+     python3 -I tests/coast_check.py --vinyl '$W/cv4/vinyl' | kept | grep -q '^PASSED' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=256 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_coastbeat.txt --shots '$W/cv4' --unit 0x0d $T3 > '$W/cv4/beats' 2>&1 &&
+     python3 -I tests/coast_check.py --beats '$W/cv4/beats' | kept | grep -q '^PASSED'"
+else need "vinyloff.sim_arm: VINYL switched off during a coast through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+section "what the decoder fills first after a jump (test player 6d, FINDINGS Addendum 81)"
+chk fillorder.host "fillorder_test, host and ASan+UBSan: what the decoder fills first after a jump" \
+  "rm -rf '$W/fo1' '$W/fo2' '$W/fomad' &&
+   mkdir -p '$W/fo1' '$W/fo2' '$W/fomad' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/fillorder_test' tests/fillorder_test.c $MAD -lm -lpthread &&
+   '$W/fillorder_test' '$W/fo1' > '$W/fo.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/fo.txt' &&
+   [ \$(grep -c '^  ok' '$W/fo.txt') = 36 ] &&
+   ! grep -q 'FAIL' '$W/fo.txt' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/fomad/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/fillorder_san' tests/fillorder_test.c '$W'/fomad/*.o -lm -lpthread &&
+   ASAN_OPTIONS=detect_leaks=1 '$W/fillorder_san' '$W/fo2' > '$W/fo_san.txt' 2> '$W/fo_san.err' &&
+   cmp -s '$W/fo.txt' '$W/fo_san.txt' &&
+   ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/fo_san.err'"
+chk fillorder.x32 "fillorder_test as a 32-bit binary" \
+  "rm -rf '$W/fo3' &&
+   mkdir -p '$W/fo3' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/fillorder32' tests/fillorder_test.c $MAD &&
+   '$W/fillorder32' '$W/fo3' > '$W/fo32.txt' &&
+   cmp -s '$W/fo.txt' '$W/fo32.txt'"
+if [ $QEMU_OK = 1 ]; then
+  chk fillorder.arm "fillorder_test as compiled for the unit" \
+    "rm -rf '$W/fo4' &&
+     mkdir -p '$W/fo4' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/fillorder_test.armv5' tests/fillorder_test.c $MAD src/atomics_mt.c &&
+     file '$W/arm/fillorder_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/fillorder_test.armv5' '$W/fo4' > '$W/fo_arm.txt' &&
+     cmp -s '$W/fo.txt' '$W/fo_arm.txt'"
+else need "fillorder.arm: ARMv5 fillorder_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk fillorder.sim "a far hot cue, a big backspin, then reverse, through the player" \
+  "rm -rf '$W/fq1' '$W/fq2' '$W/fq3' &&
+   python3 -I tests/fillorder_check.py --make '$W/fq1' &&
+   cp -r '$W/fq1' '$W/fq2' &&
+   cp -r '$W/fq1' '$W/fq3' &&
+   for b in 1:mdj_player 2:player_san 3:player32; do
+     k=\${b%%:*};
+     p=\${b#*:};
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 '$W/'\$p --sim /dev/null tests/testdata/sim_fillorder.txt --shots '$W/fq'\$k --unit 0x0d --track '$W/fq'\$k/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/fq'\$k/log 2>&1 &&
+     python3 -I tests/fillorder_check.py '$W/fq'\$k/log tests/testdata/sim_fillorder.txt | kept | grep -q '^PASSED' ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk fillorder.sim_arm "the same through the image's player" \
+    "rm -rf '$W/fq4' &&
+     python3 -I tests/fillorder_check.py --make '$W/fq4' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_fillorder.txt --shots '$W/fq4' --unit 0x0d --track '$W/fq4/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/fq4/log' 2>&1 &&
+     python3 -I tests/fillorder_check.py '$W/fq4/log' tests/testdata/sim_fillorder.txt | kept | grep -q '^PASSED'"
+else need "fillorder.sim_arm: the fill-order sim through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk silentstop.sim "the silent stop through the player" \
+  "rm -rf '$W/ss1' '$W/ss2' '$W/ss3' &&
+   python3 -I tests/fillorder_check.py --make '$W/ss1' &&
+   cp -r '$W/ss1' '$W/ss2' &&
+   cp -r '$W/ss1' '$W/ss3' &&
+   for b in 1:mdj_player 2:player_san 3:player32; do
+     k=\${b%%:*};
+     p=\${b#*:};
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 '$W/'\$p --sim /dev/null tests/testdata/sim_silentstop.txt --shots '$W/ss'\$k --unit 0x0d --track '$W/ss'\$k/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ss'\$k/log 2>&1 &&
+     python3 -I tests/fillorder_check.py --stop '$W/ss'\$k/log | kept | grep -q '^PASSED' ||
+     exit 1;
+   done &&
+   python3 -I tests/fillorder_check.py --ref '$W/ss1' &&
+   MDJ_SIM_REF='$W/ss1/fo.raw' MDJ_SIM_PERIOD=64 '$W/mdj_player' --sim /dev/null tests/testdata/sim_silentstop.txt --shots '$W/ss1' --unit 0x0d --track '$W/ss1/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ss1/log64' 2>&1 &&
+   grep -q ' [1-9][0-9]* held by the silent stop.*, self-check ok' '$W/ss1/log64' &&
+   rm -f '$W/ss1/fo.raw'"
+if [ $QEMU_OK = 1 ]; then
+  chk silentstop.sim_arm "the silent stop through the image's player" \
+    "rm -rf '$W/ss4' &&
+     python3 -I tests/fillorder_check.py --make '$W/ss4' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_silentstop.txt --shots '$W/ss4' --unit 0x0d --track '$W/ss4/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ss4/log' 2>&1 &&
+     python3 -I tests/fillorder_check.py --stop '$W/ss4/log' | kept | grep -q '^PASSED'"
+else need "silentstop.sim_arm: the silent stop through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk source.decoder_margins "the decoder thread judges its priority by the window's margins" \
+  "words 2"
+section "the audio thread never prints (release A59, FINDINGS Addendum 82)"
+chk aulog.host "aulog_test, host and ASan+UBSan: the audio thread never calls stdio" \
+  "rm -rf '$W/au1' '$W/au2' '$W/aumad' &&
+   mkdir -p '$W/au1' '$W/au2' '$W/aumad' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/aulog_test' tests/aulog_test.c $MAD -lpthread -lm &&
+   '$W/aulog_test' '$W/au1' > '$W/au.txt' 2> '$W/au.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/au.txt' &&
+   [ \$(grep -c '^  ok ' '$W/au.txt') = 24 ] &&
+   ! grep -q 'FAIL' '$W/au.txt' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/aumad/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/aulog_san' tests/aulog_test.c '$W'/aumad/*.o -lpthread -lm &&
+   ASAN_OPTIONS=detect_leaks=1 '$W/aulog_san' '$W/au2' > '$W/au_san.txt' 2> '$W/au_san.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/au_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/au_san.txt') = 24 ] &&
+   ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/au_san.err'"
+chk aulog.x32 "aulog_test as a 32-bit binary" \
+  "rm -rf '$W/au3' &&
+   mkdir -p '$W/au3' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/aulog32' tests/aulog_test.c $MAD -lpthread -lm &&
+   '$W/aulog32' '$W/au3' > '$W/au32.txt' 2> '$W/au32.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/au32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/au32.txt') = 24 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk aulog.arm "aulog_test as compiled for the unit" \
+    "rm -rf '$W/au4' &&
+     mkdir -p '$W/au4' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/aulog_test.armv5' tests/aulog_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     file '$W/arm/aulog_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/aulog_test.armv5' '$W/au4' > '$W/au_arm.txt' 2> '$W/au_arm.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/au_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/au_arm.txt') = 24 ]"
+else need "aulog.arm: ARMv5 aulog_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk aulog.ring_tsan "the audio thread's hand-off, race-free under ThreadSanitizer" \
+  "rm -rf '$W/au5' &&
+   mkdir -p '$W/au5' &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=thread -o '$W/aulog_tsan' tests/aulog_test.c $MAD -lpthread -lm &&
+   {
+     SA='';
+     setarch \$(uname -m) -R true 2>/dev/null &&
+     SA=\"setarch \$(uname -m) -R\";
+     \$SA '$W/aulog_tsan' '$W/au5' --ring > '$W/au_tsan.txt' 2> '$W/au_tsan.err';
+   } &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/au_tsan.txt' &&
+   [ \$(grep -c '^  ok ' '$W/au_tsan.txt') = 4 ] &&
+   ! grep -q ThreadSanitizer '$W/au_tsan.err' '$W/au_tsan.txt'"
+chk source.audio_lines "what the audio thread says is printed for it, by the main loop alone, at the end and in a crash too" \
+  "words 5"
+section "a track's end, the deck lock, the stick's failed writes (release A59, FINDINGS Addendum 82)"
+chk trackend.sim "a track whose last frame does not decode ends where the decoder found its end" \
+  "head -c \$(( \$(stat -c %s tests/testdata/synth_caseD_lame.mp3) - 200 )) tests/testdata/synth_caseD_lame.mp3 > '$W/eot_cut.mp3' &&
+   for p in mdj_player player_san player32; do
+     ASAN_OPTIONS=detect_leaks=0 MDJ_SIM_TRACE=1 '$W/'\$p --sim /dev/null tests/testdata/sim_end.txt --track '$W/eot_cut.mp3' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/eot_'\$p.log 2>&1 &&
+     [ \$(grep -c '^end of track: nothing to continue with' '$W/eot_'\$p.log) = 1 ] &&
+     ! grep -q '^sim: underrun' '$W/eot_'\$p.log ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk trackend.sim_arm "the same through the image's player" \
+    "head -c \$(( \$(stat -c %s tests/testdata/synth_caseD_lame.mp3) - 200 )) tests/testdata/synth_caseD_lame.mp3 > '$W/eot_cut4.mp3' &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_end.txt --track '$W/eot_cut4.mp3' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/eot_arm.log' 2>&1 &&
+     [ \$(grep -c '^end of track: nothing to continue with' '$W/eot_arm.log') = 1 ] &&
+     ! grep -q '^sim: underrun' '$W/eot_arm.log'"
+else need "trackend.sim_arm: the end-of-track sim through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk noinline.host "the player's shared helpers stay out of line in the host and 32-bit players" \
+  "python3 -I tests/noinline_check.py '$W/mdj_player' '$W/player_san' '$W/player32' > '$W/noinl.txt' 2>&1 &&
+   grep -qx PASSED '$W/noinl.txt' &&
+   [ \$(grep -c '^ok ' '$W/noinl.txt') = 3 ]"
+chk noinline.arm "the player's shared helpers stay out of line as compiled for the unit" \
+  "$PLAYER_ARM_C -DHAVE_CONFIG_H -Isrc/mp3 -c -o '$W/arm/mdj_player_ni.o' src/mdj_player.c &&
+   python3 -I tests/noinline_check.py '$W/arm/mdj_player_ni.o' > '$W/noinl4.txt' 2>&1 &&
+   grep -qx PASSED '$W/noinl4.txt'"
+chk decksnap.host "the screen's copy of the deck leaves out the keylock's staging block" \
+  "rm -rf '$W/dso' &&
+   mkdir -p '$W/dso' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/dso/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/decksnap' tests/decksnap_test.c $MAD -lpthread -lm &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/decksnap_san' tests/decksnap_test.c '$W/dso/'*.o -lpthread -lm &&
+   for b in decksnap decksnap_san; do
+     '$W/'\$b tests/testdata > '$W/'\$b.txt 2> '$W/'\$b.err &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.txt &&
+     [ \$(grep -c '^  ok ' '$W/'\$b.txt) = 2 ] ||
+     exit 1;
+   done"
+chk decksnap.x32 "decksnap_test as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/decksnap32' tests/decksnap_test.c $MAD -lpthread -lm &&
+   '$W/decksnap32' tests/testdata > '$W/decksnap32.txt' 2> '$W/decksnap32.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/decksnap32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/decksnap32.txt') = 2 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk decksnap.arm "decksnap_test as compiled for the unit" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/decksnap.armv5' tests/decksnap_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/decksnap.armv5' tests/testdata > '$W/decksnap_arm.txt' 2> '$W/decksnap_arm.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/decksnap_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/decksnap_arm.txt') = 2 ]"
+else need "decksnap.arm: ARMv5 decksnap_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk lockalloc.host "nothing is allocated or freed while the deck lock is held" \
+  "rm -rf '$W/lao' '$W/lash' &&
+   mkdir -p '$W/lao' '$W/lash' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/lao/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/lockalloc' tests/lockalloc_test.c $MAD -lpthread -lm &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/lockalloc_san' tests/lockalloc_test.c '$W/lao/'*.o -lpthread -lm &&
+   for b in lockalloc lockalloc_san; do
+     '$W/'\$b --unit tests/testdata > '$W/'\$b.u.txt 2> '$W/'\$b.u.err &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.u.txt &&
+     [ \$(grep -c '^  ok ' '$W/'\$b.u.txt) = 17 ] ||
+     exit 1;
+     for s in sim_session sim_cues; do
+       '$W/'\$b --sim /dev/null tests/testdata/\$s.txt --shots '$W/lash' --track tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/'\$b.\$s.txt 2> '$W/'\$b.\$s.err &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.\$s.txt ||
+       exit 1;
+     done;
+   done"
+chk lockalloc.x32 "lockalloc_test as a 32-bit binary" \
+  "rm -rf '$W/lash32' &&
+   mkdir -p '$W/lash32' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/lockalloc32' tests/lockalloc_test.c $MAD -lpthread -lm &&
+   '$W/lockalloc32' --unit tests/testdata > '$W/lockalloc32.u.txt' 2> '$W/lockalloc32.u.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc32.u.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lockalloc32.u.txt') = 17 ] &&
+   for s in sim_session sim_cues; do
+     '$W/lockalloc32' --sim /dev/null tests/testdata/\$s.txt --shots '$W/lash32' --track tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/lockalloc32.'\$s.txt 2> '$W/lockalloc32.'\$s.err &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc32.'\$s.txt ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk lockalloc.arm "lockalloc_test as compiled for the unit" \
+    "rm -rf '$W/lash4' &&
+     mkdir -p '$W/lash4' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/lockalloc.armv5' tests/lockalloc_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/lockalloc.armv5' --unit tests/testdata > '$W/lockalloc_arm.u.txt' 2> '$W/lockalloc_arm.u.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.u.txt' &&
+     [ \$(grep -c '^  ok ' '$W/lockalloc_arm.u.txt') = 17 ] &&
+     for s in sim_session sim_cues; do
+       qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/\$s.txt --shots '$W/lash4' --track tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/lockalloc_arm.'\$s.txt 2> '$W/lockalloc_arm.'\$s.err &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.'\$s.txt ||
+       exit 1;
+     done"
+else need "lockalloc.arm: ARMv5 lockalloc_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk stickmount.host "the stick's failed writes, without a library, in three builds" \
+  "rm -rf '$W/smo' '$W/smt' &&
+   mkdir -p '$W/smo' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/smo/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/smo/host' tests/stickmount_test.c $MAD -lpthread -lm &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/smo/san' tests/stickmount_test.c '$W/smo/'*.o -lpthread -lm &&
+   $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/smo/x32' tests/stickmount_test.c $MAD -lpthread -lm &&
+   for b in host san x32; do
+     rm -rf '$W/smt' &&
+     mkdir -p '$W/smt' &&
+     '$W/smo/'\$b --synthetic tests/testdata '$W/smt' '$W/smo/'\$b.log > '$W/smo/'\$b.out 2>&1 &&
+     grep -qx 'PASSED (13 checks)' '$W/smo/'\$b.out ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk stickmount.arm "the same as compiled for the unit" \
+    "rm -rf '$W/smt4' &&
+     mkdir -p '$W/smt4' &&
+     $ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/stickmount.armv5' tests/stickmount_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/stickmount.armv5' --synthetic tests/testdata '$W/smt4' '$W/smt4.log' > '$W/smt4.out' 2>&1 &&
+     grep -qx 'PASSED (13 checks)' '$W/smt4.out'"
+else need "stickmount.arm: ARMv5 stickmount_test --synthetic (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+if [ -n "${MDJ_REAL:-}" ] && [ -f "$MDJ_REAL/stick/PIONEER/rekordbox/export.pdb" ]; then
+  RL="$(readlink -f "$MDJ_REAL")"
+  chk stickmount.real "the stick's failed writes through the mounts" \
+    "rm -rf '$W/smm' &&
+     mkdir -p '$W/smm/stick/PIONEER/rekordbox' &&
+     ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/smm/stick/PIONEER/rekordbox/export.pdb' &&
+     for b in host san x32; do
+       rm -rf '$W/smm/w' &&
+       mkdir -p '$W/smm/w' &&
+       '$W/smo/'\$b '$W/smm/stick' '$W/smm/w' '$W/smm/'\$b.log > '$W/smm/'\$b.out 2>&1 &&
+       grep -qx 'PASSED (13 checks)' '$W/smm/'\$b.out ||
+       exit 1;
+     done"
   if [ $QEMU_OK = 1 ]; then
-    chk "ARMv5 stickmount_test STICK as compiled for the unit, under qemu-arm: stick-1 through the mounts and critic-2 on the MDJ-900 and the MDJ-500, its 13 checks (FINDINGS Addendum 82 §11-§12)" "rm -rf '$W/smm4' && mkdir -p '$W/smm4/stick/PIONEER/rekordbox' '$W/smm4/w' && ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/smm4/stick/PIONEER/rekordbox/export.pdb' && qemu-arm-static '$W/arm/stickmount.armv5' '$W/smm4/stick' '$W/smm4/w' '$W/smm4.log' > '$W/smm4.out' 2>&1 && grep -qx 'PASSED (13 checks)' '$W/smm4.out'"
-  else need "ARMv5 stickmount_test STICK (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-  chk "nothing is allocated or freed while the deck lock is held in the real stick's sessions (player-1, FINDINGS Addendum 82 §10; tests/lockalloc_test.c --sim): LINK (sim_link.txt: the other player's stick served on loopback, its library fetched, browsed and fetched again unchanged, a track streamed from it, UNLINK), USB (sim_usb.txt on the stick layout: pulls with the library, re-inserts, loads) and the MDJ-900's buttons (sim_900.txt: BROWSE into the playlists, BACK, MENU, SORT, loads, through the drain): no allocator call under the lock, host, ASan+UBSan with leak checks and 32-bit" "for b in lockalloc lockalloc_san lockalloc32; do p=27221; [ \$b = lockalloc_san ] && p=27222; [ \$b = lockalloc32 ] && p=27223; rm -rf '$W/las' && mkdir -p '$W/las/empty' '$W/las/shots' && cp -a '$RL/stick' '$W/las/served' && cp -a '$RL/stick' '$W/las/usb' && cp -a '$RL/stick' '$W/las/s900' && python3 -I tests/mdj900_check.py --prepare '$W/las/s900' '$RL/stick' > /dev/null && '$W/'\$b --sim /dev/null tests/testdata/sim_link.txt --shots '$W/las/shots' --stick '$W/las/empty' --link-serve '$W/las/served' \$p --link-peer \$p > '$W/'\$b.link.txt 2> '$W/'\$b.link.err && grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.link.txt && '$W/'\$b --sim /dev/null tests/testdata/sim_usb.txt --stick '$W/las/usb' --shots '$W/las/shots' > '$W/'\$b.usb.txt 2> '$W/'\$b.usb.err && grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.usb.txt && MDJ_SIM_TRACE=1 '$W/'\$b --sim /dev/null tests/testdata/sim_900.txt --shots '$W/las/shots' --save-cues --unit 0x05 --stick '$W/las/s900' > '$W/'\$b.900.txt 2> '$W/'\$b.900.err && grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.900.txt || exit 1; done; rm -rf '$W/las'"
+    chk stickmount.real_arm "the same as compiled for the unit" \
+      "rm -rf '$W/smm4' &&
+       mkdir -p '$W/smm4/stick/PIONEER/rekordbox' '$W/smm4/w' &&
+       ln -s '$RL/stick/PIONEER/rekordbox/export.pdb' '$W/smm4/stick/PIONEER/rekordbox/export.pdb' &&
+       qemu-arm-static '$W/arm/stickmount.armv5' '$W/smm4/stick' '$W/smm4/w' '$W/smm4.log' > '$W/smm4.out' 2>&1 &&
+       grep -qx 'PASSED (13 checks)' '$W/smm4.out'"
+  else need "stickmount.real_arm: ARMv5 stickmount_test STICK (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+  chk lockalloc.real "no allocation under the deck lock in the real stick's sessions" \
+    "for b in lockalloc lockalloc_san lockalloc32; do
+       p=27221;
+       [ \$b = lockalloc_san ] &&
+       p=27222;
+       [ \$b = lockalloc32 ] &&
+       p=27223;
+       rm -rf '$W/las' &&
+       mkdir -p '$W/las/empty' '$W/las/shots' &&
+       cp -a '$RL/stick' '$W/las/served' &&
+       cp -a '$RL/stick' '$W/las/usb' &&
+       cp -a '$RL/stick' '$W/las/s900' &&
+       python3 -I tests/mdj900_check.py --prepare '$W/las/s900' '$RL/stick' > /dev/null &&
+       '$W/'\$b --sim /dev/null tests/testdata/sim_link.txt --shots '$W/las/shots' --stick '$W/las/empty' --link-serve '$W/las/served' \$p --link-peer \$p > '$W/'\$b.link.txt 2> '$W/'\$b.link.err &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.link.txt &&
+       '$W/'\$b --sim /dev/null tests/testdata/sim_usb.txt --stick '$W/las/usb' --shots '$W/las/shots' > '$W/'\$b.usb.txt 2> '$W/'\$b.usb.err &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.usb.txt &&
+       MDJ_SIM_TRACE=1 '$W/'\$b --sim /dev/null tests/testdata/sim_900.txt --shots '$W/las/shots' --save-cues --unit 0x05 --stick '$W/las/s900' > '$W/'\$b.900.txt 2> '$W/'\$b.900.err &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.900.txt ||
+       exit 1;
+     done;
+     rm -rf '$W/las'"
   if [ $QEMU_OK = 1 ]; then
-    chk "the same three sessions through ARMv5 lockalloc_test as compiled for the unit, under qemu-arm: no allocator call under the deck lock (player-1, FINDINGS Addendum 82 §10)" "rm -rf '$W/las4' && mkdir -p '$W/las4/empty' '$W/las4/shots' && cp -a '$RL/stick' '$W/las4/served' && cp -a '$RL/stick' '$W/las4/usb' && cp -a '$RL/stick' '$W/las4/s900' && python3 -I tests/mdj900_check.py --prepare '$W/las4/s900' '$RL/stick' > /dev/null && qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/sim_link.txt --shots '$W/las4/shots' --stick '$W/las4/empty' --link-serve '$W/las4/served' 27224 --link-peer 27224 > '$W/lockalloc_arm.link.txt' 2> '$W/lockalloc_arm.link.err' && grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.link.txt' && qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/sim_usb.txt --stick '$W/las4/usb' --shots '$W/las4/shots' > '$W/lockalloc_arm.usb.txt' 2> '$W/lockalloc_arm.usb.err' && grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.usb.txt' && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/sim_900.txt --shots '$W/las4/shots' --save-cues --unit 0x05 --stick '$W/las4/s900' > '$W/lockalloc_arm.900.txt' 2> '$W/lockalloc_arm.900.err' && grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.900.txt' && rm -rf '$W/las4'"
-  else need "the real sessions through ARMv5 lockalloc_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-else pskip "the stick fixes through the mounts and the real sessions with the deck lock counted (FINDINGS Addendum 82 §10-§12): MDJ_REAL with its stick/ layout"; fi
-chk "the first-boot diagnostics leave cpuinfo_cur_freq unread (DECISIONS Q45: on the unit's 2.6.31 its read runs the kernel's rate check, as for the report tool; FINDINGS Addendum 82 §13; tests/diag_test.c: src/mdj_diag.h's sysfs reader on a cpufreq folder made as the unit's, its fopen counted by path): the other attributes listed with their values, cpuinfo_cur_freq neither opened nor listed, in the folder and in a subfolder, 3 checks, host and ASan+UBSan" "rm -rf '$W/dg' '$W/dgs' && mkdir -p '$W/dg' '$W/dgs' && gcc -O2 -std=gnu11 -Isrc -o '$W/diag_test' tests/diag_test.c && gcc -O1 -g -std=gnu11 -Isrc -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/diag_san' tests/diag_test.c && '$W/diag_test' '$W/dg' > '$W/diag.txt' && grep -qx 'PASSED: 0 failure(s)' '$W/diag.txt' && [ \$(grep -c '^  ok ' '$W/diag.txt') = 3 ] && '$W/diag_san' '$W/dgs' > '$W/diag_san.txt' 2>&1 && grep -qx 'PASSED: 0 failure(s)' '$W/diag_san.txt' && [ \$(grep -c '^  ok ' '$W/diag_san.txt') = 3 ]"
-chk "diag_test as a 32-bit binary passes, its 3 checks (DECISIONS Q45, FINDINGS Addendum 82 §13)" "rm -rf '$W/dg3' && mkdir -p '$W/dg3' && $X32 -Isrc -o '$W/diag32' tests/diag_test.c && '$W/diag32' '$W/dg3' > '$W/diag32.txt' && grep -qx 'PASSED: 0 failure(s)' '$W/diag32.txt' && [ \$(grep -c '^  ok ' '$W/diag32.txt') = 3 ]"
+    chk lockalloc.real_arm "the same as compiled for the unit" \
+      "rm -rf '$W/las4' &&
+       mkdir -p '$W/las4/empty' '$W/las4/shots' &&
+       cp -a '$RL/stick' '$W/las4/served' &&
+       cp -a '$RL/stick' '$W/las4/usb' &&
+       cp -a '$RL/stick' '$W/las4/s900' &&
+       python3 -I tests/mdj900_check.py --prepare '$W/las4/s900' '$RL/stick' > /dev/null &&
+       qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/sim_link.txt --shots '$W/las4/shots' --stick '$W/las4/empty' --link-serve '$W/las4/served' 27224 --link-peer 27224 > '$W/lockalloc_arm.link.txt' 2> '$W/lockalloc_arm.link.err' &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.link.txt' &&
+       qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/sim_usb.txt --stick '$W/las4/usb' --shots '$W/las4/shots' > '$W/lockalloc_arm.usb.txt' 2> '$W/lockalloc_arm.usb.err' &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.usb.txt' &&
+       MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/lockalloc.armv5' --sim /dev/null tests/testdata/sim_900.txt --shots '$W/las4/shots' --save-cues --unit 0x05 --stick '$W/las4/s900' > '$W/lockalloc_arm.900.txt' 2> '$W/lockalloc_arm.900.err' &&
+       grep -qx 'PASSED: 0 failure(s)' '$W/lockalloc_arm.900.txt' &&
+       rm -rf '$W/las4'"
+  else need "lockalloc.real_arm: the real sessions through ARMv5 lockalloc_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+else pskip "stickmount.real to lockalloc.real_arm (4 checks): the stick fixes through the mounts and the real sessions with the deck lock counted (FINDINGS Addendum 82 §10-§12): MDJ_REAL with its stick/ layout"; fi
+chk diag.host "diag_test, host and ASan+UBSan: the diagnostics leave cpuinfo_cur_freq unread" \
+  "rm -rf '$W/dg' '$W/dgs' &&
+   mkdir -p '$W/dg' '$W/dgs' &&
+   gcc -O2 -std=gnu11 -Isrc -o '$W/diag_test' tests/diag_test.c &&
+   gcc -O1 -g -std=gnu11 -Isrc -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/diag_san' tests/diag_test.c &&
+   '$W/diag_test' '$W/dg' > '$W/diag.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/diag.txt' &&
+   [ \$(grep -c '^  ok ' '$W/diag.txt') = 3 ] &&
+   '$W/diag_san' '$W/dgs' > '$W/diag_san.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/diag_san.txt' &&
+   [ \$(grep -c '^  ok ' '$W/diag_san.txt') = 3 ]"
+chk diag.x32 "diag_test as a 32-bit binary" \
+  "rm -rf '$W/dg3' &&
+   mkdir -p '$W/dg3' &&
+   $X32 -Isrc -o '$W/diag32' tests/diag_test.c &&
+   '$W/diag32' '$W/dg3' > '$W/diag32.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/diag32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/diag32.txt') = 3 ]"
 if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 diag_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 3 checks (DECISIONS Q45, FINDINGS Addendum 82 §13)" "rm -rf '$W/dg4' && mkdir -p '$W/dg4' && $ARM -Isrc -o '$W/arm/diag.armv5' tests/diag_test.c src/atomics_mt.c && qemu-arm-static '$W/arm/diag.armv5' '$W/dg4' > '$W/diag_arm.txt' && grep -qx 'PASSED: 0 failure(s)' '$W/diag_arm.txt' && [ \$(grep -c '^  ok ' '$W/diag_arm.txt') = 3 ]"
-else need "ARMv5 diag_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+  chk diag.arm "diag_test as compiled for the unit" \
+    "rm -rf '$W/dg4' &&
+     mkdir -p '$W/dg4' &&
+     $ARM -Isrc -o '$W/arm/diag.armv5' tests/diag_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/diag.armv5' '$W/dg4' > '$W/diag_arm.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/diag_arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/diag_arm.txt') = 3 ]"
+else need "diag.arm: ARMv5 diag_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
 cd "$ROOT"
-# release A59, its third fix step (FINDINGS Addendum 82 §16-§19; DECISIONS Q68, Q85, Q96): legs added here, after the second
-# step's, so that the line numbers cited above stay valid; each runs as the legs of its kind above
-chk "every shell script in the project parses with the gate machine's shells (DECISIONS Q68 (1); FINDINGS Addendum 82 §16; tools/shparse_check.py: a file named *.sh, or one whose first line names sh, bash, dash or ash, .git and __pycache__ left out: 35, the counts pinned (24 under bash -n, 11 under dash -n: a walk that stopped finding scripts fails; Fable's second opinion on A59, its F4); a script whose first line names bash under bash -n, every other one, the two rc.local blocks included, under dash -n, Ubuntu's /bin/sh, called by name; release A58's finish script, which never parsed under bash 5.2, fails it; on the public copy, which leaves out maint/ and its four bash scripts (the backup's and the room search's three), 31, 20 under bash -n and 11 under dash -n: the copy is told by release/check_pins.py's marks, no HANDOVER.md, docs/DECISIONS.md or maint/ and a docs/DEVELOPING.md, release A60, FINDINGS Addendum 87 §8; every other tree is held to 35)" "pub=0; [ -e '$ROOT/HANDOVER.md' ] || [ -e '$ROOT/docs/DECISIONS.md' ] || [ -e '$ROOT/maint' ] || [ ! -f '$ROOT/docs/DEVELOPING.md' ] || pub=1; if [ \$pub = 1 ]; then n='31 scripts (20 under bash -n, 11 under dash -n'; else n='35 scripts (24 under bash -n, 11 under dash -n'; fi; python3 -I tools/shparse_check.py '$ROOT' > '$W/shp.txt' 2>&1 && grep -qx \"SHELL PARSE PASSED: \$n)\" '$W/shp.txt'"
+section "the scripts, the delivery, mdj_netd's process list (release A59, FINDINGS Addendum 82)"
+chk scripts.parse "every shell script parses with this machine's shells" \
+  "if public_copy; then
+     n='36 scripts (24 under bash -n, 12 under dash -n';
+     else n='41 scripts (28 under bash -n, 13 under dash -n'; fi;
+     python3 -I tools/shparse_check.py '$ROOT' > '$W/shp.txt' 2>&1 &&
+     grep -qx \"SHELL PARSE PASSED: \$n)\" '$W/shp.txt'"
 if [ $QEMU_OK = 1 ]; then
-  chk "the boot path's four shell scripts also parse under the box's own BusyBox 1.15 ash (DECISIONS Q68 (1); FINDINGS Addendum 82 §16; tools/shparse_check.py --busybox: mdj_addon.sh, mdj_logger.sh, mdj_checker.sh and checker_wrapper.sh, each as busybox sh -n from the stock rootfs this run unpacked, under qemu-arm; a boot script not found fails; the counts pinned as in the leg above, the public copy's too), and its selftest: 7 planted scripts, each refused by the shell its rule names and no other (the A58 apostrophe under bash; an array, process substitution, a function and two ifs left open, one in a block without a first line and one in a script found by its first line alone, under dash; \$(( )), which dash takes, under the box's ash), and 3 clean ones passed, each under the shell its first line names" "pub=0; [ -e '$ROOT/HANDOVER.md' ] || [ -e '$ROOT/docs/DECISIONS.md' ] || [ -e '$ROOT/maint' ] || [ ! -f '$ROOT/docs/DEVELOPING.md' ] || pub=1; if [ \$pub = 1 ]; then n='31 scripts (20 under bash -n, 11 under dash -n'; else n='35 scripts (24 under bash -n, 11 under dash -n'; fi; python3 -I tools/shparse_check.py '$ROOT' --busybox '$BBROOT' > '$W/shpb.txt' 2>&1 && grep -q \"^SHELL PARSE PASSED: \$n; the boot path's 4 also under the box's BusyBox ash)\\\$\" '$W/shpb.txt' && python3 -I tools/shparse_check.py --selftest --busybox '$BBROOT' > '$W/shps.txt' 2>&1 && grep -qx 'SHELL PARSE SELFTEST PASSED (7 plants, 3 clean)' '$W/shps.txt'"
-else need "the boot path's scripts under the box's BusyBox ash and the parse check's selftest (qemu-arm-static cannot run the box's ARM binaries here — see section 8)"; fi
-chk "release/finish_release.sh's delivery zip always unpacks to mdj/, and the clearing log's header names the run's own date (DECISIONS Q68 (2), (3); FINDINGS Addendum 82 §16; release/finish_test.sh: the script run on a copy of this tree in a folder named otherwise, stand-in images pinned there, check_pins stubbed): 20 bad cases refused with no log written and no delivery made (a FAIL or skip line, verify exit 1 or none, a done line with a failure or a skip, a PASS line naming another image or gone, an image one byte off, check_pins failing, the tree changed, no manifest, a bad LOG_NAME or DELIVER_DIR, no fifth argument, and since this step a run without its time file or without its end); the good run finished with the header's date the run's (2026-11-14, its time file's start, not the finish's day), every zip entry under mdj/, exactly the tree's files, no .git or caches, SHA256SUMS right; a run past midnight names both days: 27 checks" "bash release/finish_test.sh '$W/fin' > '$W/fin.txt' 2>&1 && grep -qx 'FINISH TESTS PASSED: 27 checks' '$W/fin.txt'"
+  chk scripts.parse_box "the boot path's scripts parse under the box's own ash" \
+    "if public_copy; then
+       n='36 scripts (24 under bash -n, 12 under dash -n';
+       else n='41 scripts (28 under bash -n, 13 under dash -n'; fi;
+       python3 -I tools/shparse_check.py '$ROOT' --busybox '$BBROOT' > '$W/shpb.txt' 2>&1 &&
+       grep -q \"^SHELL PARSE PASSED: \$n; the boot path's 4 also under the box's BusyBox ash)\\\$\" '$W/shpb.txt' &&
+       python3 -I tools/shparse_check.py --selftest --busybox '$BBROOT' > '$W/shps.txt' 2>&1 &&
+       grep -qx 'SHELL PARSE SELFTEST PASSED (7 plants, 3 clean)' '$W/shps.txt'"
+else need "scripts.parse_box: the boot path's scripts under the box's BusyBox ash and the parse check's selftest (qemu-arm-static cannot run the box's ARM binaries here — see section 8)"; fi
+chk release.finish "the finish script refuses every bad run and packs a good one right" \
+  "bash release/finish_test.sh '$W/fin' > '$W/fin.txt' 2>&1 &&
+   grep -qx 'FINISH TESTS PASSED: 31 checks' '$W/fin.txt'"
 cd player
-chk "mdj_netd finds the player on the stock kernel's /proc, which has no /proc/PID/comm (DECISIONS Q96; FINDINGS Addendum 82 §18: on the unit its RESTART found no player and its beacon said player=0, FINDINGS Addendum 61 §1; it reads /proc/PID/stat now): the host build under tests/nocomm_shim.c (LD_PRELOAD: an open of /proc/.../comm fails ENOENT, as on 2.6.31) names the player's pid in its beacon and SIGTERMs it on RESTART (netd_test.py --nocomm, after the whole suite), and so does the ASan+UBSan build (--nocomm-only)" "gcc -O2 -std=gnu11 -Wall -Werror -shared -fPIC -o '$W/nocomm_shim.so' tests/nocomm_shim.c -ldl && python3 -I tests/netd_test.py '$W/mdj_netd' --nocomm '$W/nocomm_shim.so' > '$W/netd_nc.txt' 2>&1 && grep -q 'ALL NETD TESTS PASSED' '$W/netd_nc.txt' && grep -q 'ok   host/no-comm: RESTART SIGTERMs the player' '$W/netd_nc.txt' && gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/netd_san' onbox/mdj_netd.c && python3 -I tests/netd_test.py '$W/netd_san' --nocomm-only '$W/nocomm_shim.so' > '$W/netd_ncs.txt' 2>&1 && grep -q 'ALL NETD TESTS PASSED (0 failure(s))' '$W/netd_ncs.txt' && grep -q 'ok   host/no-comm: the beacon names' '$W/netd_ncs.txt'"
-chk "mdj_netd as a 32-bit binary reads the process list as the stock kernel offers it (DECISIONS Q96; FINDINGS Addendum 82 §18; a static build takes no LD_PRELOAD: netd_test.py --nocomm-trace runs it under qemu-i386's -strace): its beacon names the player, RESTART SIGTERMs it, and the trace shows the list read through /proc/PID/stat, the player's among them, and no /proc/PID/comm opened" "$X32 -o '$W/netd32' onbox/mdj_netd.c && python3 -I tests/netd_test.py --nocomm-trace qemu-i386-static '$W/netd32' > '$W/netd_nc32.txt' 2>&1 && grep -q 'ALL NETD TESTS PASSED (0 failure(s))' '$W/netd_nc32.txt' && grep -q 'ok   static/no-comm: no /proc/PID/comm opened' '$W/netd_nc32.txt'"
+chk netd.procs "mdj_netd finds the player on the stock kernel's /proc" \
+  "gcc -O2 -std=gnu11 -Wall -Werror -shared -fPIC -o '$W/nocomm_shim.so' tests/nocomm_shim.c -ldl &&
+   python3 -I tests/netd_test.py '$W/mdj_netd' --nocomm '$W/nocomm_shim.so' > '$W/netd_nc.txt' 2>&1 &&
+   grep -q 'ALL NETD TESTS PASSED' '$W/netd_nc.txt' &&
+   grep -q 'ok   host/no-comm: RESTART SIGTERMs the player' '$W/netd_nc.txt' &&
+   gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/netd_san' onbox/mdj_netd.c &&
+   python3 -I tests/netd_test.py '$W/netd_san' --nocomm-only '$W/nocomm_shim.so' > '$W/netd_ncs.txt' 2>&1 &&
+   grep -q 'ALL NETD TESTS PASSED (0 failure(s))' '$W/netd_ncs.txt' &&
+   grep -q 'ok   host/no-comm: the beacon names' '$W/netd_ncs.txt'"
+chk netd.procs_x32 "the same as a 32-bit binary" \
+  "$X32 -o '$W/netd32' onbox/mdj_netd.c &&
+   python3 -I tests/netd_test.py --nocomm-trace qemu-i386-static '$W/netd32' > '$W/netd_nc32.txt' 2>&1 &&
+   grep -q 'ALL NETD TESTS PASSED (0 failure(s))' '$W/netd_nc32.txt' &&
+   grep -q 'ok   static/no-comm: no /proc/PID/comm opened' '$W/netd_nc32.txt'"
 if [ $QEMU_OK = 1 ]; then
-  chk "the image's mdj_netd (ARMv5, under qemu-arm's -strace) reads the process list as the stock kernel offers it (DECISIONS Q96; FINDINGS Addendum 82 §18): its beacon names the player, RESTART SIGTERMs it, the trace shows /proc/PID/stat read, the player's among them, and no /proc/PID/comm opened" "python3 -I tests/netd_test.py --nocomm-trace qemu-arm-static '$W/arm/mdj_netd.armv5' > '$W/netd_ncarm.txt' 2>&1 && grep -q 'ALL NETD TESTS PASSED (0 failure(s))' '$W/netd_ncarm.txt' && grep -q 'ok   static/no-comm: the process list read through /proc/PID/stat' '$W/netd_ncarm.txt'"
-else need "the ARMv5 mdj_netd's process list (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+  chk netd.procs_arm "the same with the image's mdj_netd" \
+    "python3 -I tests/netd_test.py --nocomm-trace qemu-arm-static '$W/arm/mdj_netd.armv5' > '$W/netd_ncarm.txt' 2>&1 &&
+     grep -q 'ALL NETD TESTS PASSED (0 failure(s))' '$W/netd_ncarm.txt' &&
+     grep -q 'ok   static/no-comm: the process list read through /proc/PID/stat' '$W/netd_ncarm.txt'"
+else need "netd.procs_arm: the ARMv5 mdj_netd's process list (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
 cd "$ROOT"
-# release A59, its fourth fix step (FINDINGS Addendum 82 §22-§23; DECISIONS Q85; the release's second independent check, its medium and
-# lows): legs added here, after the third step's, so that the line numbers cited above stay valid; each runs as the legs of its kind above
-chk "tests/libpin.py's selftest (DECISIONS Q85; FINDINGS Addendum 82 §17, §23: the release's second independent check's low): value(), through which every leg gets the library's values, hands out each of the export's 13 pinned values, refuses each one character off, and hands out none from the export with one byte changed — 14 cases, counted as they run (before, a pin check that stopped comparing passed the selftest, and no leg ran it)" "python3 -I player/tests/libpin.py --selftest '$PDB' > '$W/libpin_st.txt'; s=\$?; grep -v '^  ok  ' '$W/libpin_st.txt' | tail -5; [ \$s = 0 ] && [ \$(grep -c '^  ok  ' '$W/libpin_st.txt') = 14 ] && tail -1 '$W/libpin_st.txt' | grep -qx 'LIBPIN SELFTEST PASSED (13 values)'"
-chk "tests/libscan.py's selftest (DECISIONS Q85; FINDINGS Addendum 82 §22, §26; Addendum 87 §13, §17): 36 plants, each a kind of the library's terms chosen from the export by rule (none written in the tree), one in each of the gate's folders and more — track A's title and artist in a leg's pattern, the library's size, track B's artist, track C's file name with its extension and track A's without, a title run together in a file name and one in capitals with underscores, an album of the three tracks', a playlist's name, the button checker's title prefix, an artist and an album of rows the gate does not use (the album in vendored code), a title in a file that is not text, a file name in UTF-16 from an odd byte, a term written without its accents, and one with a letter beyond Latin-1 in UTF-16 — each reported at its file and line, and nothing else; since Fable's second opinion on A59 (its F3) two in a path, a file named after track A's file (its lines, which hold track B's title, not read) and a folder named after track B's artist, each reported once at the folder above it, never by its path; since release A60's third step (the public export's independent check, its H1 and M2) eleven more, each chosen so that only its new rule finds it: a name of the rows the gate uses and one of another row split over a line break (each reported at its two lines), the library's size next to an underscore and in a file's name (reported at the folder above it), a name with an ampersand written 'and', one with the word 'and' written as an ampersand, one with 'feat.', 'ft.' or 'featuring' written as another, one without its apostrophe, and track B's title %-escaped, track C's title in HTML entities and track A's album in backslash-u escapes; and 18 checks of its rules: a gate tree with no term reports nothing; the documents and the player's own sources are not the gate's; the size's digits within a longer number are not the size; a term allowance passes in any case and counts as used; one of a row the gate uses fails the scan; a line allowance passes in its own file, and the same line in another file or with a character more is reported; an unused allowance fails; a missing gate folder fails; the export one byte off is refused; the terms' counts by kind are the pinned ones; the pins are libpin.py's; none of its output names a planted term or the size; and since release A60 (FINDINGS Addendum 87 §8) the public copy: there (no HANDOVER.md, docs/DECISIONS.md or maint/, and a docs/DEVELOPING.md) the line allowances of the files the export redacts are withdrawn (track A's file as a manifest names it: allowed in the full tree, a hit there, its allowance not reported unused; another file's line allowance still passes and counts as used), and a tree missing any one of those marks is the full tree, every allowance holding; and since release A60's third step the size's rule on made-up sizes (its groups of three with a comma, a point, a space, a no-break, narrow or thin space, an apostrophe or an underscore between them, the Indian grouping above five digits, next to an underscore, in a file's name, over a line break: the size; within a longer number or grouped number, after a decimal point, in hex or in a word: not) and a name's words on two lines with another word between them not a hit, an allowed name passing split over a line break; and since release A60's fourth step (the export's second check, its C2-M2 and C2-L1-L5; FINDINGS Addendum 87 §17) seven plants more, each found only by its new rule — the longest name with an '&' written with 'x', track A's title with a soft hyphen inside a word, track B's title hyphenated over a line break (reported at its two lines), track B's artist with an empty markup pair inside a word, track C's title in C's octal escapes, the longest term with an accented letter double-encoded, the library's size in hex — and five checks more on a made-up library: a credit's connectors ('&' as 'x' or 'vs', 'vs.' as '&', 'x', 'and' or its long form, 'x' as '&' or 'vs.', an inner 'and' as 'x') and an apostrophe added found, a word left out or another between not; a soft hyphen or a zero-width space inside a word, markup around, between or inside words, a written backslash-n, octal escapes and double encoding found, a word hyphenated over a line break and a name split inside markup there at their two lines; the size in hex, with an ordinal's or a C literal's letters, a figure or punctuation space, a middle dot or two spaces between its groups, in fullwidth digits and wrapped after its separator, but not a longer hex number, a word after it or its decimal digits after 0x; a name over two folders of a path reported at the folder above the first; the readers' modules the standard library's and a folder holding html.py and a json/ told (each run refuses then) — 59 cases, counted as they run" "python3 -I player/tests/libscan.py --selftest '$PDB' > '$W/libscan_st.txt'; s=\$?; grep -v '^  ok  ' '$W/libscan_st.txt' | tail -5; [ \$s = 0 ] && [ \$(grep -c '^  ok  ' '$W/libscan_st.txt') = 59 ] && tail -1 '$W/libscan_st.txt' | grep -qx 'LIBSCAN SELFTEST PASSED (36 plants, 23 checks)'"
-chk "the gate's own files name nothing of Sander's library (DECISIONS Q85: the gate's checks in neutral wording; FINDINGS Addendum 82 §17, §22; tests/libscan.py, the release's second independent check's medium): every title, artist, album, playlist and file name of the export (read at run time, never written in the tree; their counts by kind pinned) and the library's size, searched in verify.sh, setup.sh, release/, tools/ (the gate VM's lock tools among them, tools/gatevm/ since release A60: maint/gatevm/ before), firmware/ (its vendored code too), player/tests/, player/bench/ and player/gen/, and the terms in every one of their files' paths too (its folders' names and its own: Fable's second opinion on A59, its F3) (a term in any case, without its accents, with any punctuation between its words or run together; since release A60's third step, FINDINGS Addendum 87 §13, also over a line break, in its other spellings (an ampersand or 'and', 'feat.', 'ft.' or 'featuring', no apostrophe) and in %-escapes, HTML entities or backslash-u escapes, and the size with its groups of three separated, next to an underscore and in a path; a file that is not text read as UTF-8, Latin-1 and UTF-16), are found nowhere but in its allowances, each pinned by a keyed sha256 and each still used: 19 terms that are words of the gate's own text (everyday English words and phrases, a year, the software's name; never one of a row the gate uses) and 17 lines (the private inputs' two manifests, the documents' gallery's two shot names, a vendored credit line); on the public copy (release/check_pins.py's marks: no HANDOVER.md, docs/DECISIONS.md or maint/, and a docs/DEVELOPING.md; release A60, FINDINGS Addendum 87 §8) the 16 lines of the manifests and the gallery, which the export redacts, are withdrawn, so a name left on them is a hit: 19 terms and 1 line, each still used (not pinned: what else a tree with those marks holds, the public copy for the scan as for check_pins.py); a hit is named by its file and line alone, a named path by the folder above its first named part (since release A60's fourth step a name over two of its names at the folder above the first of them; and every line, path and file is also read in its other writings, a credit's other connectors and an added apostrophe found as the name: FINDINGS Addendum 87 §17)" "python3 -I player/tests/libscan.py '$PDB' '$ROOT' > '$W/libscan.txt'; s=\$?; tail -5 '$W/libscan.txt'; pub=0; [ -e '$ROOT/HANDOVER.md' ] || [ -e '$ROOT/docs/DECISIONS.md' ] || [ -e '$ROOT/maint' ] || [ ! -f '$ROOT/docs/DEVELOPING.md' ] || pub=1; if [ \$pub = 1 ]; then want='^LIBSCAN CLEAN (the public copy: 19 term and 1 line allowances, each used; 16 line allowances withdrawn, of the files the export redacts; '; else want='^LIBSCAN CLEAN (19 term and 17 line allowances, each used; '; fi; [ \$s = 0 ] && tail -1 '$W/libscan.txt' | grep -q \"\$want\""
+section "the library's names, the diagnostics (release A59, FINDINGS Addendum 82)"
+chk library.pins_self "the library's pinned values: handed out as pinned, refused when changed" \
+  "python3 -I player/tests/libpin.py --selftest '$PDB' > '$W/libpin_st.txt';
+   s=\$?;
+   grep -v '^  ok  ' '$W/libpin_st.txt' | tail -5;
+   [ \$s = 0 ] &&
+   [ \$(grep -c '^  ok  ' '$W/libpin_st.txt') = 14 ] &&
+   tail -1 '$W/libpin_st.txt' | grep -qx 'LIBPIN SELFTEST PASSED (13 values)'"
+chk library.scan_self "the library scan finds each planted name" \
+  "python3 -I player/tests/libscan.py --selftest '$PDB' > '$W/libscan_st.txt';
+   s=\$?;
+   grep -v '^  ok  ' '$W/libscan_st.txt' | tail -5;
+   [ \$s = 0 ] &&
+   [ \$(grep -c '^  ok  ' '$W/libscan_st.txt') = 59 ] &&
+   tail -1 '$W/libscan_st.txt' | grep -qx 'LIBSCAN SELFTEST PASSED (36 plants, 23 checks)'"
+chk library.scan "the gate's own files name nothing of Sander's library" \
+  "python3 -I player/tests/libscan.py '$PDB' '$ROOT' > '$W/libscan.txt';
+   s=\$?;
+   tail -5 '$W/libscan.txt';
+   if public_copy; then
+     want='^LIBSCAN CLEAN (the public copy: 19 term and 1 line allowances, each used; 16 line allowances withdrawn, of the files the export redacts; ';
+     else want='^LIBSCAN CLEAN (19 term and 17 line allowances, each used; '; fi;
+     [ \$s = 0 ] &&
+     tail -1 '$W/libscan.txt' | grep -q \"\$want\""
+chk private.self "a line and a file that name the library are known as such, and neither is printed" \
+  "python3 -I -B tools/gate_private.py --selftest '$PDB' > '$W/private_self.txt' 2>&1 &&
+   says '$W/private_self.txt' 'PRIVATE SELFTEST PASSED: 24 cases'"
 cd player
-chk "the first-boot diagnostics on a stick the player cannot make writable (the release's second independent check's low on app_diag; FINDINGS Addendum 82 §23; tests/stickmount_test.c --diag: MDJ_DIAG on a write-protected FAT, its read-write remount refused EACCES, the mount read-only to a write access and to a mkdir): [7] the dump stops at the failed remount, logged and drawn, nothing made and MDJ_DIAG kept; the stick is not taken for a FAT the kernel set read-only (no stick-1 line, its settings and cue writes still on); a later settings change is tried three times and ends with the READ-ONLY toast — 4 checks, host, ASan+UBSan with leak checks and 32-bit (before: the remount's result ignored, the dump on to its first new folder, then stick-1's line, writes off until a re-insert and the settings left pending without a word: 3 of the 4 fail)" "rm -rf '$W/sdo' '$W/sdt' && mkdir -p '$W/sdo' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/sdo/'\$(basename \$f .c).o || exit 1; done && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/sdo/host' tests/stickmount_test.c $MAD -lpthread -lm && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/sdo/san' tests/stickmount_test.c '$W/sdo/'*.o -lpthread -lm && $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/sdo/x32' tests/stickmount_test.c $MAD -lpthread -lm && for b in host san x32; do rm -rf '$W/sdt' && mkdir -p '$W/sdt' && '$W/sdo/'\$b --diag '$W/sdt' '$W/sdo/'\$b.log > '$W/sdo/'\$b.out 2>&1 && grep -qx 'PASSED (4 checks)' '$W/sdo/'\$b.out || exit 1; done"
+chk stickmount.diag "the first-boot diagnostics on a stick the player cannot make writable" \
+  "rm -rf '$W/sdo' '$W/sdt' &&
+   mkdir -p '$W/sdo' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/sdo/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/sdo/host' tests/stickmount_test.c $MAD -lpthread -lm &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/sdo/san' tests/stickmount_test.c '$W/sdo/'*.o -lpthread -lm &&
+   $X32 -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/sdo/x32' tests/stickmount_test.c $MAD -lpthread -lm &&
+   for b in host san x32; do
+     rm -rf '$W/sdt' &&
+     mkdir -p '$W/sdt' &&
+     '$W/sdo/'\$b --diag '$W/sdt' '$W/sdo/'\$b.log > '$W/sdo/'\$b.out 2>&1 &&
+     grep -qx 'PASSED (4 checks)' '$W/sdo/'\$b.out ||
+     exit 1;
+   done"
 if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 stickmount_test --diag as compiled for the unit, a static ARM EABI binary under qemu-arm: the first-boot diagnostics on a stick the player cannot make writable, its 4 checks (FINDINGS Addendum 82 §23)" "rm -rf '$W/sdt4' && mkdir -p '$W/sdt4' '$W/arm' && $ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/stickmount_diag.armv5' tests/stickmount_test.c $MAD src/atomics_mt.c -lpthread -lm && qemu-arm-static '$W/arm/stickmount_diag.armv5' --diag '$W/sdt4' '$W/sdt4.log' > '$W/sdt4.out' 2>&1 && grep -qx 'PASSED (4 checks)' '$W/sdt4.out'"
-else need "ARMv5 stickmount_test --diag (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+  chk stickmount.diag_arm "the same as compiled for the unit" \
+    "rm -rf '$W/sdt4' &&
+     mkdir -p '$W/sdt4' '$W/arm' &&
+     $ARM -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/arm/stickmount_diag.armv5' tests/stickmount_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/stickmount_diag.armv5' --diag '$W/sdt4' '$W/sdt4.log' > '$W/sdt4.out' 2>&1 &&
+     grep -qx 'PASSED (4 checks)' '$W/sdt4.out'"
+else need "stickmount.diag_arm: ARMv5 stickmount_test --diag (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
 cd "$ROOT"
-# test player 6e (FINDINGS Addendum 84; Sander's decision of 2026-12-01, DECISIONS Q202): legs added here, after release A59's, so that
-# the line numbers cited above stay valid; each runs as the legs of its kind above
+section "the panel's refresh, the cue pre-rolls, the jump plan (test players 6e to 6f2, FINDINGS Addenda 84 to 86)"
 cd player
-chk "the panel's refresh measured again when the start's measurement was refused (test player 6e, FINDINGS Addendum 84; Sander's decision of 2026-12-01, DECISIONS Q202, which changes Q130's 'If the measurement fails, it keeps the 40 ms'; tests/refresh_retry_test.c: src/mdj_fb.h's mdj_fb_refresh_retry and mdj_fb_refresh_pass and src/mdj_deck.h's mdj_deck_still against the model of the stock kernel's FBIO_WAITFORVSYNC and of the main loop, its 33 checks since test player 6f, host and under ASan+UBSan, the same output; since the independent check's fixes also Sander's decision of 2026-12-03, DECISIONS Q205: only in the first 5 minutes): [1] the start's twelve waits and every retry refused while the unit is busy (its waiter up to 10 ms late), the first retry 5 s after the start's measurement and each next 5 s after the last, one pass a frame, ten judged as one set by Q136's rule unchanged (a waiter 2-6 ms late refused on every retry; a latched first wait 1-4 ms late, taken for an edge, never taking a set short), the first retry once the unit is quiet taken, its line the start's wording after 'retry N, S s after the start'; a start taken: no retry; Q136's range and spread on the retry's own path (a 26 ms panel refused on every retry, 15 and 25 ms taken, 14.999 and 25.001 refused; one refresh 2 ms over the rest taken, 2.001, 2.5 and 3 ms refused); [2] no wait in a look that finds a track playing or a transport key pressed since the look before, a set a track interrupts dropped, the next only 1 s after the look that found it stopped; a PLAY landing during a set's tenth pass, left playing or tapped within the pass, keeps that pass out and the set unjudged; a CUE tap begun and ended between two looks drops the set; [3] a pass, a track loaded and paused: at most 3 waits, one whole refresh, kept by the next look, at most two refreshes + 1 ms + the last wake-up (at most 40 ms at the first unit's 18.68 ms; with the unit busy, the waiter up to 10 ms late, at most 48.5 ms); 2,000 retries at random 15-25 ms panels and phases, half with every latched first wait 1-3 ms late: every one taken drawn again at least the true refresh; [4] the median + 2 ms and the 33.3 ms gate from the frame after the set is judged, no frame into the buffer on show or about to be latched; [5] a timeout, a signal, an error, an answer of 0 or 11 final at the start and in a retry's pass, its line naming the wait of a pass of 2 or 3; [6] the first 3 retries refused logged in full, the rest only counted; [7] the minute's line: taken at the start or on retry N, not taken yet after N retries, not taken after N, none after the first 5 minutes, not measured; each line at its widest fits the player's buffers, MDJ_FB_LINE_FULL and MDJ_FB_LINE_BRIEF; [8] mdj_deck_still: a loaded paused deck still; playing, a CUE preview, a hot cue, VINYL's ramps (and a ramp on its own), SLIP PAUSE, a hand on or resting on the platter, a coast, a backspin, the frame search and SEARCH not; [9] no pass begun later than 300 s after the start's measurement, by the loop's time or the clock, a set begun then dropped, one line saying the retries ended and how many, the minute's line saying so, the 40 ms pace kept: the unit busy throughout, a track playing across the limit, a 26 ms panel, the limit to the microsecond; since test player 6f (6e's last check, low 1; 33 checks) no set judged after the limit either: a set whose tenth pass began 10 ms before it dropped at the look after it, the 40 ms pace kept (6e judged it there and could switch the pace after the 5 minutes), one whose look came 150 ms before it judged and taken, one whose look's loop time was before it but the clock after it dropped" "rm -rf '$W/rr' && mkdir -p '$W/rr' && gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/rr/rr' tests/refresh_retry_test.c -lm && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/rr/rr_san' tests/refresh_retry_test.c -lm && '$W/rr/rr' > '$W/rr/host.txt' 2> '$W/rr/host.err' && grep -qx 'PASSED: 0 failure(s)' '$W/rr/host.txt' && [ \$(grep -c '^  ok ' '$W/rr/host.txt') = 33 ] && '$W/rr/rr_san' > '$W/rr/san.txt' 2> '$W/rr/san.err' && cmp -s '$W/rr/host.txt' '$W/rr/san.txt'"
-chk "refresh_retry_test as a 32-bit binary passes, its 33 checks (32 until test player 6f), its output the host's (test player 6e, FINDINGS Addendum 84)" "$X32 -Isrc -o '$W/rr/rr32' tests/refresh_retry_test.c -lm && '$W/rr/rr32' > '$W/rr/x32.txt' 2> '$W/rr/x32.err' && grep -qx 'PASSED: 0 failure(s)' '$W/rr/x32.txt' && [ \$(grep -c '^  ok ' '$W/rr/x32.txt') = 33 ] && cmp -s '$W/rr/host.txt' '$W/rr/x32.txt'"
+chk refresh_retry.host "the panel's refresh measured again when the start's measurement was refused" \
+  "rm -rf '$W/rr' &&
+   mkdir -p '$W/rr' &&
+   gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/rr/rr' tests/refresh_retry_test.c -lm &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/rr/rr_san' tests/refresh_retry_test.c -lm &&
+   '$W/rr/rr' > '$W/rr/host.txt' 2> '$W/rr/host.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/rr/host.txt' &&
+   [ \$(grep -c '^  ok ' '$W/rr/host.txt') = 33 ] &&
+   '$W/rr/rr_san' > '$W/rr/san.txt' 2> '$W/rr/san.err' &&
+   cmp -s '$W/rr/host.txt' '$W/rr/san.txt'"
+chk refresh_retry.x32 "refresh_retry_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/rr/rr32' tests/refresh_retry_test.c -lm &&
+   '$W/rr/rr32' > '$W/rr/x32.txt' 2> '$W/rr/x32.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/rr/x32.txt' &&
+   [ \$(grep -c '^  ok ' '$W/rr/x32.txt') = 33 ] &&
+   cmp -s '$W/rr/host.txt' '$W/rr/x32.txt'"
 if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 refresh_retry_test passes as compiled for the unit, a static ARM EABI binary under qemu-arm, its 33 checks (32 until test player 6f), its output the host's (test player 6e, FINDINGS Addendum 84)" "$ARM -Isrc -o '$W/arm/refresh_retry.armv5' tests/refresh_retry_test.c src/atomics_mt.c -lm && file '$W/arm/refresh_retry.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/refresh_retry.armv5' > '$W/rr/arm.txt' 2> '$W/rr/arm.err' && grep -qx 'PASSED: 0 failure(s)' '$W/rr/arm.txt' && [ \$(grep -c '^  ok ' '$W/rr/arm.txt') = 33 ] && cmp -s '$W/rr/host.txt' '$W/rr/arm.txt'"
-else need "ARMv5 refresh_retry_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the device's main loop measures the refresh again only through app_fb_retry, once a frame right after its flip (test player 6e, FINDINGS Addendum 84; DECISIONS Q202; a check of the player's source, which only the unit's device path runs — refresh_retry_test runs mdj_fb_refresh_retry and mdj_deck_still themselves in the four builds): its one call within the three lines after the pinned frame line (leg 571's), app_fb_retry reading mdj_deck_still and the transport keys' count (ev_seq: since the independent check's fixes a key pressed between two looks drops a set too) under the deck lock and letting the lock go before the line that calls mdj_fb_refresh_retry, the player's one call of it, and the two line buffers the sizes refresh_retry_test [7] fits the widest lines to (app_fb_retry's MDJ_FB_LINE_FULL, app_fb_log's MDJ_FB_LINE_BRIEF); since test player 6f (6e's last check, low 2) each of these lines matched whole, its code to the end of the line with only a comment the line opens and does not close cut off (a word or an assignment put before or after the pinned code on its line fails it: the plants of FINDINGS Addendum 85)" "S813(){ awk '{ i=index(\$0,\"/*\"); if(i&&!index(substr(\$0,i),\"*/\")){ \$0=substr(\$0,1,i-1); sub(/ +\$/,\"\") } print }' src/mdj_player.c; } && a=\$(S813 | grep -nxF '    if(a->have_fb&&mdj_fb_due(&a->fb,t,last_ui)){ last_ui=t; app_draw(a,&a->fb); mdj_fb_flip(&a->fb); if((frame++&3)==0) app_leds(a); }' | cut -d: -f1) && b=\$(S813 | grep -nxF '    if(a->have_fb&&last_ui==t) app_fb_retry(a,t);' | cut -d: -f1) && [ -n \"\$a\" ] && [ -n \"\$b\" ] && [ \$(printf '%s\\n' \"\$a\" | wc -l) = 1 ] && [ \$(printf '%s\\n' \"\$b\" | wc -l) = 1 ] && [ \$b -gt \$a ] && [ \$b -le \$((a+3)) ] && [ \$(grep -c 'app_fb_retry(' src/mdj_player.c) = 2 ] && [ \$(grep -c 'mdj_fb_refresh_retry(' src/mdj_player.c) = 1 ] && S813 | grep -A1 -xF '  pthread_mutex_lock(&a->mx); if(a->deck) still=mdj_deck_still(a->deck); seq=a->ev_seq; pthread_mutex_unlock(&a->mx);' | tail -1 | grep -qxF '  if(mdj_fb_refresh_retry(&a->fb,t,still,seq,m,sizeof m)) fprintf(stderr,\"fb: %s\\n\",m); }' && S813 | grep -qxF 'static void app_fb_retry(app_t*a,int64_t t){ if(!a->fb.vs_next_us) return; int still=1; uint32_t seq; char m[MDJ_FB_LINE_FULL];' && S813 | grep -qxF '  if(a->fb_two){ char r[40]=\"\", m[MDJ_FB_LINE_BRIEF]; if(f->flip_fail) snprintf(r,sizeof r,\"; %u flips refused\",f->flip_fail);'"
-chk "the cue pre-rolls keep 4 s before the CUE point and each hot cue (test player 6f, FINDINGS Addendum 85; Sander's decisions of 2026-12-01, DECISIONS Q199's first item and Q203's second; tests/preroll_test.c, src/mdj_pcm.h, 20 checks since test player 6f2, 23 since release A60's review), on the host and under ASan+UBSan with leak checks, the same output, on a WAV it writes and ten copies of tests/testdata/synth_caseA.mp3 end to end: [1] the part before a point 4 s at 44.1 and 48 kHz, capped in bytes at 48 kHz's 4 s above (2 s at 96 kHz, 1 s at 192 kHz), the part from the point on as before, the VINYL lights' 12 s at most the behind margin; [2] a far jump onto a hot cue whose pre-roll is whole: one step copies it (no seek, nothing decoded), the window exactly 4 s and 8 frames before the point to 0.544 s after it, every frame the source's, then forward first as after any far jump; on the MP3 the copied frames those a straight decode of the file gives; [3] onto a point whose part before it is not whole: the re-centre as before; [4] a point moved: its slot invalid at once, no copy at its old place nor at its new one until rebuilt, then a copy at the new one; [5] a point moved between its pre-roll's decode and its publish: not published (the compare-and-swap of the slot's state), built again for the new point; [6] a changed cue rebuilds only its own pre-roll (the other slots' states, starts and parts before them untouched; one part from the point on and one before it decoded), a deleted hot cue's part before it freed at the next idle step, the CUE point on a hot cue one slot; [7] the memory cues their part from the point on only; [8] mdj_pcm_backspin_ready: 12 s decoded behind (11.99 s not), the 5 s margin at 192 kHz, the track's start, the active loop's in-point; not with a re-centre pending or the playhead outside the window; since test player 6f's check (FINDINGS Addendum 85 §11) [9] (its M2) a before part that cannot be kept, a stretch that decodes short or no memory for it: the decoder idle, the point marked none kept with nothing held, the refusal counted once, a jump onto it a re-centre as before, a deleted cue's part freed at the next idle step, the point moved built whole, a hot cue moved to the track's very start: the part before its old point freed; [10] (its low 5) in every state between the writers' stores (MDJ_PCM_BARRIER hooked): the copy at a far jump empties the window before it moves its base, the main loop writes a slot's point before its state's new generation; since test player 6f2 (FINDINGS Addendum 86; DECISIONS Q217) [1] the part from the CUE point and a hot cue on 1 s at 44.1 and 48 kHz since DECISIONS Q218 (44,100 and 48,000 frames; 2 s as 6f2 was first built), the pre-roll's above (Q144), [2] the copy's window to 1 s after the point, [6] the rebuild one 1 s part and one before part, [7] the CUE point's part 1 s, the memory cues' 0.544 s; [11] built 1 s long at 44.1 kHz, the memory cues 0.544 s, at 96 kHz 0.544 s (and the copy so); a memory cue named as a hot cue too: invalid at once, rebuilt 1 s long, and back: rebuilt 0.544 s long, its buffer the pre-roll's size again; a deleted hot cue's slot the pre-roll's size at the next idle step; hot cues moved about 40 times: never more than nine 1 s buffers, once idle one for each point that needs one; no memory for a 1 s buffer: the pre-roll's 0.544 s; since release A60's review (its lows L1 and L2) [12] the main loop's cue changes with the decoder run after any one of its stores in mdj_pcm_set_cues (MDJ_PCM_SET_HOOK: a preemption there): a hot cue made a memory cue and back while a second point is built, the decoder run until idle after each store in turn, and 24 random changes of lists of one to four points over six, one step or until idle after each store: once idle every slot as its point needs (the kind's part, the source's frames, the parts before whole, a 1 s buffer each hot cue and no other; a point's kind stored after its slot's invalidation, a build in between took the old size for good); [13] the window's word of the audio thread's SCHED_FIFO (rt) not 1, not asked yet or refused: the CUE point's and the hot cues' parts 0.544 s, a memory cue made a hot cue keeps its buffer, hot cues moved and deleted: no buffer of a cue slot freed; granted: 1 s, resized as before" "rm -rf '$W/pr1' '$W/pr2' '$W/prmad' && mkdir -p '$W/pr1' '$W/pr2' '$W/prmad' && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/preroll_test' tests/preroll_test.c $MAD -lm -lpthread && '$W/preroll_test' '$W/pr1' tests/testdata > '$W/pr.txt' && grep -qx 'PASSED: 0 failure(s)' '$W/pr.txt' && [ \$(grep -c '^  ok' '$W/pr.txt') = 23 ] && ! grep -q 'FAIL' '$W/pr.txt' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/prmad/'\$(basename \$f .c).o || exit 1; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/preroll_san' tests/preroll_test.c '$W'/prmad/*.o -lm -lpthread && ASAN_OPTIONS=detect_leaks=1 '$W/preroll_san' '$W/pr2' tests/testdata > '$W/pr_san.txt' 2> '$W/pr_san.err' && cmp -s '$W/pr.txt' '$W/pr_san.txt' && ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/pr_san.err'"
-chk "preroll_test as a 32-bit binary passes, its output the host's (test player 6f, FINDINGS Addendum 85)" "rm -rf '$W/pr3' && mkdir -p '$W/pr3' && $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/preroll32' tests/preroll_test.c $MAD && '$W/preroll32' '$W/pr3' tests/testdata > '$W/pr32.txt' && cmp -s '$W/pr.txt' '$W/pr32.txt'"
+  chk refresh_retry.arm "refresh_retry_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/refresh_retry.armv5' tests/refresh_retry_test.c src/atomics_mt.c -lm &&
+     file '$W/arm/refresh_retry.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/refresh_retry.armv5' > '$W/rr/arm.txt' 2> '$W/rr/arm.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/rr/arm.txt' &&
+     [ \$(grep -c '^  ok ' '$W/rr/arm.txt') = 33 ] &&
+     cmp -s '$W/rr/host.txt' '$W/rr/arm.txt'"
+else need "refresh_retry.arm: ARMv5 refresh_retry_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk source.refresh_retry "the refresh is measured again only through app_fb_retry, which asks the deck under its lock" \
+  "words 4"
+chk preroll.host "preroll_test, host and ASan+UBSan: the cues keep 4 s before their point" \
+  "rm -rf '$W/pr1' '$W/pr2' '$W/prmad' &&
+   mkdir -p '$W/pr1' '$W/pr2' '$W/prmad' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/preroll_test' tests/preroll_test.c $MAD -lm -lpthread &&
+   '$W/preroll_test' '$W/pr1' tests/testdata > '$W/pr.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/pr.txt' &&
+   [ \$(grep -c '^  ok' '$W/pr.txt') = 23 ] &&
+   ! grep -q 'FAIL' '$W/pr.txt' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/prmad/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/preroll_san' tests/preroll_test.c '$W'/prmad/*.o -lm -lpthread &&
+   ASAN_OPTIONS=detect_leaks=1 '$W/preroll_san' '$W/pr2' tests/testdata > '$W/pr_san.txt' 2> '$W/pr_san.err' &&
+   cmp -s '$W/pr.txt' '$W/pr_san.txt' &&
+   ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/pr_san.err'"
+chk preroll.x32 "preroll_test as a 32-bit binary" \
+  "rm -rf '$W/pr3' &&
+   mkdir -p '$W/pr3' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/preroll32' tests/preroll_test.c $MAD &&
+   '$W/preroll32' '$W/pr3' tests/testdata > '$W/pr32.txt' &&
+   cmp -s '$W/pr.txt' '$W/pr32.txt'"
 if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 preroll_test passes as compiled for the unit (a static ARM EABI binary under qemu-arm), its output the host's (test player 6f, FINDINGS Addendum 85)" "rm -rf '$W/pr4' && mkdir -p '$W/pr4' && $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/preroll_test.armv5' tests/preroll_test.c $MAD src/atomics_mt.c && file '$W/arm/preroll_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/preroll_test.armv5' '$W/pr4' tests/testdata > '$W/pr_arm.txt' && cmp -s '$W/pr.txt' '$W/pr_arm.txt'"
-else need "ARMv5 preroll_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the per-frame record (test player 6f, FINDINGS Addendum 85; Sander's decisions of 2026-12-01, DECISIONS Q200's first item, Q203; tests/framerec_test.c, src/mdj_framerec.h, 4 checks; tools/mdj_framerec.py), on the host and under ASan+UBSan, the same output: [1] a synthetic session (12 s of frames, two far jumps, three slow frames, the once-a-second samples) written and read back, the header and every field of every record as put; [2] the ring keeping the newest records, oldest first, the overwritten counted and flagged; [3] nothing mapped or written without the flag, the file written once when it goes, the ring unmapped; [4] nothing written to a FIFO (with no reader, and with one), a link, a folder or a character device (/dev/null) at the path; and tools/mdj_framerec.py's summary of [1]'s file (the frames by rule and the window's underruns under each, test player 6f's check's low 3; each far jump's frames in its first 2 s and 6 s, those over 50, 100 and 200 ms, the longest, what overlapped each slow frame, --seconds' counts) exactly tests/testdata/framerec_expected.txt; since test player 6f2 (FINDINGS Addendum 86) the frames' silent stop counts (under each rule, in a slow frame) and the samples' 1 ms reader's and audio thread's own counts, flagged (--seconds: their switches and share of the CPU; a sample without them, as a file of 6f's, shows neither; the 1 ms reader's thread started again at 10 s: named so, its counts from 0)" "rm -rf '$W/fr1' '$W/fr2' && mkdir -p '$W/fr1' '$W/fr2' && gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -Isrc -o '$W/framerec_test' tests/framerec_test.c && '$W/framerec_test' '$W/fr1' > '$W/fr.txt' && grep -qx 'PASSED: 0 failure(s)' '$W/fr.txt' && [ \$(grep -c '^  ok' '$W/fr.txt') = 4 ] && ! grep -q 'FAIL' '$W/fr.txt' && python3 -I -B ../tools/mdj_framerec.py '$W/fr1/fr_synth.bin' --seconds > '$W/fr_tool.txt' && cmp -s '$W/fr_tool.txt' tests/testdata/framerec_expected.txt && gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-misleading-indentation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/framerec_san' tests/framerec_test.c && ASAN_OPTIONS=detect_leaks=1 '$W/framerec_san' '$W/fr2' > '$W/fr_san.txt' 2> '$W/fr_san.err' && cmp -s '$W/fr.txt' '$W/fr_san.txt' && cmp -s '$W/fr1/fr_synth.bin' '$W/fr2/fr_synth.bin' && ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/fr_san.err'"
-chk "framerec_test as a 32-bit binary passes, its output and its file the host's (test player 6f, FINDINGS Addendum 85)" "rm -rf '$W/fr3' && mkdir -p '$W/fr3' && $X32 -Isrc -o '$W/framerec32' tests/framerec_test.c && '$W/framerec32' '$W/fr3' > '$W/fr32.txt' && cmp -s '$W/fr.txt' '$W/fr32.txt' && cmp -s '$W/fr1/fr_synth.bin' '$W/fr3/fr_synth.bin'"
+  chk preroll.arm "preroll_test as compiled for the unit" \
+    "rm -rf '$W/pr4' &&
+     mkdir -p '$W/pr4' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/preroll_test.armv5' tests/preroll_test.c $MAD src/atomics_mt.c &&
+     file '$W/arm/preroll_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/preroll_test.armv5' '$W/pr4' tests/testdata > '$W/pr_arm.txt' &&
+     cmp -s '$W/pr.txt' '$W/pr_arm.txt'"
+else need "preroll.arm: ARMv5 preroll_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk framerec.host "framerec_test, host and ASan+UBSan: the per-frame record" \
+  "rm -rf '$W/fr1' '$W/fr2' &&
+   mkdir -p '$W/fr1' '$W/fr2' &&
+   gcc -O2 -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -Isrc -o '$W/framerec_test' tests/framerec_test.c &&
+   '$W/framerec_test' '$W/fr1' > '$W/fr.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/fr.txt' &&
+   [ \$(grep -c '^  ok' '$W/fr.txt') = 4 ] &&
+   ! grep -q 'FAIL' '$W/fr.txt' &&
+   python3 -I -B ../tools/mdj_framerec.py '$W/fr1/fr_synth.bin' --seconds > '$W/fr_tool.txt' &&
+   cmp -s '$W/fr_tool.txt' tests/testdata/framerec_expected.txt &&
+   gcc -O1 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/framerec_san' tests/framerec_test.c &&
+   ASAN_OPTIONS=detect_leaks=1 '$W/framerec_san' '$W/fr2' > '$W/fr_san.txt' 2> '$W/fr_san.err' &&
+   cmp -s '$W/fr.txt' '$W/fr_san.txt' &&
+   cmp -s '$W/fr1/fr_synth.bin' '$W/fr2/fr_synth.bin' &&
+   ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/fr_san.err'"
+chk framerec.x32 "framerec_test as a 32-bit binary" \
+  "rm -rf '$W/fr3' &&
+   mkdir -p '$W/fr3' &&
+   $X32 -Isrc -o '$W/framerec32' tests/framerec_test.c &&
+   '$W/framerec32' '$W/fr3' > '$W/fr32.txt' &&
+   cmp -s '$W/fr.txt' '$W/fr32.txt' &&
+   cmp -s '$W/fr1/fr_synth.bin' '$W/fr3/fr_synth.bin'"
 if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 framerec_test passes as compiled for the unit (a static ARM EABI binary under qemu-arm), its output and its file the host's (test player 6f, FINDINGS Addendum 85)" "rm -rf '$W/fr4' && mkdir -p '$W/fr4' && $ARM -Isrc -o '$W/arm/framerec_test.armv5' tests/framerec_test.c src/atomics_mt.c && file '$W/arm/framerec_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/framerec_test.armv5' '$W/fr4' > '$W/fr_arm.txt' && cmp -s '$W/fr.txt' '$W/fr_arm.txt' && cmp -s '$W/fr1/fr_synth.bin' '$W/fr4/fr_synth.bin'"
-else need "ARMv5 framerec_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the jump plan through the player (test player 6f, FINDINGS Addendum 85; DECISIONS Q199's first item, Q200's first item, Q203; tests/testdata/sim_jumpplan.txt + tests/jumpplan_check.py, fillorder_check.py --make's 100 s synthetic WAV and backspin trace, --unit 0x0d, MDJ_SIM_TRACE=1, MDJ_SIM_PERIOD=512, MDJ_SIM_FPS=30): the urgency rule's switch (the URGENCY events write its file: B/Q, B/R, an invalid line ignored, N/K, A/K, since test player 6f2 U/W, the file gone back to the default (U since 6f2, DECISIONS Q217; A before), B/X; a toast of PRIORITY and the letter only for each change that names a letter, a log line naming the rule for each); the far hot cue at 9 s: its pre-roll copied into the window from 4 s and 8 frames before the point (to 1 s after it since DECISIONS Q218, and at most the sim's five forward steps of 1152 frames more: 2 s as 6f2 was first built), and no window underrun (nor silent stop, since 6f2) from then on, the big backspin 1 s after it included; the VINYL lights steady at the start, blinking at the other LEDs' 250 ms after the far jumps, steady again before the backspin; the per-frame record written once beside the shots, read by tools/mdj_framerec.py: about 30 frames a second, none over 50 ms, the far jump found with its pre-roll copied, the default rule before the switch at 13 s (U since 6f2) and B after, the decoder's steps and the renders counted, and since test player 6f's check (its low 5) the checkpoints in every deck frame in order and the stick's reads timed; from the host, ASan+UBSan and 32-bit builds" "rm -rf '$W/jp1' '$W/jp2' '$W/jp3' && python3 -I tests/fillorder_check.py --make '$W/jp1' && cp -r '$W/jp1' '$W/jp2' && cp -r '$W/jp1' '$W/jp3' && for b in 1:mdj_player 2:player_san 3:player32; do k=\${b%%:*}; p=\${b#*:}; MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 '$W/'\$p --sim /dev/null tests/testdata/sim_jumpplan.txt --shots '$W/jp'\$k --unit 0x0d --track '$W/jp'\$k/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/jp'\$k/log 2>&1 && python3 -I -B tests/jumpplan_check.py '$W/jp'\$k/log '$W/jp'\$k | grep -q '^PASSED' || exit 1; done"
+  chk framerec.arm "framerec_test as compiled for the unit" \
+    "rm -rf '$W/fr4' &&
+     mkdir -p '$W/fr4' &&
+     $ARM -Isrc -o '$W/arm/framerec_test.armv5' tests/framerec_test.c src/atomics_mt.c &&
+     file '$W/arm/framerec_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/framerec_test.armv5' '$W/fr4' > '$W/fr_arm.txt' &&
+     cmp -s '$W/fr.txt' '$W/fr_arm.txt' &&
+     cmp -s '$W/fr1/fr_synth.bin' '$W/fr4/fr_synth.bin'"
+else need "framerec.arm: ARMv5 framerec_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk jumpplan.sim "the jump plan through the player" \
+  "rm -rf '$W/jp1' '$W/jp2' '$W/jp3' &&
+   python3 -I tests/fillorder_check.py --make '$W/jp1' &&
+   cp -r '$W/jp1' '$W/jp2' &&
+   cp -r '$W/jp1' '$W/jp3' &&
+   for b in 1:mdj_player 2:player_san 3:player32; do
+     k=\${b%%:*};
+     p=\${b#*:};
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 '$W/'\$p --sim /dev/null tests/testdata/sim_jumpplan.txt --shots '$W/jp'\$k --unit 0x0d --track '$W/jp'\$k/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/jp'\$k/log 2>&1 &&
+     python3 -I -B tests/jumpplan_check.py '$W/jp'\$k/log '$W/jp'\$k | kept | grep -q '^PASSED' ||
+     exit 1;
+   done"
 if [ $QEMU_OK = 1 ]; then
-  chk "the jump plan through the player as compiled for the unit (test player 6f, FINDINGS Addendum 85; the image's player under qemu-arm): jumpplan_check.py passes on its sim_jumpplan.txt" "rm -rf '$W/jp4' && python3 -I tests/fillorder_check.py --make '$W/jp4' && MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_jumpplan.txt --shots '$W/jp4' --unit 0x0d --track '$W/jp4/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/jp4/log' 2>&1 && python3 -I -B tests/jumpplan_check.py '$W/jp4/log' '$W/jp4' | grep -q '^PASSED'"
-else need "the jump plan through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the device path's part of the jump plan (test player 6f, FINDINGS Addendum 85; a check of the player's source, which only the unit's device path runs — the sim above runs the polls, the record and the lights through its own events and loop): the decoder thread gives the rule its window's near margin before its loop; the main loop looks at the urgency rule's file (/tmp/mdj_urgency) and the record's flag (/tmp/mdj_framerec) with the jog recorder's every 100 ms, ends a frame's record right after its flip, and feeds the jog display its clock for the lights' blink; the record's flag for the other threads set in one function only; the audio thread counts its renders through two lines of plain atomic loads and stores of its own words (no exchange, compare-and-swap or other read-modify-write there: the main loop takes the longest render by exchange)" "grep -qxF '  a->dprio.near=w->near;                                                          /* (rules B and N: the window'\''s near margin; test player 6f, DECISIONS Q203) */' src/mdj_player.c && [ \$(grep -c 'app_framerec_poll(a,access(MDJ_FR_FLAG,F_OK)==0,MDJ_FR_OUT); app_urgency_poll(a,MDJ_URGENCY_FILE); }' src/mdj_player.c) = 1 ] && grep -q '^#define MDJ_URGENCY_FILE \"/tmp/mdj_urgency\" ' src/mdj_player.c && grep -q '^#define MDJ_FR_FLAG \"/tmp/mdj_framerec\" ' src/mdj_player.c && [ \$(grep -c 'if(a->have_fb&&last_ui==t&&a->fr.on) app_fr_end(a,&a->fb);' src/mdj_player.c) = 1 ] && [ \$(grep -c 'if(t-a->last_jog_us>40000){ a->last_jog_us=t; app_jog(a,t); }' src/mdj_player.c) = 1 ] && [ \$(grep -c '__atomic_store_n(&g_fr_on,' src/mdj_player.c) = 2 ] && [ \$(awk '/^static void app_framerec_poll\\(/{f=1} f&&/__atomic_store_n\\(&g_fr_on,/{n++} /^\\/\\* ---------- the decoder.s urgency rule/{f=0} END{print n+0}' src/mdj_player.c) = 2 ] && awk '/^static void\\* audio_thread\\(void\\*arg\\)\\{/{f=1} f{print; n+=gsub(/\\{/,\"{\"); n-=gsub(/\\}/,\"}\"); if(n==0) exit}' src/mdj_player.c > '$W/au_body3.c' && [ \$(grep -c 'g_fr_au\\.' '$W/au_body3.c') = 2 ] && ! grep -q '__atomic_exchange\\|__atomic_fetch\\|__atomic_compare\\|__sync_' '$W/au_body3.c'"
-chk "the jump plan's second part through the player (test player 6f's check, its lows 4 and 5, FINDINGS Addendum 85 §11; tests/testdata/sim_jumpplan2.txt + tests/jumpplan_check.py --part2, fillorder_check.py --make's 100 s synthetic WAV, MDJ_SIM_TRACE=1, MDJ_SIM_PERIOD=512, MDJ_SIM_FPS=30), once on the LED ring (--unit 0x0d) and once on the HT1621 glass (--unit 0x05, --glass): the ring's two VINYL lights blink after a far jump in VINYL mode, go off with CDJ mode and stay off through a far jump there until VINYL again; the glass's VINYL icon follows the mode only (lit from the start, never off in VINYL mode, off in CDJ mode); the two recorders one at a time (the per-frame record's flag waits while the jog recorder records, said once, and its recording starts at the look that writes the jog recorder's file; the reverse); since DECISIONS Q211 (FINDINGS Addendum 85 §12) no recording above 48 kHz, since Q220 (FINDINGS Addendum 86 §13) none above 44.1 kHz, on the 44.1, 48, 96 and 192 kHz WAVs jumpplan_check.py --make writes beside it (the sim's TRACK event loads each): a recording under way stops at the look after a 96 kHz track loads, its file written whole (tools/mdj_jogrec.py and mdj_framerec.py read back the records and bytes its stop line gives), a flag waits, each pause said once (a 192 kHz load while paused says nothing), a flag gone while paused writes nothing, and recording starts at the first look with a 44.1 kHz track (48 kHz until Q220) or none loaded; since test player 6f2 (FINDINGS Addendum 86) an 88.2 kHz track stops a recording under way too (6f's second check, its low 2: the pause above 48 kHz, not from 96 kHz); since Q220 a 48 kHz track too (the jog recorder, started again at a 44.1 kHz track, stops, its file read back whole, the pause said once, the line naming Q220; the per-frame record's flag with it waits, said once), the LOADING screen shown before each TRACK load (DECISIONS Q216; its last frame written as loading.ppm beside the shots: the word in the middle of a dark screen, nothing else), and each unit type's run in a folder of its own (6f's second check, its low 4: no file of the one run read for the other's); from the host, ASan+UBSan and 32-bit builds" "rm -rf '$W/jq0' '$W/jq1'* '$W/jq2'* '$W/jq3'* && python3 -I tests/fillorder_check.py --make '$W/jq0' && python3 -I -B tests/jumpplan_check.py --make '$W/jq0' && for b in 1:mdj_player 2:player_san 3:player32; do k=\${b%%:*}; p=\${b#*:}; for u in 0x0d 0x05; do g=''; if [ \$u = 0x05 ]; then g=--glass; fi; d='$W/jq'\$k\$u; cp -r '$W/jq0' \$d && MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 '$W/'\$p --sim /dev/null tests/testdata/sim_jumpplan2.txt --shots \$d --unit \$u --track \$d/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > \$d/log 2>&1 && python3 -I -B tests/jumpplan_check.py --part2 \$d/log \$g | grep -q '^PASSED' || exit 1; done; done"
+  chk jumpplan.sim_arm "the jump plan through the image's player" \
+    "rm -rf '$W/jp4' &&
+     python3 -I tests/fillorder_check.py --make '$W/jp4' &&
+     MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_jumpplan.txt --shots '$W/jp4' --unit 0x0d --track '$W/jp4/fo.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/jp4/log' 2>&1 &&
+     python3 -I -B tests/jumpplan_check.py '$W/jp4/log' '$W/jp4' | kept | grep -q '^PASSED'"
+else need "jumpplan.sim_arm: the jump plan through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk source.jump_plan "the decoder's part of the jump plan, and the record's words between the threads" \
+  "words 14"
+chk jumpplan.part2 "the jump plan's second part through the player" \
+  "rm -rf '$W/jq0' '$W/jq1'* '$W/jq2'* '$W/jq3'* &&
+   python3 -I tests/fillorder_check.py --make '$W/jq0' &&
+   python3 -I -B tests/jumpplan_check.py --make '$W/jq0' &&
+   for b in 1:mdj_player 2:player_san 3:player32; do
+     k=\${b%%:*};
+     p=\${b#*:};
+     for u in 0x0d 0x05; do
+       g='';
+       if [ \$u = 0x05 ]; then g=--glass; fi;
+       d='$W/jq'\$k\$u;
+       cp -r '$W/jq0' \$d &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 '$W/'\$p --sim /dev/null tests/testdata/sim_jumpplan2.txt --shots \$d --unit \$u --track \$d/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > \$d/log 2>&1 &&
+       python3 -I -B tests/jumpplan_check.py --part2 \$d/log \$g | kept | grep -q '^PASSED' ||
+       exit 1;
+     done;
+   done"
 if [ $QEMU_OK = 1 ]; then
-  chk "the jump plan's second part through the player as compiled for the unit (test player 6f's check, its lows 4 and 5, FINDINGS Addendum 85 §11; the image's player under qemu-arm): jumpplan_check.py --part2 passes on its sim_jumpplan2.txt on the LED ring (0x0d) and, with --glass, on the HT1621 glass (0x05); since DECISIONS Q211 (Addendum 85 §12) with no recording above 48 kHz, on jumpplan_check.py --make's 48, 96 and 192 kHz WAVs (and 88.2 kHz since test player 6f2, with the LOADING screen, each unit type in a folder of its own; since DECISIONS Q220, Addendum 86 §13, none above 44.1 kHz: a 44.1 kHz WAV records, a 48 kHz one pauses)" "rm -rf '$W/jq4'* && python3 -I tests/fillorder_check.py --make '$W/jq4' && python3 -I -B tests/jumpplan_check.py --make '$W/jq4' && for u in 0x0d 0x05; do g=''; if [ \$u = 0x05 ]; then g=--glass; fi; d='$W/jq4'\$u; cp -r '$W/jq4' \$d && MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_jumpplan2.txt --shots \$d --unit \$u --track \$d/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > \$d/log 2>&1 && python3 -I -B tests/jumpplan_check.py --part2 \$d/log \$g | grep -q '^PASSED' || exit 1; done"
-else need "the jump plan's second part through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the device path's part of test player 6f's fixes after its check (FINDINGS Addendum 85 §11; a check of the player's source, which only the unit's device path runs — the sim pumps the decoder itself, so it kicks no thread; decprio_test [6] runs the kick on the struct, farjump_test [5] on the model of the unit's CPU): the device's main loop calls mdj_decprio_kick once a pass, with the window's fields and only while a decoder thread runs, right before its 2 ms sleep, and nowhere else calls it (M1); the main loop sets the decoder thread's id 0 once it has joined that thread, so no kick reaches an id another thread may take; the urgency rule is written in one place only (app_urgency_poll: one store of the decoder's rule, one of the rule in force) and the default is 0, a zeroed app_t's, so the device starts under it (low 5): since test player 6f2 rule U (FINDINGS Addendum 86; DECISIONS Q217, which changes Q212), also the rule when the switch's file is gone; before, rule A" "grep -qF '    if(a->dec_run) mdj_decprio_kick(&a->dprio,a->win.seek_req,a->win.want,a->win.base,a->win.len,a->win.total);' src/mdj_player.c && [ \$(grep -c 'mdj_decprio_kick(' src/mdj_player.c) = 1 ] && awk '/^    if\\(a->dec_run\\) mdj_decprio_kick\\(/{k=NR} k&&NR==k+2&&/^    usleep\\(2000\\);\$/{ok=1} END{exit !ok}' src/mdj_player.c && [ \$(grep -c 'pthread_join(a->dec_th,0)' src/mdj_player.c) = 1 ] && grep -qF 'if(a->dec_run){ a->dec_run=0; pthread_join(a->dec_th,0); __atomic_store_n(&a->dprio.tid,0,__ATOMIC_RELAXED); }' src/mdj_player.c && [ \$(grep -c 'dprio\\.rule' src/mdj_player.c) = 1 ] && [ \$(grep -c 'urg_rule=' src/mdj_player.c) = 1 ] && grep -qF 'a->urg_rule=r; a->urg_letter=l; __atomic_store_n(&a->dprio.rule,r,__ATOMIC_RELAXED);' src/mdj_player.c && grep -q '^_Static_assert(MDJ_DEC_RULE_U==0,' src/mdj_player.c && grep -qF '  int r=v<0?MDJ_DEC_RULE_U:v-1; if(v<0) l=0;' src/mdj_player.c && grep -qF 'enum { MDJ_DEC_RULE_U=0, MDJ_DEC_RULE_A=1, MDJ_DEC_RULE_B=2, MDJ_DEC_RULE_N=3 };' src/mdj_decprio.h && grep -qF 'app_t*a=calloc(1,sizeof *a);' src/mdj_player.c"
-chk "the 1 ms reader's and the audio thread's own counts for the per-frame record (test player 6f2, FINDINGS Addendum 86; the jump study's ask, work/jump_screen/REPORT.md, outside the tree: what took the CPU in the freezes during big backspins; a check of the player's source, which only the unit's device path runs — the sim starts neither thread; tests/framerec_test.c and the reader's summary carry the record's fields): app_fr_ru, the once-a-second getrusage(RUSAGE_THREAD) into a thread's own three words, has plain stores only (no read-modify-write), no stdio, no allocator; the audio thread calls it once, inside its per-frame record's block after it has let the deck lock go, at most once a second; the reader's tick calls it only while a recording runs, at most once a second, and mdj_rd_loop calls the tick once, on the line after it lets the deck lock go; the decoder's and the main loop's own samples go through it too (five mentions: its definition and four calls); the once-a-second sample (app_fr_second) puts the reader's and the audio thread's six words at the record's bytes 36-59 and flags them, bit 0 the reader running, bit 1 the audio thread" "awk '/^static void app_fr_ru\\(/{f=1} f{print} f&&/__ATOMIC_RELAXED\\); \\}\$/{exit}' src/mdj_player.c > '$W/fr_ru.c' && [ \$(wc -l < '$W/fr_ru.c') = 3 ] && ! grep -q '__atomic_exchange\|__atomic_fetch\|__atomic_compare\|__sync_\|printf\|puts\|malloc\|calloc\|realloc\|free(' '$W/fr_ru.c' && [ \$(grep -c 'app_fr_ru(' src/mdj_player.c) = 5 ] && awk '/^static void\\* audio_thread\\(void\\*arg\\)\\{/{f=1} f{print; n+=gsub(/\\{/,\"{\"); n-=gsub(/\\}/,\"}\"); if(n==0) exit}' src/mdj_player.c > '$W/au_body6.c' && [ \$(grep -c 'app_fr_ru(' '$W/au_body6.c') = 1 ] && grep -qxF '      if(fr_t-fr_ru>=1000000){ fr_ru=fr_t; app_fr_ru(g_fr_ru[1]); } }                 /* (test player 6f2: its own counts once a second, outside the lock) */' '$W/au_body6.c' && awk '/pthread_mutex_unlock\\(&a->mx\\);/&&!u{u=NR} /app_fr_ru\\(/{r=NR} END{exit !(u&&r>u)}' '$W/au_body6.c' && grep -qF 'static void app_rd_dev_tick(void*ctx,int64_t t){ app_t*a=ctx; if(__atomic_load_n(&g_fr_on,__ATOMIC_RELAXED)&&t-a->fr_rd_ru_us>=1000000){ a->fr_rd_ru_us=t; app_fr_ru(g_fr_ru[0]); } }' src/mdj_player.c && [ \$(grep -c 'd.tick=app_rd_dev_tick;' src/mdj_player.c) = 1 ] && [ \$(grep -c 'd->tick' src/mdj_reader.h) = 1 ] && awk '/^    pthread_mutex_unlock\\(d->mx\\);\$/{u=NR} /^    if \\(d->tick\\) d->tick\\(d->ctx, t\\);\$/{t=NR} END{exit !(u&&t==u+1)}' src/mdj_reader.h && grep -qF '  uint32_t v[6]; for(int i=0;i<6;i++) v[i]=__atomic_load_n(&g_fr_ru[i/3][i%3],__ATOMIC_RELAXED); memcpy((uint8_t*)&x+36,v,sizeof v);   /* (mdj_framerec.h: 36-59) */' src/mdj_player.c && grep -qF '  x.flags=(uint8_t)((a->rd_thread?1:0)|(a->have_audio?2:0)); mdj_fr_put(&a->fr,t,&x); }' src/mdj_player.c"
-chk "the deck's transport playing backwards for the decoder's rule U (test player 6f2's check, its M1, FINDINGS Addendum 86 §14; DECISIONS Q221; a check of the player's source, which only the unit's device path acts on — the sim pumps the decoder itself, so no decoder thread reads it there; decprio_test [8] runs the rule and the switching on the struct, farjump_test [6] the deck's predicate and reverse play on the model of the unit's CPU): the main loop stores mdj_deck_back of its deck into the decoder's state once a pass, in app_input_drain under the deck lock (after the keys and the jog are taken, right before the unlock), with a relaxed atomic store, and nowhere else (since release A60 the store's line matched from its start to its end, the low L1 of test player 6f2's last check, FINDINGS Addendum 87 §2: the statement first on its line, then only its comment, still open at the line's end, so nothing put before it or after it on that line passes; not pinned: code on the lines above it, an if(0) there among them, the limit of a check of the source, as for leg 837's call); mdj_decprio_update hands the rule that word, read atomically (its line whole); mdj_deck_back counts the platter out first (mdj_deck_held: a backspin, touched or coasting, never counts as the transport; its line whole)" "grep -q '^  __atomic_store_n(&a->dprio\\.back,a->deck&&mdj_deck_back(a->deck),__ATOMIC_RELAXED);   /\\* [^*]*\$' src/mdj_player.c && [ \$(grep -c 'dprio\\.back' src/mdj_player.c) = 1 ] && awk '/^static void app_input_drain\\(app_t\\*a\\)/{f=1} f&&/app_rd_jog_take\\(a\\);/{j=NR} f&&/__atomic_store_n\\(&a->dprio\\.back,/{s=NR} f&&s&&!u&&/^  pthread_mutex_unlock\\(&a->mx\\);\$/{u=NR} f&&/^}/{f=0} END{exit !(j&&s>j&&u==s+2)}' src/mdj_player.c && grep -qxF '                            __atomic_load_n(&s->back,__ATOMIC_RELAXED),s->urgent||k!=s->kicks_seen);' src/mdj_decprio.h && grep -qxF 'static inline int mdj_deck_back(const mdj_deck_t*d){ int dir=d->scan?d->scan:d->clk.playing; return !mdj_deck_held(d)&&(d->reverse?dir>0:dir<0); }' src/mdj_deck.h"
+  chk jumpplan.part2_arm "the jump plan's second part through the image's player" \
+    "rm -rf '$W/jq4'* &&
+     python3 -I tests/fillorder_check.py --make '$W/jq4' &&
+     python3 -I -B tests/jumpplan_check.py --make '$W/jq4' &&
+     for u in 0x0d 0x05; do
+       g='';
+       if [ \$u = 0x05 ]; then g=--glass; fi;
+       d='$W/jq4'\$u;
+       cp -r '$W/jq4' \$d &&
+       MDJ_SIM_TRACE=1 MDJ_SIM_PERIOD=512 MDJ_SIM_FPS=30 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_jumpplan2.txt --shots \$d --unit \$u --track \$d/fo.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > \$d/log 2>&1 &&
+       python3 -I -B tests/jumpplan_check.py --part2 \$d/log \$g | kept | grep -q '^PASSED' ||
+       exit 1;
+     done"
+else need "jumpplan.part2_arm: the jump plan's second part through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk source.jump_plan_fixes "the decoder's thread and its rule: who hurries it, and when no more" \
+  "words 9"
+chk source.thread_counts "the reader's and the audio thread's own counts are read outside the deck lock" \
+  "words 17"
+chk source.plays_backwards "the decoder is told when the deck plays backwards" \
+  "words 9"
 cd "$ROOT"
-# release A60 (FINDINGS Addendum 87; Sander's decision of 2026-12-06, DECISIONS Q223): legs added here, after test player 6f2's, so
-# that the line numbers cited above stay valid; each runs as the legs of its kind above
-chk "release/check_pins.py works on the public copy and keeps every check on the full tree (release A60, FINDINGS Addendum 87 §3; DECISIONS Q223: the pin check's change for the public copy; release/check_pins_test.py): 27 cases on synthetic trees, counted as they run, each the script run as a program with its exit code and a phrase of its output wanted — the full tree consistent, and refused when it lacks AGENTS.md, HANDOVER.md or both, also with a guide added, lacking only some of what the public copy leaves out (docs/DECISIONS.md or maint/ still there, or no guide) or a public copy with HANDOVER.md put back, and AGENTS.md's and HANDOVER.md's checks still made there; the public copy (HANDOVER.md, docs/DECISIONS.md and maint/ left out, the agent files by default, docs/DEVELOPING.md added) consistent without the agent files and with AGENTS.md kept (then read, a fault in it found), and every other document's checks still made on it (a stale README pin, SAFETY's and BRINGUP's quotes, verify.sh's PASS text and V3_SHA line, two CLEARED rows, a CLEARED row with another hash, a row NOT CLEARED, no STOCK row, a WITHDRAWN hash in upper case without an ellipsis), the guide read as AGENTS.md is. Stand-in hashes only, so it passes in the full tree and in the public copy alike. Not pinned here: the real documents (finish_release.sh runs check_pins.py on them) and the public copy as the export makes it (the export is not in the tree)" "python3 -I -B release/check_pins_test.py '$W/cpt' > '$W/cpt.txt' 2>&1; r=\$?; cat '$W/cpt.txt'; [ \$r = 0 ] && [ \"\$(tail -n 1 '$W/cpt.txt')\" = 'CHECK_PINS TESTS PASSED: 27 cases' ] && [ \$(grep -c '^  ok ' '$W/cpt.txt') = 27 ] && [ ! -e '$W/cpt' ]"
+section "the pin check on the public copy (release A60, FINDINGS Addendum 87)"
+chk release.pins_test "the pin check on synthetic trees, the full tree and the public copy" \
+  "python3 -I -B release/check_pins_test.py '$W/cpt' > '$W/cpt.txt' 2>&1;
+   r=\$?;
+   cat '$W/cpt.txt';
+   [ \$r = 0 ] &&
+   [ \"\$(tail -n 1 '$W/cpt.txt')\" = 'CHECK_PINS TESTS PASSED: 36 cases' ] &&
+   [ \$(grep -c '^  ok ' '$W/cpt.txt') = 36 ] &&
+   [ ! -e '$W/cpt' ]"
 
-# test player 6g (FINDINGS Addendum 90; Sander's decisions of 2026-12-01 and 2026-12-10, DECISIONS Q199, Q200, Q226, Q241-Q245, W59): legs
-# added here, after release A60's, so that the line numbers cited above stay valid; each runs as the legs of its kind above
+section "the CDJ's audible pause (test player 6g, FINDINGS Addendum 90)"
 cd player
-chk "the CDJ's audible pause in the deck (test player 6g, FINDINGS Addendum 90 §1; DECISIONS Q226, Q241, Q243-Q245, W59: the CDJ-2000NXS2's own rule, measured in its emulator and read in its code, work/cdj_pause/REPORT.md and CODE_CHECK.md outside the tree; tests/pause_test.c, src/mdj_deck.h's mdj_stut_*, 59 checks since its fix round, FINDINGS Addendum 90 §11, DECISIONS Q248, Q249, work/cdj_pause/MORE.md and MANUAL.md outside the tree; 46 before), on the host and under ASan+UBSan with leak checks, the same output: [1] PAUSE in CDJ mode at P: exactly 908 frames of zero, then the track's [P - 7644, P) bit for bit, 20 passes back to back (hard seams, unity gain), the clock, the heard and the shown position at P; [2] PLAY while looping: 12 frames of zero, then the track from P; [3] CUE in pause while looping, held 2 s: the last value held and faded over 15 frames by 1 - (3t^2 - 2t^3), t = k/16, to the integer, then silent on the cue point at P, no preview (Q248), nothing at its release; a SEARCH tap there: the loop at once, P unchanged (Q249; it moved P a half frame before); CUE while looping with P on the cue: the same; CUE held on the cue point: the preview from it at once, bit for bit; its release: the preview's last frame faded, silence; PLAY during the hold plays on; [4] a back cue: the fade, then silence (no loop); a load silent; VINYL mode's back cue a hard cut as before; [5] SEARCH while looping: forward the running pass plays on to the new P, back past the read head it ends at once, the next pass from the new P less the slice; held, the 4x scan, the stutter at its end; [6] the jog in CDJ mode: P in whole half-frame steps at the frame search's scale (384 counts: 27 steps), under a step nothing, the remainder kept; on a cue point (a load, CUE in pause, a back cue, a CUE preview's end) seven turns, a nudge to three turns, slow and fast, both ways, the top touched: every frame zero, neither P nor the cue moved (Q249, MORE.md §1; before, a turn of a step started the loop); a SEARCH tap there, then the jog moves P as in pause; REV the other way; [7] VINYL on while looping: zero at once; off while paused: 1300 frames of zero (29.5 ms: the CDJ's blip as silence, MORE.md §4; 908 before), then the loop from its start; VINYL mode silent in pause and its frame search heard as before; a SEARCH tap on a VINYL deck standing on its cue point steps it and pauses it the CDJ's way: VINYL off, the zero, then the loop at the step's P; [8] the slice's part before the track's start silent (Q244); [9] a 48 kHz track: 8320 source frames (13/75 s) every 7644 output frames; [10] +8.9 % and -8.9 %: a pass every 7644 / s output frames (7019.25, 8390.82, within 0.6), each from P less the slice, the fader moved while paused taking effect; [11] MASTER TEMPO at +8.9 %: the cut where the listener is, every frame from the slice, a pass every 7019 frames within 3 % (not sample-exact, as the CDJ's), the source read at 1.0 inside the stretcher's segments (the pitch kept), the heard and shown position P, PLAY from P at once; [12] the track's end silent, a beat jump while looping starts the next pass at once, a hot cue plays at once, REV keeps the slice forwards; [13] the decoded window (src/mdj_pcm.h on WAVs it writes) at 44.1, 48, 96 and 192 kHz: [P - 13/75 s, P) kept behind the paused playhead through 3 s of stutter with the window's oldest frames given up, nothing missed, the output bit for bit the same deck's on the whole track in RAM; a far jump and a pause at once: the slice not decoded yet zero, no underrun, no seek asked, then whole; [14] (its fix round, MORE.md §2) a fast jog forward while looping, a turn in 0.2 s and five in 1 s (9x): P where the counts put it, every frame a copy of the track's read forwards at normal speed, no seam but a jump of 40 blocks (294 frames each) at a block's start 60 or more behind P, and new passes from P less the slice; no block begun 60 or more behind P without a jump; the jog stopped, it plays on to P within 60 blocks and loops; a slow one (0.45x) and a fast one back never jump, each pass from the moving P less the slice; a 48 kHz track's blocks 320 source frames, its jumps 12,800" "rm -rf '$W/pz1' '$W/pz2' '$W/pzmad' && mkdir -p '$W/pz1' '$W/pz2' '$W/pzmad' && gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/pause_test' tests/pause_test.c $MAD -lm && '$W/pause_test' '$W/pz1' > '$W/pz.txt' && grep -qx 'PASSED: 0 failure(s) (59 checks)' '$W/pz.txt' && [ \$(grep -c '^  ok' '$W/pz.txt') = 59 ] && ! grep -q 'FAIL' '$W/pz.txt' && for f in $MAD; do gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/pzmad/'\$(basename \$f .c).o || exit 1; done && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/pause_san' tests/pause_test.c '$W'/pzmad/*.o -lm && ASAN_OPTIONS=detect_leaks=1 '$W/pause_san' '$W/pz2' > '$W/pz_san.txt' 2> '$W/pz_san.err' && cmp -s '$W/pz.txt' '$W/pz_san.txt' && ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/pz_san.err'"
-chk "pause_test as a 32-bit binary passes, its output the host's (test player 6g, FINDINGS Addendum 90 §1)" "rm -rf '$W/pz3' && mkdir -p '$W/pz3' && $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/pause32' tests/pause_test.c $MAD && '$W/pause32' '$W/pz3' > '$W/pz32.txt' && cmp -s '$W/pz.txt' '$W/pz32.txt'"
+chk pause.host "pause_test, host and ASan+UBSan: the CDJ's audible pause in the deck" \
+  "rm -rf '$W/pz1' '$W/pz2' '$W/pzmad' &&
+   mkdir -p '$W/pz1' '$W/pz2' '$W/pzmad' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/pause_test' tests/pause_test.c $MAD -lm &&
+   '$W/pause_test' '$W/pz1' > '$W/pz.txt' &&
+   grep -qx 'PASSED: 0 failure(s) (59 checks)' '$W/pz.txt' &&
+   [ \$(grep -c '^  ok' '$W/pz.txt') = 59 ] &&
+   ! grep -q 'FAIL' '$W/pz.txt' &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/pzmad/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/pause_san' tests/pause_test.c '$W'/pzmad/*.o -lm &&
+   ASAN_OPTIONS=detect_leaks=1 '$W/pause_san' '$W/pz2' > '$W/pz_san.txt' 2> '$W/pz_san.err' &&
+   cmp -s '$W/pz.txt' '$W/pz_san.txt' &&
+   ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/pz_san.err'"
+chk pause.x32 "pause_test as a 32-bit binary" \
+  "rm -rf '$W/pz3' &&
+   mkdir -p '$W/pz3' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/pause32' tests/pause_test.c $MAD &&
+   '$W/pause32' '$W/pz3' > '$W/pz32.txt' &&
+   cmp -s '$W/pz.txt' '$W/pz32.txt'"
 if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 pause_test passes as compiled for the unit (a static ARM EABI binary under qemu-arm), its output the host's (test player 6g, FINDINGS Addendum 90 §1)" "rm -rf '$W/pz4' && mkdir -p '$W/pz4' && $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/pause_test.armv5' tests/pause_test.c $MAD src/atomics_mt.c && file '$W/arm/pause_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/pause_test.armv5' '$W/pz4' > '$W/pz_arm.txt' && cmp -s '$W/pz.txt' '$W/pz_arm.txt'"
-else need "ARMv5 pause_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the CDJ's audible pause through the player (test player 6g, FINDINGS Addendum 90 §1; tests/testdata/sim_pause.txt + tests/pause_check.py, its ramp tracks at 44.1 and 48 kHz, --unit 0x0d, MDJ_SIM_TRACE=1), from the host, ASan+UBSan and 32-bit builds, their audio the same: at 44.1 kHz its 17 checks against the CDJ's numbers (12 before its fix round, FINDINGS Addendum 90 §11) (PAUSE: 908 frames of zero, then [P - 7644, P) bit for bit, ten passes and more, hard seams; PLAY while looping: 12 frames of zero, then P; PAUSE again; CUE in pause, held 200 ms: the last frame out faded over 15 frames by 1 - smoothstep, then silence while held, the cue at P, no preview (Q248); its release: nothing, silence on the cue point; SEARCH tapped there: the loop at once, P unchanged (Q249; P + 294 before); the jog's 384 counts: P + 27 steps, the running pass on to it, then the new slice; VINYL: zero; CDJ mode again: 1300 frames of zero (908 before), then the loop; +9 % while paused: a pass every 7644 / 1.09 frames within 0.6, each from P less the slice; PLAY: 12 frames of zero, then P; a back cue: faded, silence on the cue point; there a JOG and a PUSH of a turn in 0.2 s through the 1 ms reader ignored, silent, P unchanged; CUE held there: the preview from it at once; its release: faded, silence; a SEARCH tap there: the loop at once, P unchanged; a PUSH of a turn in 0.2 s while looping: P 270 steps on, no seam but +1, a jump of 40 blocks or a new pass from P less the slice, at least 3 jumps, the final P reached within 60 blocks after the push, then whole passes), at 48 kHz its 3 (908 frames of zero, then a pass every 7644 output frames, 8320 of the track's, every frame from [P - 8320, P]; PLAY: 12 frames of zero, then P); since its second fix round (its fresh check's L1, DECISIONS Q244, FINDINGS Addendum 90 §12) the state a load leaves by AUTO CUE: on (the settings' default; tests/testdata/sim_pause_load.txt), the deck on the cue AUTO CUE placed, a JOG ignored, a SEARCH tap leaving P (2 checks); off (--settings auto_cue=0, a fresh file each run: the sim writes it back), since test player 6h (DECISIONS Q253, FINDINGS Addendum 91 §3; tests/testdata/sim_pause_loadoff.txt; before, sim_pause_load.txt's 4 checks) as the CDJ: the load onto the empty deck playing at once from the track's start, its line; PAUSE; the ramp loaded again onto the paused deck: paused where the load left it, silent up to the JOG (6g's fresh look's L-c); the JOG moving P 27 half-frame steps and the loop following, a SEARCH tap a step, CUE setting the cue at P with the fade and silence, no preview, its release nothing; the ramp loaded onto the deck standing on that cue: playing at once from the track's start, its line (8 checks); every output bit-identical across the three builds" "rm -rf '$W/ps' && mkdir -p '$W/ps' && python3 -I tests/pause_check.py --make '$W/ps' > /dev/null && for b in mdj_player player_san player32; do for r in 44 48; do MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/ps/'\$b\$r.raw tests/testdata/sim_pause.txt --shots '$W/ps' --unit 0x0d --track '$W/ps/p'\$r.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps/'\$b\$r.log 2>&1 || exit 1; done; python3 -I tests/pause_check.py '$W/ps/'\$b'44.log' '$W/ps/'\$b'44.raw' tests/testdata/sim_pause.txt > '$W/ps/'\$b'44.chk' && grep -qx 'PASSED: 17 checks' '$W/ps/'\$b'44.chk' && python3 -I tests/pause_check.py '$W/ps/'\$b'48.log' '$W/ps/'\$b'48.raw' tests/testdata/sim_pause.txt --48 > '$W/ps/'\$b'48.chk' && grep -qx 'PASSED: 3 checks' '$W/ps/'\$b'48.chk' && MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/ps/'\$b'lon.raw' tests/testdata/sim_pause_load.txt --shots '$W/ps' --unit 0x0d --track '$W/ps/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps/'\$b'lon.log' 2>&1 && python3 -I tests/pause_check.py '$W/ps/'\$b'lon.log' '$W/ps/'\$b'lon.raw' tests/testdata/sim_pause_load.txt --load on > '$W/ps/'\$b'lon.chk' && grep -qx 'PASSED: 2 checks' '$W/ps/'\$b'lon.chk' && printf 'auto_cue=0\n' > '$W/ps/'\$b'acoff.txt' && MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/ps/'\$b'loff.raw' tests/testdata/sim_pause_loadoff.txt --shots '$W/ps' --unit 0x0d --settings '$W/ps/'\$b'acoff.txt' --track '$W/ps/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps/'\$b'loff.log' 2>&1 && python3 -I tests/pause_check.py '$W/ps/'\$b'loff.log' '$W/ps/'\$b'loff.raw' tests/testdata/sim_pause_loadoff.txt --load off > '$W/ps/'\$b'loff.chk' && grep -qx 'PASSED: 8 checks' '$W/ps/'\$b'loff.chk' || exit 1; done && for r in 44 48 lon loff; do cmp '$W/ps/mdj_player'\$r.raw '$W/ps/player_san'\$r.raw && cmp '$W/ps/mdj_player'\$r.raw '$W/ps/player32'\$r.raw || exit 1; done"
+  chk pause.arm "pause_test as compiled for the unit" \
+    "rm -rf '$W/pz4' &&
+     mkdir -p '$W/pz4' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/pause_test.armv5' tests/pause_test.c $MAD src/atomics_mt.c &&
+     file '$W/arm/pause_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/pause_test.armv5' '$W/pz4' > '$W/pz_arm.txt' &&
+     cmp -s '$W/pz.txt' '$W/pz_arm.txt'"
+else need "pause.arm: ARMv5 pause_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk pause.sim "the CDJ's audible pause through the player, in three builds" \
+  "rm -rf '$W/ps' &&
+   mkdir -p '$W/ps' &&
+   python3 -I tests/pause_check.py --make '$W/ps' > /dev/null &&
+   for b in mdj_player player_san player32; do
+     for r in 44 48; do
+       MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/ps/'\$b\$r.raw tests/testdata/sim_pause.txt --shots '$W/ps' --unit 0x0d --track '$W/ps/p'\$r.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps/'\$b\$r.log 2>&1 ||
+       exit 1;
+     done;
+     python3 -I tests/pause_check.py '$W/ps/'\$b'44.log' '$W/ps/'\$b'44.raw' tests/testdata/sim_pause.txt > '$W/ps/'\$b'44.chk' &&
+     grep -qx 'PASSED: 17 checks' '$W/ps/'\$b'44.chk' &&
+     python3 -I tests/pause_check.py '$W/ps/'\$b'48.log' '$W/ps/'\$b'48.raw' tests/testdata/sim_pause.txt --48 > '$W/ps/'\$b'48.chk' &&
+     grep -qx 'PASSED: 3 checks' '$W/ps/'\$b'48.chk' &&
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/ps/'\$b'lon.raw' tests/testdata/sim_pause_load.txt --shots '$W/ps' --unit 0x0d --track '$W/ps/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps/'\$b'lon.log' 2>&1 &&
+     python3 -I tests/pause_check.py '$W/ps/'\$b'lon.log' '$W/ps/'\$b'lon.raw' tests/testdata/sim_pause_load.txt --load on > '$W/ps/'\$b'lon.chk' &&
+     grep -qx 'PASSED: 2 checks' '$W/ps/'\$b'lon.chk' &&
+     printf 'auto_cue=0\n' > '$W/ps/'\$b'acoff.txt' &&
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/ps/'\$b'loff.raw' tests/testdata/sim_pause_loadoff.txt --shots '$W/ps' --unit 0x0d --settings '$W/ps/'\$b'acoff.txt' --track '$W/ps/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps/'\$b'loff.log' 2>&1 &&
+     python3 -I tests/pause_check.py '$W/ps/'\$b'loff.log' '$W/ps/'\$b'loff.raw' tests/testdata/sim_pause_loadoff.txt --load off > '$W/ps/'\$b'loff.chk' &&
+     grep -qx 'PASSED: 8 checks' '$W/ps/'\$b'loff.chk' ||
+     exit 1;
+   done &&
+   for r in 44 48 lon loff; do
+     cmp '$W/ps/mdj_player'\$r.raw '$W/ps/player_san'\$r.raw &&
+     cmp '$W/ps/mdj_player'\$r.raw '$W/ps/player32'\$r.raw ||
+     exit 1;
+   done"
 if [ $QEMU_OK = 1 ]; then
-  chk "the CDJ's audible pause through the player as compiled for the unit (test player 6g, FINDINGS Addendum 90 §1; the image's player under qemu-arm): pause_check.py passes on sim_pause.txt at 44.1 kHz (17 checks since its fix round, 12 before) and 48 kHz (3), the audio the host build's frame for frame; since its second fix round (FINDINGS Addendum 90 §12) sim_pause_load.txt with AUTO CUE on (2 checks) and, since test player 6h (DECISIONS Q253, FINDINGS Addendum 91 §3), sim_pause_loadoff.txt with it off (8 checks; before, sim_pause_load.txt's 4), each the host build's frame for frame" "rm -rf '$W/ps4' && mkdir -p '$W/ps4' && python3 -I tests/pause_check.py --make '$W/ps4' > /dev/null && for r in 44 48; do MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ps4/a'\$r.raw tests/testdata/sim_pause.txt --shots '$W/ps4' --unit 0x0d --track '$W/ps4/p'\$r.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps4/a'\$r.log 2>&1 || exit 1; done && python3 -I tests/pause_check.py '$W/ps4/a44.log' '$W/ps4/a44.raw' tests/testdata/sim_pause.txt | grep -qx 'PASSED: 17 checks' && python3 -I tests/pause_check.py '$W/ps4/a48.log' '$W/ps4/a48.raw' tests/testdata/sim_pause.txt --48 | grep -qx 'PASSED: 3 checks' && cmp '$W/ps4/a44.raw' '$W/ps/mdj_player44.raw' && cmp '$W/ps4/a48.raw' '$W/ps/mdj_player48.raw' && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ps4/alon.raw' tests/testdata/sim_pause_load.txt --shots '$W/ps4' --unit 0x0d --track '$W/ps4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps4/alon.log' 2>&1 && python3 -I tests/pause_check.py '$W/ps4/alon.log' '$W/ps4/alon.raw' tests/testdata/sim_pause_load.txt --load on | grep -qx 'PASSED: 2 checks' && printf 'auto_cue=0\n' > '$W/ps4/acoff.txt' && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ps4/aloff.raw' tests/testdata/sim_pause_loadoff.txt --shots '$W/ps4' --unit 0x0d --settings '$W/ps4/acoff.txt' --track '$W/ps4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps4/aloff.log' 2>&1 && python3 -I tests/pause_check.py '$W/ps4/aloff.log' '$W/ps4/aloff.raw' tests/testdata/sim_pause_loadoff.txt --load off | grep -qx 'PASSED: 8 checks' && cmp '$W/ps4/alon.raw' '$W/ps/mdj_playerlon.raw' && cmp '$W/ps4/aloff.raw' '$W/ps/mdj_playerloff.raw'"
-else need "the CDJ's audible pause through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "PLAY with SYNC onto a loop the deck stands on (test player 6g, FINDINGS Addendum 90 §4; DECISIONS Q199's fourth item; test player 4's check, its low 2; tests/transport_test.c [8], 8 checks, the host's run above; the ASan+UBSan, 32-bit and ARMv5 runs pass it whole): RELOOP on a paused deck, PLAY, PLAY in phase 0.3 beat before the in-point: played on frame for frame into the loop and round it, in phase (the render pulled it onto the in-point, 6202 frames, out of phase by the move); a memory loop's CALL the same (0.4 beat before); moved into the loop: inside as before, nothing waits; 1.5 beats before (no phase move goes so far): the render's rule as before; the wait armed by the in-phase seek" "sed -n '/^\[8\]/,/^TRANSPORT TEST/p' '$W/transport_test.out' > '$W/tt8.txt'; [ \$(grep -c '^  ok' '$W/tt8.txt') = 8 ] && ! grep -q 'FAIL' '$W/tt8.txt'"
-chk "REV with keylock: the heard position (test player 6g, FINDINGS Addendum 90 §5; DECISIONS Q200's second item; test player 5.1's check, its low 5: up to 175 ms off; tests/deck_test.c [24], 7 checks since its fix round, 6 before, the host's run above; the ASan+UBSan, 32-bit and ARMv5 runs pass it whole): 2 ms clicks played backwards with MASTER TEMPO at +6 % (44.1 and 96 kHz) and with KEY SHIFT +3 at +6 %, each heard where mdj_deck_heard_pos (BEAT SYNC's, the output clock's, Pro DJ Link's) said the deck was within 3 ms of the same deck played forwards, worst 25 ms; since its fix round (its independent check's L5: the fold had no test) a 1 s loop played backwards with MASTER TEMPO at +6 %: the heard position inside the loop at every 64-frame period, folded where the clock has wrapped to the out-point before the ear, a click 3 ms after the in-point heard on each pass within 25 ms of where it said" "sed -n '/^\[24\]/,/^\$/p' '$W/dall.txt' > '$W/d24.txt'; [ \$(grep -c '^  ok' '$W/d24.txt') = 7 ] && ! grep -q 'FAIL' '$W/d24.txt'"
-chk "the 1 ms reader reads first, and the nudge goes on through a key's wait (test player 6g, FINDINGS Addendum 90 §3, §7; DECISIONS Q200's fourth item, 6a's check, its follow-up's low 3; Q199's third item, 6b's check, its low 1; tests/reader_test.c [11] and [14], the host's, 32-bit and ARMv5 runs above): held 60 ms right after a step, the lock finds the reader with the record of its next period read and kept, none skipped (Q157's probe first read nothing then), in the reader's first period of the hold as its own clock readings count them (in every build: a count, not a timed gap); waits of 70, 93 and 35 ms during a push at 180 degrees a second leave the deck's nudge the same as without the wait at every read of the 100 ms after it, never 0 (the summed feed's 0 there printed beside it)" "for f in reader reader32 \$([ $QEMU_OK = 1 ] && echo reader_arm); do grep -q '^  ok   another thread holding the deck lock 60 ms, each hold begun right after a step: in each of five the reader read the device at its next period' '$W/'\$f.txt && grep -q '^  ok   ... each hold.s read taken within a period of its start: in the reader.s first period of the hold' '$W/'\$f.txt && [ \$(sed -n '/^\[14\]/,/^PASSED/p' '$W/'\$f.txt | grep -c '^  ok   a [0-9]* ms wait at ') = 3 ] || exit 1; done"
-chk "the phantom first beat (test player 6g, FINDINGS Addendum 90 §6; DECISIONS Q200's third item; Addendum 75 §17; tests/testdata/sim_beat0.txt + tests/beat0_check.py, the synthetic track with its grid 200 ms later, MDJ_SIM_TRACE=1), from the host, ASan+UBSan and 32-bit builds: played from frame 1, jumped back to the start while playing, and a 1-beat loop from frame 1: no beat numbered 0 or below sent (frame 0 is no beat there), the first beat after the PLAY and the jump beat 1 at frame 8820, the loop's four and more each beat 1; since its fix round (its independent check's L5: the other walk, app_pl_after, had no test) a JITTER of 6.5 ms on the last pass before the loop's first beat: both walks find the beat after it as the loop's first again (frame 8820, not frame 0), so the pending beat is judged and dropped as superseded, not sent (5 checks; 4 before)" "rm -rf '$W/b0' && mkdir -p '$W/b0' && python3 -I tests/beat0_check.py --make tests/testdata/synth_caseD.DAT '$W/b0/b0.DAT' > /dev/null && for b in mdj_player player_san player32; do MDJ_SIM_TRACE=1 '$W/'\$b --sim /dev/null tests/testdata/sim_beat0.txt --shots '$W/b0' --track tests/testdata/synth_caseD_lame.mp3 '$W/b0/b0.DAT' tests/testdata/synth_caseD.EXT > '$W/b0/'\$b.log 2>&1 && python3 -I tests/beat0_check.py '$W/b0/'\$b.log | grep -qx 'PASSED: 5 checks' || exit 1; done"
+  chk pause.sim_arm "the CDJ's audible pause through the image's player" \
+    "rm -rf '$W/ps4' &&
+     mkdir -p '$W/ps4' &&
+     python3 -I tests/pause_check.py --make '$W/ps4' > /dev/null &&
+     for r in 44 48; do
+       MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ps4/a'\$r.raw tests/testdata/sim_pause.txt --shots '$W/ps4' --unit 0x0d --track '$W/ps4/p'\$r.wav tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps4/a'\$r.log 2>&1 ||
+       exit 1;
+     done &&
+     python3 -I tests/pause_check.py '$W/ps4/a44.log' '$W/ps4/a44.raw' tests/testdata/sim_pause.txt | kept | grep -qx 'PASSED: 17 checks' &&
+     python3 -I tests/pause_check.py '$W/ps4/a48.log' '$W/ps4/a48.raw' tests/testdata/sim_pause.txt --48 | kept | grep -qx 'PASSED: 3 checks' &&
+     cmp '$W/ps4/a44.raw' '$W/ps/mdj_player44.raw' &&
+     cmp '$W/ps4/a48.raw' '$W/ps/mdj_player48.raw' &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ps4/alon.raw' tests/testdata/sim_pause_load.txt --shots '$W/ps4' --unit 0x0d --track '$W/ps4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps4/alon.log' 2>&1 &&
+     python3 -I tests/pause_check.py '$W/ps4/alon.log' '$W/ps4/alon.raw' tests/testdata/sim_pause_load.txt --load on | kept | grep -qx 'PASSED: 2 checks' &&
+     printf 'auto_cue=0\n' > '$W/ps4/acoff.txt' &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ps4/aloff.raw' tests/testdata/sim_pause_loadoff.txt --shots '$W/ps4' --unit 0x0d --settings '$W/ps4/acoff.txt' --track '$W/ps4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/ps4/aloff.log' 2>&1 &&
+     python3 -I tests/pause_check.py '$W/ps4/aloff.log' '$W/ps4/aloff.raw' tests/testdata/sim_pause_loadoff.txt --load off | kept | grep -qx 'PASSED: 8 checks' &&
+     cmp '$W/ps4/alon.raw' '$W/ps/mdj_playerlon.raw' &&
+     cmp '$W/ps4/aloff.raw' '$W/ps/mdj_playerloff.raw'"
+else need "pause.sim_arm: the CDJ's audible pause through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk transport.play_on_loop "transport_test: PLAY with SYNC onto a loop the deck stands on" \
+  "sed -n '/^\[8\]/,/^TRANSPORT TEST/p' '$W/transport_test.out' > '$W/tt8.txt';
+   [ \$(grep -c '^  ok' '$W/tt8.txt') = 8 ] &&
+   ! grep -q 'FAIL' '$W/tt8.txt'"
+chk deck.rev_heard "deck_test: REV with keylock, the heard position" \
+  "sed -n '/^\[24\]/,/^\$/p' '$W/dall.txt' > '$W/d24.txt';
+   [ \$(grep -c '^  ok' '$W/d24.txt') = 7 ] &&
+   ! grep -q 'FAIL' '$W/d24.txt'"
+chk reader.reads_first "reader_test: the reader reads first, and the nudge goes on through a key's wait" \
+  "for f in reader reader32 \$([ $QEMU_OK = 1 ] && echo reader_arm); do
+     grep -q '^  ok   another thread holding the deck lock 60 ms, each hold begun right after a step: in each of five the reader read the device at its next period' '$W/'\$f.txt &&
+     grep -q '^  ok   ... each hold.s read taken within a period of its start: in the reader.s first period of the hold' '$W/'\$f.txt &&
+     [ \$(sed -n '/^\[14\]/,/^PASSED/p' '$W/'\$f.txt | grep -c '^  ok   a [0-9]* ms wait at ') = 3 ] ||
+     exit 1;
+   done"
+chk beat0.sim "the phantom first beat, in three builds" \
+  "rm -rf '$W/b0' &&
+   mkdir -p '$W/b0' &&
+   python3 -I tests/beat0_check.py --make tests/testdata/synth_caseD.DAT '$W/b0/b0.DAT' > /dev/null &&
+   for b in mdj_player player_san player32; do
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim /dev/null tests/testdata/sim_beat0.txt --shots '$W/b0' --track tests/testdata/synth_caseD_lame.mp3 '$W/b0/b0.DAT' tests/testdata/synth_caseD.EXT > '$W/b0/'\$b.log 2>&1 &&
+     python3 -I tests/beat0_check.py '$W/b0/'\$b.log | kept | grep -qx 'PASSED: 5 checks' ||
+     exit 1;
+   done"
 if [ $QEMU_OK = 1 ]; then
-  chk "the phantom first beat through the player as compiled for the unit (test player 6g, FINDINGS Addendum 90 §6; the image's player under qemu-arm): beat0_check.py passes on sim_beat0.txt (5 checks since its fix round, 4 before)" "rm -rf '$W/b04' && mkdir -p '$W/b04' && python3 -I tests/beat0_check.py --make tests/testdata/synth_caseD.DAT '$W/b04/b0.DAT' > /dev/null && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_beat0.txt --shots '$W/b04' --track tests/testdata/synth_caseD_lame.mp3 '$W/b04/b0.DAT' tests/testdata/synth_caseD.EXT > '$W/b04/log' 2>&1 && python3 -I tests/beat0_check.py '$W/b04/log' | grep -qx 'PASSED: 5 checks'"
-else need "the phantom first beat through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "the main loop's lines with the deck lock held (test player 6g, FINDINGS Addendum 90 §2; DECISIONS Q199's second item; release A59's second check, its low, Addendum 82 §23; tests/lockalloc_test.c [7] and its print hooks, the runs above): MASTER TEMPO on, the hot cue bank flipped, TEMPO RANGE's toast and MASTER TEMPO off, acted on with the lock held, their lines out in order, none printed with the lock held, none written from the shared buffer after it (a copy made under the lock); no stdio print with it held in [1]-[6] nor in the synthetic sessions, in the host, ASan+UBSan, 32-bit and ARMv5 builds" "for f in lockalloc.u lockalloc_san.u lockalloc32.u \$([ $QEMU_OK = 1 ] && echo lockalloc_arm.u); do [ \$(sed -n '/^\[7\]/,/^PASSED/p' '$W/'\$f.txt | grep -c '^  ok ') = 3 ] && grep -q '^  ok   ... none of them printed with the lock held (0 of ' '$W/'\$f.txt || exit 1; done && for s in sim_session sim_cues; do grep -q '^  ok   (test player 6g) no stdio print with the deck lock held: 0 of ' '$W/lockalloc.'\$s.txt || exit 1; done"
-chk "nothing allocated, freed or printed under the deck lock while the CDJ's pause loops (test player 6g, FINDINGS Addendum 90 §1, §2; SAFETY D5; tests/lockalloc_test.c --sim on sim_pause.txt, the 44.1 kHz ramp pause_check.py made above, --unit 0x0d): the session's PAUSEs, PLAYs, CUE, SEARCH, jog, VINYL and tempo steps (since its fix round also CUE held on the cue point and the 1 ms reader's PUSHes on the cue point and while looping, as the sim feeds them) rendered with the allocator and the prints counted per thread, the host's and the 32-bit build's lockalloc_test above: no allocator call and no stdio print with the lock held" "for b in lockalloc lockalloc32; do '$W/'\$b --sim /dev/null tests/testdata/sim_pause.txt --shots '$W/ps' --unit 0x0d --track '$W/ps/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/'\$b.pause.txt 2> '$W/'\$b.pause.err && grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.pause.txt && grep -q '^  ok   no allocator call under the deck lock (none)' '$W/'\$b.pause.txt && grep -q '^  ok   (test player 6g) no stdio print with the deck lock held: 0 of ' '$W/'\$b.pause.txt || exit 1; done"
+  chk beat0.sim_arm "the phantom first beat through the image's player" \
+    "rm -rf '$W/b04' &&
+     mkdir -p '$W/b04' &&
+     python3 -I tests/beat0_check.py --make tests/testdata/synth_caseD.DAT '$W/b04/b0.DAT' > /dev/null &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim /dev/null tests/testdata/sim_beat0.txt --shots '$W/b04' --track tests/testdata/synth_caseD_lame.mp3 '$W/b04/b0.DAT' tests/testdata/synth_caseD.EXT > '$W/b04/log' 2>&1 &&
+     python3 -I tests/beat0_check.py '$W/b04/log' | kept | grep -qx 'PASSED: 5 checks'"
+else need "beat0.sim_arm: the phantom first beat through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk lockalloc.lines "the main loop's lines are said with the deck lock let go" \
+  "for f in lockalloc.u lockalloc_san.u lockalloc32.u \$([ $QEMU_OK = 1 ] && echo lockalloc_arm.u); do
+     [ \$(sed -n '/^\[7\]/,/^\[8\]/p' '$W/'\$f.txt | grep -c '^  ok ') = 3 ] &&
+     grep -q '^  ok   ... none of them printed with the lock held (0 of ' '$W/'\$f.txt ||
+     exit 1;
+   done &&
+   for s in sim_session sim_cues; do
+     grep -q '^  ok   (test player 6g) no stdio print with the deck lock held: 0 of ' '$W/lockalloc.'\$s.txt ||
+     exit 1;
+   done"
+chk lockalloc.pause "nothing allocated or printed under the deck lock while the CDJ's pause loops" \
+  "for b in lockalloc lockalloc32; do
+     '$W/'\$b --sim /dev/null tests/testdata/sim_pause.txt --shots '$W/ps' --unit 0x0d --track '$W/ps/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/'\$b.pause.txt 2> '$W/'\$b.pause.err &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/'\$b.pause.txt &&
+     grep -q '^  ok   no allocator call under the deck lock (none)' '$W/'\$b.pause.txt &&
+     grep -q '^  ok   (test player 6g) no stdio print with the deck lock held: 0 of ' '$W/'\$b.pause.txt ||
+     exit 1;
+   done"
 cd "$ROOT"
-# the audible pause's cost on the ARM926 (test player 6g, FINDINGS Addendum 90 §1): cpu_bench keylock_deck's event 7, the deck paused in CDJ mode
-# after 1 s of play, its 13 CD frames over and over, against event 0, the deck playing at the same settings (§9's cpu_bench_sym.armv5, periodmax)
-if [ $QEMU_OK = 1 ] && [ -x "$W/cpu_bench_sym.armv5" ] && [ -x "$W/periodmax" ]; then
-  MK6=$(nm "$W/cpu_bench_sym.armv5" | awk '$3=="cpu_bench_mark"{print $1}')
-  kdk6(){ (cd player && qemu-arm-static -d exec,nochain,in_asm -D /dev/fd/3 "$W/cpu_bench_sym.armv5" keylock_deck "$@" 3>&1 >/dev/null 2>/dev/null | "$W/periodmax" "$MK6" | sed -n 's/^periods \([0-9]*\), largest \([0-9]*\) instructions (period [0-9]*), mean \([0-9]*\)$/\1 \2 \3/p'); }
-  read -r s0n s0l s0m <<< "$(kdk6 6 0 1 0)"; read -r s7n s7l s7m <<< "$(kdk6 6 0 1 7)"; read -r m0n m0l m0m <<< "$(kdk6 6 1 1 0)"; read -r m7n m7l m7m <<< "$(kdk6 6 1 1 7)"
-  KOK6=1; for v in "$s0m" "$s7l" "$s7m" "$m0m" "$m7l" "$m7m"; do case "$v" in ''|*[!0-9]*) KOK6=0 ;; esac; done
-  if [ $KOK6 = 1 ] && [ "$s0n" = 172 ] && [ "$s7n" = 172 ] && [ "$m0n" = 172 ] && [ "$m7n" = 172 ]; then
-    S0S=$((s0m*44100/256)); S7S=$((s7m*44100/256)); M0S=$((m0m*44100/256)); M7S=$((m7m*44100/256))
-    if [ $S7S -le $((S0S*105/100)) ] && [ $M7S -le $((M0S*105/100)) ] && [ "$m7l" -le 500000 ] && [ "$s7l" -le 200000 ] && [ $S7S -ge $((S0S/2)) ]; then
-      pass "the audible pause's cost on the ARM926 (test player 6g, FINDINGS Addendum 90 §1; cpu_bench keylock_deck 7, bench/periodmax.c, 256-frame periods, qemu-arm's exact counts): paused in CDJ mode at +6 % $S7S ARM instructions a second (playing there $S0S: at most 5 % more) and with MASTER TEMPO $M7S (playing $M0S: at most 5 % more), its largest period $s7l and $m7l (<= 0.2 M and 0.5 M); the stutter costs what playback costs (VINYL's silent pause: event 3's)"
-    else fail "the audible pause's cost on the ARM926: paused in CDJ mode at +6 % $S7S a second against $S0S playing (at most 5 % more), with MASTER TEMPO $M7S against $M0S, largest $s7l (<= 0.2 M) and $m7l (<= 0.5 M)"; fi
-  else fail "the audible pause's cost on the ARM926: cpu_bench keylock_deck gave no count (periods $s0n $s7n $m0n $m7n: wanted 172 each)"; fi
-else need "the audible pause's cost on the ARM926 (test player 6g): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
+if [ $QEMU_OK = 1 ]; then
+  # needs: cost.build cost.periods_build
+  chk cost.pause "the audible pause costs at most 5 % more than playing" \
+    "cost_pause"
+else need "cost.pause: the audible pause's cost on the ARM926 (test player 6g): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
 
-# test player 6g's second fix round (FINDINGS Addendum 90 §12; its fresh check's L5): a leg added here, after 6g's, so that the line
-# numbers cited above stay valid; it runs as the --ring leg (743)
+
 cd player
-chk "aulog_test whole under ThreadSanitizer (test player 6g's second fix round, its fresh check's L5, FINDINGS Addendum 90 §12): [1]-[5], its 24 checks (23 until test player 6h, whose main loop pass also runs its readers of the words the audio thread writes, app_out_lead and app_audio_step: FINDINGS Addendum 91 §4, 6g's fresh look's L-b: each of au_xrun_seq, au_periods_now and au_lat_frames plain again gives a report), the player's audio thread on the stand-in PCM against the main loop's own functions, the crash child and the refused SCHED_FIFO, race-free with NO suppression (run with the address space's randomisation off where the host's kernel needs it for TSan: setarch -R); 6g as built gave 27 reports here (24 in the deck lock's holder record, Addendum 90 §11 item 11), the fix round's first form 3 (the test's own setup, and the player's au_periods_want, a plain word the main loop and the audio thread share: relaxed atomics since)" "rm -rf '$W/au6' && mkdir -p '$W/au6' && gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=thread -o '$W/aulog_tsanw' tests/aulog_test.c $MAD -lpthread -lm && { SA=''; setarch \$(uname -m) -R true 2>/dev/null && SA=\"setarch \$(uname -m) -R\"; \$SA '$W/aulog_tsanw' '$W/au6' > '$W/au_tsanw.txt' 2> '$W/au_tsanw.err'; } && grep -qx 'PASSED: 0 failure(s)' '$W/au_tsanw.txt' && [ \$(grep -c '^  ok ' '$W/au_tsanw.txt') = 24 ] && ! grep -q ThreadSanitizer '$W/au_tsanw.err' '$W/au_tsanw.txt'"
+chk aulog.tsan "aulog_test whole, race-free under ThreadSanitizer" \
+  "rm -rf '$W/au6' &&
+   mkdir -p '$W/au6' &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=thread -o '$W/aulog_tsanw' tests/aulog_test.c $MAD -lpthread -lm &&
+   {
+     SA='';
+     setarch \$(uname -m) -R true 2>/dev/null &&
+     SA=\"setarch \$(uname -m) -R\";
+     \$SA '$W/aulog_tsanw' '$W/au6' > '$W/au_tsanw.txt' 2> '$W/au_tsanw.err';
+   } &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/au_tsanw.txt' &&
+   [ \$(grep -c '^  ok ' '$W/au_tsanw.txt') = 24 ] &&
+   ! grep -q ThreadSanitizer '$W/au_tsanw.err' '$W/au_tsanw.txt'"
 cd "$ROOT"
 
-# test player 6h (FINDINGS Addendum 91; DECISIONS Q251-Q253): its legs added here, after 6g's, so that the line numbers cited above stay valid
+section "CUE/LOOP CALL, the loop's dip (test player 6h, FINDINGS Addendum 91)"
 cd player
-chk "CUE/LOOP CALL and the loop-repeat dip in the deck (test player 6h, FINDINGS Addendum 91 §1, §2; DECISIONS Q251, Q252, W59: the CDJ-2000NXS2's own program as measured in its emulator, work/cdj_pause/CALL.md and LOOP.md outside the tree; tests/calldip_test.c, src/mdj_deck.h's mdj_mem_call and mdj_dip_*, 110 checks; 6h's check's L2, L3, L5, L8: 9 more; DECISIONS Q257: 7 more; release A61, FINDINGS Addendum 92, 6h's fresh look's L-B and L-D and a fault found with them: 7 more; A61's independent review, its L1, L2 and N1: 7 more; its fresh check, its M1, L1 and L2: 4 more; its second check, its M-a, L-a and L-b: 6 more, [27] rewritten; its third check, its L-1 to L-4 and the SLIP PAUSE exception: 14 more, [27] and [30] rewritten, [26] read before a render; release A62, FINDINGS Addendum 94, A61's final check, its L-1 to L-3: 10 more, [33] extended), on the host and under ASan+UBSan with leak checks, the same output: [1] CALL back while playing in CDJ mode: the sound cut hard (exact zero from the next frame), standing silent on the called point, now the cue point; PLAY: the track from it at once; a back cue returns there; [2] the stutter cut hard the same way; [3] standing on a cue: silent, one point a press, a stored loop's in-point armed among them, nothing past the ends; [4] on a called point the jog ignored, a SEARCH tap starts the stutter with P unchanged, CUE previews and its release fades back; [5] a stored loop: standing on its in-point, armed; PLAY loops at once with no fade-in; a back cue keeps it armed; CUE held previews it looping; [6] during loop playback CALL back halves and forward doubles the loop; in a preview or paused it calls; [7] VINYL mode with its brake and start set: a hard cut, PLAY from the called point at once, PLAY after a plain pause still ramping; a loop playing, PAUSE's brake under way: CALL calls (no halving); [8] hot cues unchanged, MASTER TEMPO cut hard; [9] a loop of 46,054 frames: its last 44 frames by S(j/44), the last an exact zero, the next pass's first 43 by S((i+1)/44), every pass out - in long, the 43 gains within 3e-5 of LOOP.md's measured table; [10] 4,096 frames and longer dip, every shorter loop joins hard, one of the CDJ's 26 measured lengths missed (its hand-set 3,846); [11] +8.9 % and -8.9 %: every output frame the level times S at its source position, 88 / s frames a dip, a pass every 46054 / s frames; [12] a 48 kHz track 48 frames a side; VINYL as CDJ mode; [13] MASTER TEMPO at 0 and +8.9 %: one dip a pass through the stretcher; [14] the first repeat after LOOP OUT past the end: the last frame held and faded over 43 frames, 2 zeros, the loop from in + 33 faded in; QUANTIZE's end behind the playhead: in + its part of the beat + 33; [15] a halving behind the playhead: 18 frames on by S(j/44) from j = 43 (the CDJ's pre-fade), the last of them held and faded over 87, 10 zeros, in + 69; the new end 43 frames ahead the same jump, 44 ahead none (the regular fade-out's whole curve); far ahead, doubling, a loop not made shorter: no jump; CALL back during loop playback the same halving; [16] no dip at LOOP IN, EXIT, PLAY from the in-point, RELOOP from outside, REV, the stutter (hard seams), a hot cue in a fade-in; [17] SLIP's return from a loop: held and faded over 43, 2 zeros, the track where it would have been, faded in; [18] a relocation (a hot cue) in a halving's pre-fade, its hold, its zeros or the fade-in after it: the track from the cue at once and on through the old landing (no stale fade-in); a hot loop right after LOOP OUT past the end: the regular repeat, no jump; [19] DECISIONS Q257: with QUANTIZE on and a beat grid a halving's jump (the same sound) lands in phase, where the wrap before 6h had the track when the fade-in begins: the check's probe1 case (a 4-beat AUTO LOOP, a 128 BPM grid, halved at its beat 3.26 by LOOP 1/2X, a smaller BEAT LOOP size and CALL back: 0.000 beat off a seamless timeline, as the output names its frames since release A61), the end 43 frames ahead, +6 % (the clock exactly there, the fade-in's first frame rendered before it is read since A61: 6h's fresh look's L-A); QUANTIZE off with the grid, and no grid: in + 69, the CDJ's measured; [20] (A61, L-B) a halving pressed while the old loop's own end dip runs: the pre-fade multiplied into it (LOOP.md: \"multiplied into a fade already running\"), zero from the old loop's last frame on, 10 and 30 frames before the old end frame for frame, and on the level track the output never rising from before the key to the fade-in (1 to 50 frames before the old end at tempo 0, 10 and 30 at +6 %); [21] (A61, L-D) the in-phase landing on a loop shorter than the jump's run-on (128 frames halved to 64, the clock run on to three lengths and 7): wrapped into the loop by the remainder, the loop on; QUANTIZE off: in + 69 taken into the loop the same way; [22] (A61) a loop too short to dip, the jump's fade-in running past its end (in phase and on in + 69): it ends at the wrap, every later pass bit for bit; [23] (A61's review, L1) PAUSE right after a halving in CDJ mode: the jump not finished dropped, PLAY: 12 zeros, then the track from P taken into the loop, bit for bit; with MASTER TEMPO at six playheads no dip after PLAY; a jump's fade-in still to end at the PAUSE, P moved back before its landing: dropped, the track bit for bit through the old landing; [24] (L2) VINYL with its start ramp: PAUSE during the start turns it into the brake and pauses the CDJ's way: VINYL off there gives 1300 zeros, then the stutter, and CUE there sets the cue and stands silent (Q248); [25] (N1) LOOP OUT on a paused deck with its end at P, then P moved back into the loop by SEARCH: the first repeat after PLAY the regular one; moved on past the end: LOOP OUT's jump as without the taps; [26] (the fresh check's M1, in A60 too) a back cue during VINYL's start or its brake ends the ramp, at once (before a render: the third check's round): the next PLAY starts at once; [27] (its L1; its second check's L-a and L-b; its third check's L-1 and L-3) a stopped deck keeps no VINYL start or brake: the track's end ends it in its render, during a 2 s start and during a 1 s brake (PLAY there starts the deck, its flag cleared as the main loop clears it; after a search back to 10 s PLAY plays there); PLAY at the end leaves none (the deck still: LOAD LOCK free); the safety net, PLAY before the next render drops a start or a brake a bare stop left and starts the deck; the app's USB stop during a brake as the bare store it was, renders, then PLAY; [28] (its L2) PAUSE in a start that began with stut_cue set (PLAY from SLIP PAUSE after a CUE preview): stut_cue cleared, a SEARCH tap in CDJ mode moves P; [29] (its second check's M-a, in A60 too) a let-go during a CUE preview starts VINYL's start, the preview's end ends it, PLAY starts at once (also with MASTER TEMPO); [30] (L-a; the third check's L-2, L-3, L-4) a backspin's coast at a back cue or CALL ends with the deck: the coast's end read before the next render starts nothing, PLAY plays (from the called point bit for bit); a coast checked on a stopped deck quits (also SLIP's scratch, with no return to the shadow, as the render quits it); the safety net on a called point plays bit for bit with no VINYL start; [31] (the third check's L-3: its P5, P6) a bare stop during VINYL's brake: the next render ends the brake, a hot cue plays on at full speed, CUE previews at full speed and PLAY after its release plays; [32] (L-4) a back cue, CALL or the preview's end during a coast, PLAY before the next render: PLAY plays (since A62 the coast read ended at the stop itself, before PLAY: PLAY's own quit would hide one kept); [33] SLIP PAUSE keeps its brake on the stopped deck (a hot cue pressed and let go in it, a bare stop in it): PLAY spins up from the speed the brake had; and only that brake (A62: A61's final check's L-1 and L-2): a VINYL start on the stopped deck in SLIP PAUSE ends at the next render (LOAD LOCK free, Pro DJ Link not moving; PLAY then starts from 0), and a slip hot cue held into the track's end (slipping, not SLIP PAUSE) during a start, or during the brake PAUSE makes of it, ends its ramp with the deck in that render; [34] (A62: its L-3) a stop that is no key handler during a coast (SLIP PAUSE's pad release, a loop left in SLIP PAUSE, the app's USB stop, the track's end in a render), PLAY before the next render: PLAY plays (it was taken as PAUSE); a hot cue or CUE there plays at full speed from its point (it followed the stale coast); on a playing deck the coast is left alone (a hot cue keeps it, PLAY pauses)" "gcc -O2 -std=gnu11 -fwrapv -Isrc -o '$W/calldip_test' tests/calldip_test.c -lm && '$W/calldip_test' > '$W/cdt.txt' && grep -qx 'PASSED: 0 failure(s) (110 checks)' '$W/cdt.txt' && [ \$(grep -c '^  ok' '$W/cdt.txt') = 110 ] && ! grep -q 'FAIL' '$W/cdt.txt' && gcc -O1 -g -std=gnu11 -fwrapv -Isrc -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/calldip_san' tests/calldip_test.c -lm && ASAN_OPTIONS=detect_leaks=1 '$W/calldip_san' > '$W/cdt_san.txt' 2> '$W/cdt_san.err' && cmp -s '$W/cdt.txt' '$W/cdt_san.txt' && ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/cdt_san.err'"
-chk "calldip_test as a 32-bit binary passes, its output the host's (test player 6h, FINDINGS Addendum 91 §1, §2)" "$X32 -Isrc -o '$W/calldip32' tests/calldip_test.c && '$W/calldip32' > '$W/cdt32.txt' && cmp -s '$W/cdt.txt' '$W/cdt32.txt'"
+chk calldip.host "calldip_test, host and ASan+UBSan: CUE/LOOP CALL and the loop's dip" \
+  "gcc -O2 -std=gnu11 -fwrapv -Isrc -o '$W/calldip_test' tests/calldip_test.c -lm &&
+   '$W/calldip_test' > '$W/cdt.txt' &&
+   grep -qx 'PASSED: 0 failure(s) (122 checks)' '$W/cdt.txt' &&
+   [ \$(grep -c '^  ok' '$W/cdt.txt') = 122 ] &&
+   ! grep -q 'FAIL' '$W/cdt.txt' &&
+   gcc -O1 -g -std=gnu11 -fwrapv -Isrc -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/calldip_san' tests/calldip_test.c -lm &&
+   ASAN_OPTIONS=detect_leaks=1 '$W/calldip_san' > '$W/cdt_san.txt' 2> '$W/cdt_san.err' &&
+   cmp -s '$W/cdt.txt' '$W/cdt_san.txt' &&
+   ! grep -q 'runtime error\|AddressSanitizer\|LeakSanitizer' '$W/cdt_san.err'"
+chk calldip.x32 "calldip_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/calldip32' tests/calldip_test.c &&
+   '$W/calldip32' > '$W/cdt32.txt' &&
+   cmp -s '$W/cdt.txt' '$W/cdt32.txt'"
 if [ $QEMU_OK = 1 ]; then
-  chk "ARMv5 calldip_test passes as compiled for the unit (a static ARM EABI binary under qemu-arm), its output the host's (test player 6h, FINDINGS Addendum 91 §1, §2)" "$ARM -Isrc -o '$W/arm/calldip_test.armv5' tests/calldip_test.c src/atomics_mt.c && file '$W/arm/calldip_test.armv5' | grep -q 'ARM.*statically linked' && qemu-arm-static '$W/arm/calldip_test.armv5' > '$W/cdt_arm.txt' && cmp -s '$W/cdt.txt' '$W/cdt_arm.txt'"
-else need "ARMv5 calldip_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "CUE/LOOP CALL and the loop-repeat dip through the player (test player 6h, FINDINGS Addendum 91 §1, §2; tests/testdata/sim_calldip.txt + tests/calldip_check.py on pause_check.py's 44.1 kHz ramp, --unit 0x0d, MDJ_SIM_TRACE=1), from the host, ASan+UBSan and 32-bit builds, their audio the same: its 10 checks: LOOP IN and OUT through the MDJ-900's panel, the playhead at the end: the first repeat the CDJ's jump (the last frame out held and faded over 43 frames, 2 zero frames, the loop from in + 33 faded in), then whole passes each with the dip (its last 44 frames by S(j/44), the last an exact zero, the next one's first 43 by S((i+1)/44)); MEM stores the loop and a cue; CALL back while playing: exact zero from its block on, standing on the memory cue, the cue point there; PLAY: the track from it at once; CALL back standing on it: the stored loop's in-point, silent, armed, the cue point moved; PLAY: the loop at once from its in-point, the dip at each repeat; a back cue keeps it armed; PLAY loops again; CALL back during loop playback past its half: LOOP 1/2X with the jump (18 frames on by S(j/44) from j = 43, the last of them held and faded over 87, 10 zeros, in + 69: QUANTIZE off in this session, DECISIONS Q257); CALL forward: 2X, no jump" "rm -rf '$W/cd' && mkdir -p '$W/cd' && python3 -I tests/pause_check.py --make '$W/cd' > /dev/null && for b in mdj_player player_san player32; do MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/cd/'\$b.raw tests/testdata/sim_calldip.txt --shots '$W/cd' --unit 0x0d --track '$W/cd/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cd/'\$b.log 2>&1 || exit 1; python3 -I tests/calldip_check.py '$W/cd/'\$b.log '$W/cd/'\$b.raw tests/testdata/sim_calldip.txt > '$W/cd/'\$b.chk && grep -qx 'PASSED: 10 checks' '$W/cd/'\$b.chk || exit 1; done && cmp '$W/cd/mdj_player.raw' '$W/cd/player_san.raw' && cmp '$W/cd/mdj_player.raw' '$W/cd/player32.raw'"
+  chk calldip.arm "calldip_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/calldip_test.armv5' tests/calldip_test.c src/atomics_mt.c &&
+     file '$W/arm/calldip_test.armv5' | grep -q 'ARM.*statically linked' &&
+     qemu-arm-static '$W/arm/calldip_test.armv5' > '$W/cdt_arm.txt' &&
+     cmp -s '$W/cdt.txt' '$W/cdt_arm.txt'"
+else need "calldip.arm: ARMv5 calldip_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk calldip.sim "CUE/LOOP CALL and the loop's dip through the player, in three builds" \
+  "rm -rf '$W/cd' &&
+   mkdir -p '$W/cd' &&
+   python3 -I tests/pause_check.py --make '$W/cd' > /dev/null &&
+   for b in mdj_player player_san player32; do
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/cd/'\$b.raw tests/testdata/sim_calldip.txt --shots '$W/cd' --unit 0x0d --track '$W/cd/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cd/'\$b.log 2>&1 ||
+     exit 1;
+     python3 -I tests/calldip_check.py '$W/cd/'\$b.log '$W/cd/'\$b.raw tests/testdata/sim_calldip.txt > '$W/cd/'\$b.chk &&
+     grep -qx 'PASSED: 10 checks' '$W/cd/'\$b.chk ||
+     exit 1;
+   done &&
+   cmp '$W/cd/mdj_player.raw' '$W/cd/player_san.raw' &&
+   cmp '$W/cd/mdj_player.raw' '$W/cd/player32.raw'"
 if [ $QEMU_OK = 1 ]; then
-  chk "CUE/LOOP CALL and the loop-repeat dip through the player as compiled for the unit (test player 6h, FINDINGS Addendum 91 §1, §2; the image's player under qemu-arm): calldip_check.py's 10 checks on sim_calldip.txt, the audio the host build's frame for frame" "rm -rf '$W/cd4' && mkdir -p '$W/cd4' && python3 -I tests/pause_check.py --make '$W/cd4' > /dev/null && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/cd4/a.raw' tests/testdata/sim_calldip.txt --shots '$W/cd4' --unit 0x0d --track '$W/cd4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cd4/a.log' 2>&1 && python3 -I tests/calldip_check.py '$W/cd4/a.log' '$W/cd4/a.raw' tests/testdata/sim_calldip.txt | grep -qx 'PASSED: 10 checks' && cmp '$W/cd4/a.raw' '$W/cd/mdj_player.raw'"
-else need "CUE/LOOP CALL and the loop-repeat dip through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
-chk "nothing allocated, freed or printed under the deck lock while CUE/LOOP CALL, the loop's dip and the loads without AUTO CUE run (test player 6h, FINDINGS Addendum 91; SAFETY D5; tests/lockalloc_test.c --sim on sim_calldip.txt and, with auto_cue=0, sim_pause_loadoff.txt, on pause_check.py's ramp, --unit 0x0d): the CALLs, the loop's jumps and repeats, the halving and the doubling, the loads onto an empty deck, a paused one and one standing on a cue rendered with the allocator and the prints counted per thread, the host's and the 32-bit build's lockalloc_test: no allocator call and no stdio print with the lock held" "rm -rf '$W/la6h' && mkdir -p '$W/la6h' && python3 -I tests/pause_check.py --make '$W/la6h' > /dev/null && for b in lockalloc lockalloc32; do '$W/'\$b --sim /dev/null tests/testdata/sim_calldip.txt --shots '$W/la6h' --unit 0x0d --track '$W/la6h/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/la6h/'\$b.cd.txt 2> '$W/la6h/'\$b.cd.err && printf 'auto_cue=0\n' > '$W/la6h/'\$b.ac.txt && '$W/'\$b --sim /dev/null tests/testdata/sim_pause_loadoff.txt --shots '$W/la6h' --unit 0x0d --settings '$W/la6h/'\$b.ac.txt --track '$W/la6h/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/la6h/'\$b.lo.txt 2> '$W/la6h/'\$b.lo.err || exit 1; for s in cd lo; do grep -qx 'PASSED: 0 failure(s)' '$W/la6h/'\$b.\$s.txt && grep -q '^  ok   no allocator call under the deck lock (none)' '$W/la6h/'\$b.\$s.txt && grep -q '^  ok   (test player 6g) no stdio print with the deck lock held: 0 of ' '$W/la6h/'\$b.\$s.txt || exit 1; done; done"
+  chk calldip.sim_arm "CUE/LOOP CALL and the loop's dip through the image's player" \
+    "rm -rf '$W/cd4' &&
+     mkdir -p '$W/cd4' &&
+     python3 -I tests/pause_check.py --make '$W/cd4' > /dev/null &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/cd4/a.raw' tests/testdata/sim_calldip.txt --shots '$W/cd4' --unit 0x0d --track '$W/cd4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/cd4/a.log' 2>&1 &&
+     python3 -I tests/calldip_check.py '$W/cd4/a.log' '$W/cd4/a.raw' tests/testdata/sim_calldip.txt | kept | grep -qx 'PASSED: 10 checks' &&
+     cmp '$W/cd4/a.raw' '$W/cd/mdj_player.raw'"
+else need "calldip.sim_arm: CUE/LOOP CALL and the loop-repeat dip through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk lockalloc.calls "nothing allocated or printed under the deck lock while CALL and the dip run" \
+  "rm -rf '$W/la6h' &&
+   mkdir -p '$W/la6h' &&
+   python3 -I tests/pause_check.py --make '$W/la6h' > /dev/null &&
+   for b in lockalloc lockalloc32; do
+     '$W/'\$b --sim /dev/null tests/testdata/sim_calldip.txt --shots '$W/la6h' --unit 0x0d --track '$W/la6h/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/la6h/'\$b.cd.txt 2> '$W/la6h/'\$b.cd.err &&
+     printf 'auto_cue=0\n' > '$W/la6h/'\$b.ac.txt &&
+     '$W/'\$b --sim /dev/null tests/testdata/sim_pause_loadoff.txt --shots '$W/la6h' --unit 0x0d --settings '$W/la6h/'\$b.ac.txt --track '$W/la6h/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/la6h/'\$b.lo.txt 2> '$W/la6h/'\$b.lo.err ||
+     exit 1;
+     for s in cd lo; do
+       grep -qx 'PASSED: 0 failure(s)' '$W/la6h/'\$b.\$s.txt &&
+       grep -q '^  ok   no allocator call under the deck lock (none)' '$W/la6h/'\$b.\$s.txt &&
+       grep -q '^  ok   (test player 6g) no stdio print with the deck lock held: 0 of ' '$W/la6h/'\$b.\$s.txt ||
+       exit 1;
+     done;
+   done"
 cd "$ROOT"
-# the loop dip's cost on the ARM926 (test player 6h, FINDINGS Addendum 91 §2): cpu_bench keylock_deck's event 8, a 0.1 s loop repeating with the dip,
-# against event 9, the same loop 4,000 frames long (under the dip's length: its hard join), at +6 % on the plain path and with MASTER TEMPO
-if [ $QEMU_OK = 1 ] && [ -x "$W/cpu_bench_sym.armv5" ] && [ -x "$W/periodmax" ]; then
-  MK8=$(nm "$W/cpu_bench_sym.armv5" | awk '$3=="cpu_bench_mark"{print $1}')
-  kdk8(){ (cd player && qemu-arm-static -d exec,nochain,in_asm -D /dev/fd/3 "$W/cpu_bench_sym.armv5" keylock_deck "$@" 3>&1 >/dev/null 2>/dev/null | "$W/periodmax" "$MK8" | sed -n 's/^periods \([0-9]*\), largest \([0-9]*\) instructions (period [0-9]*), mean \([0-9]*\)$/\1 \2 \3/p'); }
-  read -r p8n p8l p8m <<< "$(kdk8 6 0 1 8)"; read -r p9n p9l p9m <<< "$(kdk8 6 0 1 9)"; read -r t8n t8l t8m <<< "$(kdk8 6 1 1 8)"; read -r t9n t9l t9m <<< "$(kdk8 6 1 1 9)"
-  KOK8=1; for v in "$p8l" "$p8m" "$p9l" "$p9m" "$t8l" "$t8m" "$t9l" "$t9m"; do case "$v" in ''|*[!0-9]*) KOK8=0 ;; esac; done
-  if [ $KOK8 = 1 ] && [ "$p8n" = 172 ] && [ "$p9n" = 172 ] && [ "$t8n" = 172 ] && [ "$t9n" = 172 ]; then
-    if [ "$p8m" -ge $((p9m+300)) ] && [ "$p8m" -le $((p9m*102/100)) ] && [ "$t8m" -le $((t9m*102/100)) ] && [ "$p8l" -le $((p9l+20000)) ] && [ "$t8l" -le $((t9l+20000)) ]; then
-      pass "the loop-repeat dip's cost on the ARM926 (test player 6h, FINDINGS Addendum 91 §2; cpu_bench keylock_deck 8 and 9, bench/periodmax.c, 256-frame periods, qemu-arm's exact counts): a 0.1 s loop repeating with the dip at +6 % $p8m ARM instructions a period on average (its hard join, the 4,000-frame loop: $p9m; at least 300 more (the measure sees the dip: 6h's check, L7), at most 2 % more), with MASTER TEMPO $t8m ($t9m), the largest period $p8l and $t8l ($p9l and $t9l: at most 20,000 more)"
-    else fail "the loop-repeat dip's cost on the ARM926: at +6 % $p8m a period against the hard join's $p9m (at least 300 more, at most 2 % more), with MASTER TEMPO $t8m against $t9m (at most 2 % more), largest $p8l and $t8l against $p9l and $t9l (at most 20,000 more)"; fi
-  else fail "the loop-repeat dip's cost on the ARM926: cpu_bench keylock_deck gave no count (periods $p8n $p9n $t8n $t9n: wanted 172 each)"; fi
-else need "the loop-repeat dip's cost on the ARM926 (test player 6h): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
-chk "no sanitizer option of the caller's reaches a leg (test player 6h; 6g's fresh look, work/tp6g/patches/CHECK3_6G.md's L-c: an inherited TSAN_OPTIONS=report_bugs=0 let a racing build pass the ThreadSanitizer legs, an ASAN_OPTIONS exitcode=0 or log_path, an LSAN_OPTIONS or UBSAN_OPTIONS suppressions file could do the same): verify.sh unsets ASAN_OPTIONS, UBSAN_OPTIONS, TSAN_OPTIONS, LSAN_OPTIONS and MSAN_OPTIONS before its first leg, in its code (not a comment: 6h's check, L6), each leg a subshell of the run (a leg that wants an option sets its own), and none is set in this leg's subshell" "awk '{l=\$0; sub(/#.*/,\"\",l)} l~/(^|; )unset ASAN_OPTIONS UBSAN_OPTIONS TSAN_OPTIONS LSAN_OPTIONS MSAN_OPTIONS( |\$)/{if(!u)u=NR} /^chk /{if(!c)c=NR} END{exit !(u&&c&&u<c)}' '$ROOT/verify.sh' && [ -z \"\${ASAN_OPTIONS+x}\${UBSAN_OPTIONS+x}\${TSAN_OPTIONS+x}\${LSAN_OPTIONS+x}\${MSAN_OPTIONS+x}\" ]"
-# a halving's jump on the ARM926 (6h's check, its note: the hold without a division a frame; FINDINGS Addendum 91 §9): cpu_bench keylock_deck's
-# event 10, a 4,000-frame loop set every 0.4 s around the playhead and halved with its end 1,000 frames behind it (the jump), against event 11,
-# the same with the end 1,000 frames ahead (no jump), at tempo 0 (the plain copy path: the jump's cost stands out)
-if [ $QEMU_OK = 1 ] && [ -x "$W/cpu_bench_sym.armv5" ] && [ -x "$W/periodmax" ]; then
-  MK10=$(nm "$W/cpu_bench_sym.armv5" | awk '$3=="cpu_bench_mark"{print $1}')
-  kdk10(){ (cd player && qemu-arm-static -d exec,nochain,in_asm -D /dev/fd/3 "$W/cpu_bench_sym.armv5" keylock_deck "$@" 3>&1 >/dev/null 2>/dev/null | "$W/periodmax" "$MK10" | sed -n 's/^periods \([0-9]*\), largest \([0-9]*\) instructions (period [0-9]*), mean \([0-9]*\)$/\1 \2 \3/p'); }
-  read -r q10n q10l q10m <<< "$(kdk10 0 0 1 10)"; read -r q11n q11l q11m <<< "$(kdk10 0 0 1 11)"
-  KOK10=1; for v in "$q10l" "$q10m" "$q11l" "$q11m"; do case "$v" in ''|*[!0-9]*) KOK10=0 ;; esac; done
-  if [ $KOK10 = 1 ] && [ "$q10n" = 172 ] && [ "$q11n" = 172 ]; then
-    if [ "$q10l" -ge $((q11l+2000)) ] && [ "$q10l" -le $((q11l+20000)) ]; then
-      pass "a halving's jump on the ARM926 (6h's check, its note: no division a hold frame; FINDINGS Addendum 91 §9; cpu_bench keylock_deck 10 and 11, bench/periodmax.c, 256-frame periods, qemu-arm's exact counts): at tempo 0 the largest period with the jump (its pre-fade, the hold and fade over 87 frames, 10 zeros, the fade-in) $q10l ARM instructions, the control's (the same loops, no jump) $q11l: at least 2,000 more (the measure sees the jump), at most 20,000 more (a software division a hold frame costs about 30,000)"
-    else fail "a halving's jump on the ARM926: at tempo 0 the largest period with the jump $q10l against the control's $q11l (at least 2,000 more, at most 20,000 more)"; fi
-  else fail "a halving's jump on the ARM926: cpu_bench keylock_deck gave no count (periods $q10n $q11n: wanted 172 each)"; fi
-else need "a halving's jump on the ARM926 (6h's check): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
+if [ $QEMU_OK = 1 ]; then
+  # needs: cost.build cost.periods_build
+  chk cost.loop_dip "the loop's dip costs at most 2 % more than its hard join" \
+    "cost_loop_dip"
+else need "cost.loop_dip: the loop-repeat dip's cost on the ARM926 (test player 6h): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
+chk gate.no_sanitizer_options "no sanitizer option of the caller's reaches a check" \
+  "awk '{l=\$0; sub(/#.*/,\"\",l)} l~/(^|; )unset ASAN_OPTIONS UBSAN_OPTIONS TSAN_OPTIONS LSAN_OPTIONS MSAN_OPTIONS( |\$)/{if(!u)u=NR} /^chk /{if(!c)c=NR} END{exit !(u&&c&&u<c)}' '$ROOT/verify.sh' &&
+   [ -z \"\${ASAN_OPTIONS+x}\${UBSAN_OPTIONS+x}\${TSAN_OPTIONS+x}\${LSAN_OPTIONS+x}\${MSAN_OPTIONS+x}\" ]"
+if [ $QEMU_OK = 1 ]; then
+  # needs: cost.build cost.periods_build
+  chk cost.halving "a halving's jump costs its period at most 20,000 more" \
+    "cost_halving"
+else need "cost.halving: a halving's jump on the ARM926 (6h's check): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
 
-# release A61 (FINDINGS Addendum 92; DECISIONS Q258): its legs added here, after 6h's, so that the line numbers cited above stay valid; each runs as
-# the legs of its kind above (6h's fresh look, work/tp6h/patches/CHECK2_6H.md, its L-D: the in-phase landing of DECISIONS Q257 had no session through
-# the player and no cost leg)
+section "a loop halved with QUANTIZE on (releases A61 and A65, FINDINGS Addenda 92 and 107)"
 cd player
-chk "a halving's jump with QUANTIZE on and a beat grid through the player (release A61, FINDINGS Addendum 92; DECISIONS Q257's in-phase landing, 6h's fresh look's L-D; tests/testdata/sim_halveq.txt + tests/calldip_check.py --inphase on pause_check.py's 44.1 kHz ramp with the synthetic ANLZ's 128 BPM grid, --unit 0x0d, MDJ_SIM_TRACE=1), from the host, ASan+UBSan and 32-bit builds, their audio the same: its 3 checks: LOOP IN and OUT through the MDJ-900's panel with QUANTIZE on, a one-beat loop on the grid (within 1 % of 128 BPM's beat), its end ahead of the playhead: the track bit for bit to the end's dip, then whole passes with the dip; CALL back during loop playback past its half: LOOP 1/2X with the CDJ's jump (18 frames on by S(j/44) from j = 43, the last of them held and faded over 87, 10 zeros), the loop from in + (the playhead + 115 - in) mod the new length faded in, bit for bit to the new end's dip, then the regular repeat; the landing in phase (the first frame after the fade-in, as the ramp names it, where a seamless timeline has the track in the loop), not in + 69 (the CDJ's without a grid)" "rm -rf '$W/hq' && mkdir -p '$W/hq' && python3 -I tests/pause_check.py --make '$W/hq' > /dev/null && for b in mdj_player player_san player32; do MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/hq/'\$b.raw tests/testdata/sim_halveq.txt --shots '$W/hq' --unit 0x0d --track '$W/hq/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/hq/'\$b.log 2>&1 || exit 1; python3 -I tests/calldip_check.py --inphase '$W/hq/'\$b.log '$W/hq/'\$b.raw tests/testdata/sim_halveq.txt > '$W/hq/'\$b.chk && grep -qx 'PASSED: 3 checks' '$W/hq/'\$b.chk && [ \$(grep -c '^  ok ' '$W/hq/'\$b.chk) = 3 ] || exit 1; done && cmp '$W/hq/mdj_player.raw' '$W/hq/player_san.raw' && cmp '$W/hq/mdj_player.raw' '$W/hq/player32.raw'"
+chk halving.sim "a loop halved with QUANTIZE on plays its beat out, through the player, in three builds" \
+  "rm -rf '$W/hq' &&
+   mkdir -p '$W/hq' &&
+   python3 -I tests/pause_check.py --make '$W/hq' > /dev/null &&
+   for b in mdj_player player_san player32; do
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/hq/'\$b.raw tests/testdata/sim_halveq.txt --shots '$W/hq' --unit 0x0d --track '$W/hq/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/hq/'\$b.log 2>&1 ||
+     exit 1;
+     python3 -I tests/calldip_check.py --halved '$W/hq/'\$b.log '$W/hq/'\$b.raw tests/testdata/sim_halveq.txt > '$W/hq/'\$b.chk &&
+     grep -qx 'PASSED: 3 checks' '$W/hq/'\$b.chk &&
+     [ \$(grep -c '^  ok ' '$W/hq/'\$b.chk) = 3 ] ||
+     exit 1;
+   done &&
+   cmp '$W/hq/mdj_player.raw' '$W/hq/player_san.raw' &&
+   cmp '$W/hq/mdj_player.raw' '$W/hq/player32.raw'"
 if [ $QEMU_OK = 1 ]; then
-  chk "a halving's jump with QUANTIZE on and a beat grid through the player as compiled for the unit (release A61, FINDINGS Addendum 92; the image's player under qemu-arm): calldip_check.py --inphase's 3 checks on sim_halveq.txt, the audio the host build's frame for frame" "rm -rf '$W/hq4' && mkdir -p '$W/hq4' && python3 -I tests/pause_check.py --make '$W/hq4' > /dev/null && MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/hq4/a.raw' tests/testdata/sim_halveq.txt --shots '$W/hq4' --unit 0x0d --track '$W/hq4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/hq4/a.log' 2>&1 && python3 -I tests/calldip_check.py --inphase '$W/hq4/a.log' '$W/hq4/a.raw' tests/testdata/sim_halveq.txt | grep -qx 'PASSED: 3 checks' && cmp '$W/hq4/a.raw' '$W/hq/mdj_player.raw'"
-else need "a halving's jump with QUANTIZE on and a beat grid through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+  chk halving.sim_arm "a loop halved with QUANTIZE on plays its beat out, through the image's player" \
+    "rm -rf '$W/hq4' &&
+     mkdir -p '$W/hq4' &&
+     python3 -I tests/pause_check.py --make '$W/hq4' > /dev/null &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/hq4/a.raw' tests/testdata/sim_halveq.txt --shots '$W/hq4' --unit 0x0d --track '$W/hq4/p44.wav' tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT > '$W/hq4/a.log' 2>&1 &&
+     python3 -I tests/calldip_check.py --halved '$W/hq4/a.log' '$W/hq4/a.raw' tests/testdata/sim_halveq.txt | kept | grep -qx 'PASSED: 3 checks' &&
+     cmp '$W/hq4/a.raw' '$W/hq/mdj_player.raw'"
+else need "halving.sim_arm: a loop halved with QUANTIZE on and a beat grid through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
 cd "$ROOT"
-# the in-phase landing's cost on the ARM926 (release A61, FINDINGS Addendum 92; 6h's fresh look's L-D): cpu_bench keylock_deck's event 12, event 10
-# with QUANTIZE on and a 120 BPM grid (the jump lands in phase: a 64-bit remainder where its pre-fade ends), against event 11 (no jump) and event 10
-# (the same jump on in + 69), at tempo 0; the bench's own count says the jumps were armed to land in phase (event 12) and not (event 10)
-if [ $QEMU_OK = 1 ] && [ -x "$W/cpu_bench_sym.armv5" ] && [ -x "$W/periodmax" ]; then
-  MK12=$(nm "$W/cpu_bench_sym.armv5" | awk '$3=="cpu_bench_mark"{print $1}')
-  kdk12(){ (cd player && qemu-arm-static -d exec,nochain,in_asm -D /dev/fd/3 "$W/cpu_bench_sym.armv5" keylock_deck "$@" 3>&1 >/dev/null 2>/dev/null | "$W/periodmax" "$MK12" | sed -n 's/^periods \([0-9]*\), largest \([0-9]*\) instructions (period [0-9]*), mean \([0-9]*\)$/\1 \2 \3/p'); }
-  read -r r10n r10l r10m <<< "$(kdk12 0 0 1 10)"; read -r r11n r11l r11m <<< "$(kdk12 0 0 1 11)"; read -r r12n r12l r12m <<< "$(kdk12 0 0 1 12)"
-  ph10=$(cd player && qemu-arm-static "$W/cpu_bench_sym.armv5" keylock_deck 0 0 1 10 2>/dev/null | grep -cx 'keylock_deck: 2 halvings, 0 of them jumps landing in phase')
-  ph12=$(cd player && qemu-arm-static "$W/cpu_bench_sym.armv5" keylock_deck 0 0 1 12 2>/dev/null | grep -cx 'keylock_deck: 2 halvings, 2 of them jumps landing in phase')
-  KOK12=1; for v in "$r10l" "$r11l" "$r12l"; do case "$v" in ''|*[!0-9]*) KOK12=0 ;; esac; done
-  if [ $KOK12 = 1 ] && [ "$r10n" = 172 ] && [ "$r11n" = 172 ] && [ "$r12n" = 172 ]; then
-    if [ "$ph10" = 1 ] && [ "$ph12" = 1 ] && [ "$r12l" -ge $((r11l+2000)) ] && [ "$r12l" -le $((r11l+20000)) ] && [ "$r12l" -le $((r10l+1000)) ]; then
-      pass "the in-phase landing of a halving's jump on the ARM926 (release A61, FINDINGS Addendum 92; DECISIONS Q257; 6h's fresh look's L-D; cpu_bench keylock_deck 12, 10 and 11, bench/periodmax.c, 256-frame periods, qemu-arm's exact counts): at tempo 0 the largest period with the jump landing in phase (QUANTIZE on, a 120 BPM grid; the bench: 2 halvings, both armed to land in phase) $r12l ARM instructions, against the control's $r11l (no jump: at least 2,000 and at most 20,000 more) and the same jump on in + 69's $r10l (QUANTIZE off; the bench: none in phase; at most 1,000 more: the remainder's cost)"
-    else fail "the in-phase landing of a halving's jump on the ARM926: at tempo 0 the largest period with the jump in phase $r12l against the control's $r11l (at least 2,000 and at most 20,000 more) and in + 69's $r10l (at most 1,000 more); the bench's count of in-phase jumps: event 12 $ph12, event 10 $ph10 (wanted 1 and 1: 2 of 2 and 0 of 2)"; fi
-  else fail "the in-phase landing of a halving's jump on the ARM926: cpu_bench keylock_deck gave no count (periods $r10n $r11n $r12n: wanted 172 each)"; fi
-else need "the in-phase landing of a halving's jump on the ARM926 (release A61): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
+if [ $QEMU_OK = 1 ]; then
+  # needs: cost.build cost.periods_build
+  chk cost.halving_in_phase "landing in phase costs the jump's period at most 1,000 more" \
+    "cost_halving_in_phase"
+else need "cost.halving_in_phase: the in-phase landing of a halving's jump on the ARM926 (release A61): qemu-arm and §9's cpu_bench_sym.armv5 and periodmax"; fi
 
-echo "== 10. docs =="
-missing=""; for f in $(cd player && ls src/*.h src/*.c boot/*.sh onbox/*.c tests/*.c tests/*.sh tests/*.py bench/* gen/* 2>/dev/null); do grep -q "$(basename "$f")" player/README.md || missing="$missing $f"; done
-grep -q "src/mp3/" player/README.md || missing="$missing src/mp3/"
-[ -z "$missing" ] && pass "every player file is listed in player/README.md" || fail "not in player/README.md:$missing"
-missing=""; for f in $(ls firmware/*.py firmware/*.sh tools/*.py 2>/dev/null); do grep -q "$(basename "$f")" README.md || missing="$missing $f"; done
-[ -z "$missing" ] && pass "every firmware/ and tools/ script is listed in README.md" || fail "not in README.md:$missing"
-tree_sums > "$W/tree.after"
-if cmp -s "$W/tree.before" "$W/tree.after"; then pass "the run left the tree as it found it (no file, directory or link added, changed or removed outside logs/ and .git/)"
-else fail "the run changed the tree:"; diff "$W/tree.before" "$W/tree.after" | grep '^[<>]' | head -10 | sed 's/^/        /'; fi
-chk "at the end as at the start (DECISIONS Q165): where the gate VM's lock is installed this run still holds it (the check never takes it: a lock let go during the run is not held now), the CDJ emulator's entry scripts still carry the patch line, and no process of the emulator or its build runs (tools/vm_quiet_check.py again)" "python3 -I tools/vm_quiet_check.py"
+section "the source buttons, the LINK source (test player 6i, FINDINGS Addendum 96)"
+cd player
+chk synth_stick.host "the synthetic stick: its export read by two readers" \
+  "rm -rf '$W/syn6i' &&
+   python3 -I tests/synth_stick.py '$W/syn6i' &&
+   gcc -O2 -std=gnu11 -Isrc -o '$W/lib_test6i' tests/lib_test.c &&
+   '$W/lib_test6i' '$W/syn6i/PIONEER/rekordbox/export.pdb' --dump > '$W/syn6i.txt' &&
+   head -1 '$W/syn6i.txt' | grep -q '^lib: 12 tracks, 2 artists, 1 albums, 2 keys, 4 playlists, 10 entries, 0 artwork rows' &&
+   [ \$(grep -c '^T ' '$W/syn6i.txt') = 12 ] &&
+   [ \$(grep -c '^P ' '$W/syn6i.txt') = 4 ] &&
+   [ \$(grep -c '^E ' '$W/syn6i.txt') = 10 ] &&
+   for r in \$(grep '^T ' '$W/syn6i.txt' | cut -d'|' -f6,7 | tr '|' ' '); do
+     [ -s '$W/syn6i'\$r ] ||
+     exit 1;
+   done"
+chk source_buttons.sim "the source buttons and the browser's levels on the MDJ-900" \
+  "for b in mdj_player player_san player32; do
+     p=27471;
+     [ \$b = player_san ] &&
+     p=27472;
+     [ \$b = player32 ] &&
+     p=27473;
+     rm -rf '$W/src6i' &&
+     mkdir -p '$W/src6i/sh' &&
+     python3 -I tests/synth_stick.py '$W/src6i/own' --keymap 'PLAY=B2:2\\r\\nCUE=B0:8\\r\\nBROWSE_PUSH=B1:531\\r\\nBACK=B1:1308\\r\\nDIR_REVERSE=B0:815\\r\\nMENU=B1:2336\\r\\n' &&
+     python3 -I tests/synth_stick.py '$W/src6i/peer' &&
+     python3 -I tests/synth_stick.py '$W/src6i/kmo' --keymap-only 'PLAY=B1:1580\\r\\n' &&
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/src6i/a.raw' tests/testdata/sim_source.txt --shots '$W/src6i/sh' --unit 0x0d --stick '$W/src6i/own' --link-serve '$W/src6i/peer' \$p --link-peer \$p > '$W/src6i/log' 2>&1 &&
+     python3 -I tests/source_check.py '$W/src6i/log' '$W/src6i/sh' > '$W/src6i/check.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/src6i/check.txt' &&
+     [ \$(grep -c '^  ok' '$W/src6i/check.txt') = 12 ] &&
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/src6i/b.raw' tests/testdata/sim_source_nolib.txt --shots '$W/src6i/sh' --unit 0x0d --stick '$W/src6i/kmo' --link-serve '$W/src6i/peer' \$((p+10)) --link-peer \$((p+10)) > '$W/src6i/logb' 2>&1 &&
+     python3 -I tests/source_check.py --nolib '$W/src6i/logb' '$W/src6i/sh' > '$W/src6i/checkb.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/src6i/checkb.txt' &&
+     [ \$(grep -c '^  ok' '$W/src6i/checkb.txt') = 5 ] &&
+     MDJ_SIM_TRACE=1 '$W/'\$b --sim '$W/src6i/c.raw' tests/testdata/sim_source_nolib.txt --shots '$W/src6i/sh' --unit 0x0d --stick '$W/src6i/none' --link-serve '$W/src6i/peer' \$((p+20)) --link-peer \$((p+20)) > '$W/src6i/logc' 2>&1 &&
+     python3 -I tests/source_check.py --nostick '$W/src6i/logc' '$W/src6i/sh' > '$W/src6i/checkc.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/src6i/checkc.txt' &&
+     [ \$(grep -c '^  ok' '$W/src6i/checkc.txt') = 5 ] ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk source_buttons.sim_arm "the source buttons through the image's player" \
+    "rm -rf '$W/src6a' &&
+     mkdir -p '$W/src6a/sh' &&
+     python3 -I tests/synth_stick.py '$W/src6a/own' --keymap 'PLAY=B2:2\\r\\nCUE=B0:8\\r\\nBROWSE_PUSH=B1:531\\r\\nBACK=B1:1308\\r\\nDIR_REVERSE=B0:815\\r\\nMENU=B1:2336\\r\\n' &&
+     python3 -I tests/synth_stick.py '$W/src6a/peer' &&
+     python3 -I tests/synth_stick.py '$W/src6a/kmo' --keymap-only 'PLAY=B1:1580\\r\\n' &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/src6a/a.raw' tests/testdata/sim_source.txt --shots '$W/src6a/sh' --unit 0x0d --stick '$W/src6a/own' --link-serve '$W/src6a/peer' 27474 --link-peer 27474 > '$W/src6a/log' 2>&1 &&
+     python3 -I tests/source_check.py '$W/src6a/log' '$W/src6a/sh' > '$W/src6a/check.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/src6a/check.txt' &&
+     [ \$(grep -c '^  ok' '$W/src6a/check.txt') = 12 ] &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/src6a/b.raw' tests/testdata/sim_source_nolib.txt --shots '$W/src6a/sh' --unit 0x0d --stick '$W/src6a/kmo' --link-serve '$W/src6a/peer' 27484 --link-peer 27484 > '$W/src6a/logb' 2>&1 &&
+     python3 -I tests/source_check.py --nolib '$W/src6a/logb' '$W/src6a/sh' > '$W/src6a/checkb.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/src6a/checkb.txt' &&
+     [ \$(grep -c '^  ok' '$W/src6a/checkb.txt') = 5 ] &&
+     MDJ_SIM_TRACE=1 qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/src6a/c.raw' tests/testdata/sim_source_nolib.txt --shots '$W/src6a/sh' --unit 0x0d --stick '$W/src6a/none' --link-serve '$W/src6a/peer' 27494 --link-peer 27494 > '$W/src6a/logc' 2>&1 &&
+     python3 -I tests/source_check.py --nostick '$W/src6a/logc' '$W/src6a/sh' > '$W/src6a/checkc.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/src6a/checkc.txt' &&
+     [ \$(grep -c '^  ok' '$W/src6a/checkc.txt') = 5 ]"
+else need "source_buttons.sim_arm: the source buttons through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk linkhold.host "linkhold_test, host and ASan+UBSan: the LINK source through silences and loss" \
+  "rm -rf '$W/lh6i' '$W/lho6i' &&
+   mkdir -p '$W/lh6i/h' '$W/lh6i/s' '$W/lho6i' &&
+   python3 -I tests/synth_stick.py '$W/lh6i/stick' --long 240 &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/linkhold' tests/linkhold_test.c $MAD -lpthread -lm &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/lho6i/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/linkhold_san' tests/linkhold_test.c '$W/lho6i/'*.o -lpthread -lm &&
+   '$W/linkhold' '$W/lh6i/stick' '$W/lh6i/h' > '$W/lh6i/h.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lh6i/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lh6i/h.txt') = 31 ] &&
+   '$W/linkhold_san' '$W/lh6i/stick' '$W/lh6i/s' > '$W/lh6i/s.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lh6i/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lh6i/s.txt') = 31 ]"
+chk linkhold.x32 "linkhold_test as a 32-bit binary" \
+  "rm -rf '$W/lh6i/x' &&
+   mkdir -p '$W/lh6i/x' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/linkhold32' tests/linkhold_test.c $MAD &&
+   '$W/linkhold32' '$W/lh6i/stick' '$W/lh6i/x' > '$W/lh6i/x.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lh6i/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lh6i/x.txt') = 31 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk linkhold.arm "linkhold_test as compiled for the unit" \
+    "rm -rf '$W/lh6i/a' &&
+     mkdir -p '$W/lh6i/a' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/linkhold.armv5' tests/linkhold_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/linkhold.armv5' '$W/lh6i/stick' '$W/lh6i/a' > '$W/lh6i/a.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/lh6i/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/lh6i/a.txt') = 31 ]"
+else need "linkhold.arm: ARMv5 linkhold_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk linkhold.tsan "linkhold_test, race-free under ThreadSanitizer" \
+  "rm -rf '$W/lh6i/t' &&
+   mkdir -p '$W/lh6i/t' &&
+   gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/linkhold_tsan' tests/linkhold_test.c $MAD -lpthread -lm &&
+   setarch \$(uname -m) -R '$W/linkhold_tsan' '$W/lh6i/stick' '$W/lh6i/t' > '$W/lh6i/t.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lh6i/t.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lh6i/t.txt') = 31 ] &&
+   ! grep -q 'ThreadSanitizer' '$W/lh6i/t.txt' '$W/lh6i/t/linkhold.log'"
+section "a track's load off the main loop, the sync's measurement (test player 6k, FINDINGS Addendum 98)"
+chk loadoff.host "loadoff_test, host and ASan+UBSan: a track's load off the main loop" \
+  "rm -rf '$W/lo6k' '$W/loo6k' &&
+   mkdir -p '$W/lo6k/h' '$W/lo6k/s' '$W/loo6k' &&
+   python3 -I tests/synth_stick.py '$W/lo6k/stick' --long 120 &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/loadoff' tests/loadoff_test.c $MAD -lpthread -lm &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/loo6k/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/loadoff_san' tests/loadoff_test.c '$W/loo6k/'*.o -lpthread -lm &&
+   '$W/loadoff' '$W/lo6k/stick' '$W/lo6k/h' > '$W/lo6k/h.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lo6k/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lo6k/h.txt') = 80 ] &&
+   '$W/loadoff_san' '$W/lo6k/stick' '$W/lo6k/s' > '$W/lo6k/s.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lo6k/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lo6k/s.txt') = 80 ]"
+chk loadoff.x32 "loadoff_test as a 32-bit binary" \
+  "rm -rf '$W/lo6k/x' &&
+   mkdir -p '$W/lo6k/x' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/loadoff32' tests/loadoff_test.c $MAD &&
+   '$W/loadoff32' '$W/lo6k/stick' '$W/lo6k/x' > '$W/lo6k/x.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lo6k/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lo6k/x.txt') = 80 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk loadoff.arm "loadoff_test as compiled for the unit" \
+    "rm -rf '$W/lo6k/a' &&
+     mkdir -p '$W/lo6k/a' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/loadoff.armv5' tests/loadoff_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/loadoff.armv5' '$W/lo6k/stick' '$W/lo6k/a' > '$W/lo6k/a.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/lo6k/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/lo6k/a.txt') = 80 ]"
+else need "loadoff.arm: ARMv5 loadoff_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk loadoff.tsan "loadoff_test, race-free under ThreadSanitizer" \
+  "rm -rf '$W/lo6k/t' &&
+   mkdir -p '$W/lo6k/t' &&
+   gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/loadoff_tsan' tests/loadoff_test.c $MAD -lpthread -lm &&
+   setarch \$(uname -m) -R '$W/loadoff_tsan' '$W/lo6k/stick' '$W/lo6k/t' > '$W/lo6k/t.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lo6k/t.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lo6k/t.txt') = 80 ] &&
+   ! grep -q 'ThreadSanitizer' '$W/lo6k/t.txt' '$W/lo6k/t/loadoff.log'"
+chk syncsum.sim "the sync's measurement line" \
+  "for b in mdj_player player_san player32; do
+     rm -rf '$W/ss6k' &&
+     mkdir -p '$W/ss6k/sh' &&
+     python3 -I tests/synth_stick.py '$W/ss6k/stick' --tracks 9 --long 40 &&
+     '$W/'\$b --sim '$W/ss6k/a.raw' tests/testdata/sim_syncsum.txt --shots '$W/ss6k/sh' --stick '$W/ss6k/stick' > '$W/ss6k/log' 2>&1 &&
+     python3 -I tests/syncsum_check.py '$W/ss6k/log' > '$W/ss6k/check.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/ss6k/check.txt' &&
+     [ \$(grep -c '^  ok' '$W/ss6k/check.txt') = 6 ] ||
+     exit 1;
+   done"
+if [ $QEMU_OK = 1 ]; then
+  chk syncsum.sim_arm "the sync's measurement line through the image's player" \
+    "rm -rf '$W/ss6a' &&
+     mkdir -p '$W/ss6a/sh' &&
+     python3 -I tests/synth_stick.py '$W/ss6a/stick' --tracks 9 --long 40 &&
+     qemu-arm-static '$W/arm/mdj_player.armv5' --sim '$W/ss6a/a.raw' tests/testdata/sim_syncsum.txt --shots '$W/ss6a/sh' --stick '$W/ss6a/stick' > '$W/ss6a/log' 2>&1 &&
+     python3 -I tests/syncsum_check.py '$W/ss6a/log' > '$W/ss6a/check.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/ss6a/check.txt' &&
+     [ \$(grep -c '^  ok' '$W/ss6a/check.txt') = 6 ]"
+else need "syncsum.sim_arm: the sync's measurement line through the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+section "the library's memory and speed, one way to run a job (release A63, FINDINGS Addendum 99)"
+chk libram.host "libram_test, host and ASan+UBSan: the library's load takes no heap block but its arrays" \
+  "rm -rf '$W/lr63' &&
+   mkdir -p '$W/lr63' &&
+   python3 -I tests/bigpdb.py '$W/lr63/lr.pdb' 600 40 30 &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/libram' tests/libram_test.c &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/libram_san' tests/libram_test.c &&
+   '$W/libram' '$W/lr63/lr.pdb' > '$W/lr63/h.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lr63/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lr63/h.txt') = 14 ] &&
+   '$W/libram_san' '$W/lr63/lr.pdb' > '$W/lr63/s.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lr63/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lr63/s.txt') = 14 ]"
+chk libram.x32 "libram_test as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/libram32' tests/libram_test.c &&
+   '$W/libram32' '$W/lr63/lr.pdb' > '$W/lr63/x.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lr63/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lr63/x.txt') = 14 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk libram.arm "libram_test as compiled for the unit" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/libram.armv5' tests/libram_test.c src/atomics_mt.c &&
+     qemu-arm-static '$W/arm/libram.armv5' '$W/lr63/lr.pdb' > '$W/lr63/a.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/lr63/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/lr63/a.txt') = 14 ]"
+else need "libram.arm: ARMv5 libram_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk mp3alloc.host "mp3alloc_test, host and ASan+UBSan: an MP3 opened with an allocation refused" \
+  "rm -rf '$W/ma63' '$W/mao63' &&
+   mkdir -p '$W/ma63' '$W/mao63' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mp3alloc' tests/mp3alloc_test.c $MAD -lpthread -lm &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/mao63/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/mp3alloc_san' tests/mp3alloc_test.c '$W/mao63/'*.o -lpthread -lm &&
+   '$W/mp3alloc' tests/testdata > '$W/ma63/h.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/ma63/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/ma63/h.txt') = 5 ] &&
+   '$W/mp3alloc_san' tests/testdata > '$W/ma63/s.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/ma63/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/ma63/s.txt') = 5 ]"
+chk mp3alloc.x32 "mp3alloc_test as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/mp3alloc32' tests/mp3alloc_test.c $MAD &&
+   '$W/mp3alloc32' tests/testdata > '$W/ma63/x.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/ma63/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/ma63/x.txt') = 5 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk mp3alloc.arm "mp3alloc_test as compiled for the unit" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/mp3alloc.armv5' tests/mp3alloc_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/mp3alloc.armv5' tests/testdata > '$W/ma63/a.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/ma63/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/ma63/a.txt') = 5 ]"
+else need "mp3alloc.arm: ARMv5 mp3alloc_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk job.host "job_test, host and ASan+UBSan: one way to run work beside the main loop" \
+  "rm -rf '$W/jt63' &&
+   mkdir -p '$W/jt63' &&
+   gcc -O2 -std=gnu11 -fwrapv -Isrc -o '$W/job' tests/job_test.c -lpthread &&
+   gcc -O1 -g -std=gnu11 -fwrapv -Isrc -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/job_san' tests/job_test.c -lpthread &&
+   '$W/job' > '$W/jt63/h.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/jt63/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/jt63/h.txt') = 4 ] &&
+   '$W/job_san' > '$W/jt63/s.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/jt63/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/jt63/s.txt') = 4 ]"
+chk job.x32 "job_test as a 32-bit binary" \
+  "$X32 -Isrc -o '$W/job32' tests/job_test.c &&
+   '$W/job32' > '$W/jt63/x.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/jt63/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/jt63/x.txt') = 4 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk job.arm "job_test as compiled for the unit" \
+    "$ARM -Isrc -o '$W/arm/job.armv5' tests/job_test.c src/atomics_mt.c -lpthread &&
+     qemu-arm-static '$W/arm/job.armv5' > '$W/jt63/a.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/jt63/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/jt63/a.txt') = 4 ]"
+else need "job.arm: ARMv5 job_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk job.tsan "job_test, race-free under ThreadSanitizer" \
+  "rm -rf '$W/jt63/t' &&
+   mkdir -p '$W/jt63/t' &&
+   gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -Isrc -o '$W/job_tsan' tests/job_test.c -lpthread &&
+   setarch \$(uname -m) -R '$W/job_tsan' > '$W/jt63/t.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/jt63/t.txt' &&
+   [ \$(grep -c '^  ok ' '$W/jt63/t.txt') = 4 ] &&
+   ! grep -q 'ThreadSanitizer' '$W/jt63/t.txt'"
+chk source.audio_stop "the audio thread's stop check is a plain load" \
+  "words 14"
+chk linkreply.host "linkreply_test, host and ASan+UBSan: the file service answers in one piece" \
+  "rm -rf '$W/lk63' &&
+   mkdir -p '$W/lk63/h' '$W/lk63/s' &&
+   gcc -O2 -std=gnu11 -fwrapv -Isrc -o '$W/linkreply' tests/linkreply_test.c -lpthread &&
+   gcc -O1 -g -std=gnu11 -fwrapv -Isrc -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/linkreply_san' tests/linkreply_test.c -lpthread &&
+   '$W/linkreply' '$W/lk63/h' 27241 > '$W/lk63/h.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lk63/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lk63/h.txt') = 17 ] &&
+   '$W/linkreply_san' '$W/lk63/s' 27242 > '$W/lk63/s.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lk63/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lk63/s.txt') = 17 ]"
+sed -n 's/^  (\(.*\))$/        host: \1/p' "$W/lk63/h.txt" 2>/dev/null
+chk linkreply.x32 "linkreply_test as a 32-bit binary" \
+  "mkdir -p '$W/lk63/x' &&
+   $X32 -Isrc -o '$W/linkreply32' tests/linkreply_test.c &&
+   '$W/linkreply32' '$W/lk63/x' 27243 > '$W/lk63/x.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lk63/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lk63/x.txt') = 17 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk linkreply.arm "linkreply_test as compiled for the unit" \
+    "mkdir -p '$W/lk63/a' &&
+     $ARM -Isrc -o '$W/arm/linkreply.armv5' tests/linkreply_test.c src/atomics_mt.c -lpthread &&
+     qemu-arm-static '$W/arm/linkreply.armv5' '$W/lk63/a' 27244 > '$W/lk63/a.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/lk63/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/lk63/a.txt') = 17 ]"
+else need "linkreply.arm: ARMv5 linkreply_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk linkreply.tsan "linkreply_test, race-free under ThreadSanitizer" \
+  "mkdir -p '$W/lk63/t' &&
+   gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -Isrc -o '$W/linkreply_tsan' tests/linkreply_test.c -lpthread &&
+   setarch \$(uname -m) -R '$W/linkreply_tsan' '$W/lk63/t' 27245 > '$W/lk63/t.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/lk63/t.txt' &&
+   [ \$(grep -c '^  ok ' '$W/lk63/t.txt') = 17 ] &&
+   ! grep -q 'ThreadSanitizer' '$W/lk63/t.txt'"
+chk linksort.host "linksort_test, host and ASan+UBSan: the other player's library sorted off the main loop" \
+  "rm -rf '$W/ls63' '$W/lso63' &&
+   mkdir -p '$W/ls63/stick/PIONEER/rekordbox' '$W/lso63' &&
+   python3 -I tests/bigpdb.py '$W/ls63/stick/PIONEER/rekordbox/export.pdb' 4000 50 80 &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/linksort' tests/linksort_test.c $MAD -lpthread -lm &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/lso63/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/linksort_san' tests/linksort_test.c '$W/lso63/'*.o -lpthread -lm &&
+   '$W/linksort' '$W/ls63/stick' 27246 > '$W/ls63/h.txt' 2>'$W/ls63/h.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/ls63/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/ls63/h.txt') = 2 ] &&
+   '$W/linksort_san' '$W/ls63/stick' 27247 > '$W/ls63/s.txt' 2>'$W/ls63/s.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/ls63/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/ls63/s.txt') = 2 ]"
+chk linksort.x32 "linksort_test as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/linksort32' tests/linksort_test.c $MAD &&
+   '$W/linksort32' '$W/ls63/stick' 27248 > '$W/ls63/x.txt' 2>'$W/ls63/x.err' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/ls63/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/ls63/x.txt') = 2 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk linksort.arm "linksort_test as compiled for the unit" \
+    "$ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/linksort.armv5' tests/linksort_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/linksort.armv5' '$W/ls63/stick' 27249 > '$W/ls63/a.txt' 2>'$W/ls63/a.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/ls63/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/ls63/a.txt') = 2 ]"
+else need "linksort.arm: ARMv5 linksort_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk linksort.tsan "linksort_test, race-free under ThreadSanitizer" \
+  "gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/linksort_tsan' tests/linksort_test.c $MAD -lpthread -lm &&
+   setarch \$(uname -m) -R '$W/linksort_tsan' '$W/ls63/stick' 27250 > '$W/ls63/t.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/ls63/t.txt' &&
+   [ \$(grep -c '^  ok ' '$W/ls63/t.txt') = 2 ] &&
+   ! grep -q 'ThreadSanitizer' '$W/ls63/t.txt'"
+if [ $QEMU_OK = 1 ]; then
+  chk cost.library_build "the library's bench builds for ARMv5, with its synthetic exports" \
+    "$ARM -g -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/brbench_sym.armv5' bench/brbench.c $MAD src/atomics_mt.c -lpthread -lm &&
+     python3 -I tests/bigpdb.py '$W/big4000.pdb' 4000 50 80 &&
+     python3 -I tests/bigpdb.py '$W/bignames.pdb' 4000 50 80 --names &&
+     python3 -I tests/bigpdb.py '$W/bigpl.pdb' 4000 256 64 &&
+     python3 -I tests/bigpdb.py '$W/big1.pdb' 1 0 0"
+  # needs: cost.library_build
+  chk cost.library_sort "the sort of 4,000 tracks by title costs 5 to 30 M" \
+    "cost_library_sort"
+  # needs: cost.library_build
+  chk cost.library_load "the load of 4,000 tracks, 2,000 artists and 2,000 albums costs 20 to 70 M" \
+    "cost_library_load"
+  # needs: cost.library_build
+  chk cost.playlist_frame "the playlist list's frame at the parser's caps costs 0.1 to 1.0 M" \
+    "cost_playlist_frame"
+  # needs: cost.library_build
+  chk cost.browser_frame "the browser's frame over 4,000 tracks costs 0.1 to 0.7 M" \
+    "cost_browser_frame"
+else need "cost.library_build to cost.browser_frame (5 checks): the library's and the browser's costs on the ARM926 (release A63's second step): qemu-arm and brbench"; fi
+section "the player's files and their folders (release A65, FINDINGS Addendum 108)"
+chk source.folders "the player's files lie in their folders, common/ takes nothing from dj/, and each part of the program is included once" \
+  "python3 -I -B tests/files_check.py > '$W/files.txt' &&
+   says '$W/files.txt' 'FILES RIGHT: 28 in common, 71 in dj; the program'\''s parts: app_load (app_save app_loadjob app_loader app_walk) app_sync (app_pads app_beatsync app_prolink app_simcdj app_beatpost app_syncstep app_keys) app_audio (app_auout app_auperiod) app_screen (app_cover app_report app_draw) app_link app_input app_stick app_sim (app_simrun app_simevent)'"
+chk folders.self "a file, a folder, an include or a part of the program in the wrong place is told" \
+  "python3 -I -B tests/files_check.py --selftest '$W/files' > '$W/files_self.txt' &&
+   says '$W/files_self.txt' 'FILES SELFTEST PASSED: 15 of 15'"
+section "lengths no file should have, nothing left outside a run's folder (release A63, FINDINGS Addendum 99)"
+chk badlen.host "badlen_test, host and ASan+UBSan: a length no file should have holds no load up" \
+  "rm -rf '$W/bl63' '$W/blo63' &&
+   mkdir -p '$W/bl63/h' '$W/bl63/s' '$W/blo63' &&
+   python3 -I tests/bigpdb.py '$W/bl63/l.pdb' 60 6 8 &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/badlen' tests/badlen_test.c $MAD -lpthread -lm &&
+   for f in $MAD; do
+     gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c \$f -o '$W/blo63/'\$(basename \$f .c).o ||
+     exit 1;
+   done &&
+   gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=all -o '$W/badlen_san' tests/badlen_test.c '$W/blo63/'*.o -lpthread -lm &&
+   '$W/badlen' '$W/bl63/h' tests/testdata '$W/bl63/l.pdb' > '$W/bl63/h.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/bl63/h.txt' &&
+   [ \$(grep -c '^  ok ' '$W/bl63/h.txt') = 15 ] &&
+   '$W/badlen_san' '$W/bl63/s' tests/testdata '$W/bl63/l.pdb' > '$W/bl63/s.txt' 2>&1 &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/bl63/s.txt' &&
+   [ \$(grep -c '^  ok ' '$W/bl63/s.txt') = 15 ]"
+chk badlen.x32 "badlen_test as a 32-bit binary" \
+  "mkdir -p '$W/bl63/x' &&
+   $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/badlen32' tests/badlen_test.c $MAD &&
+   '$W/badlen32' '$W/bl63/x' tests/testdata '$W/bl63/l.pdb' > '$W/bl63/x.txt' &&
+   grep -qx 'PASSED: 0 failure(s)' '$W/bl63/x.txt' &&
+   [ \$(grep -c '^  ok ' '$W/bl63/x.txt') = 15 ]"
+if [ $QEMU_OK = 1 ]; then
+  chk badlen.arm "badlen_test as compiled for the unit" \
+    "mkdir -p '$W/bl63/a' &&
+     $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/arm/badlen.armv5' tests/badlen_test.c $MAD src/atomics_mt.c -lpthread -lm &&
+     qemu-arm-static '$W/arm/badlen.armv5' '$W/bl63/a' tests/testdata '$W/bl63/l.pdb' > '$W/bl63/a.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/bl63/a.txt' &&
+     [ \$(grep -c '^  ok ' '$W/bl63/a.txt') = 15 ]"
+else need "badlen.arm: ARMv5 badlen_test (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk src.lengths_x32 "the audio readers' fuzz with lengths near 2^31 and 2^32, as a 32-bit binary" \
+  "$X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/src_fuzz32' tests/src_fuzz.c $MAD &&
+   TMPDIR='$W' '$W/src_fuzz32' --lengths tests/testdata/synth_src.wav tests/testdata/synth_src.flac tests/testdata/synth_src24.aiff tests/testdata/synth_caseA.mp3 tests/testdata/synth_caseD_lame.mp3 500 > '$W/src_fuzz32.txt' &&
+   grep -qx 'SRC FUZZ OK' '$W/src_fuzz32.txt' &&
+   [ \$(grep -c 'lengths near 2^31 and 2^32, no crash, each file' '$W/src_fuzz32.txt') = 5 ]"
+chk src.lengths_asan "the same lengths under ASan+UBSan" \
+  "gcc -O1 -g -std=gnu11 -fwrapv -DNDEBUG -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/src_fuzz_len' tests/src_fuzz.c '$W/blo63/'*.o -lm &&
+   TMPDIR='$W' ASAN_OPTIONS=detect_leaks=0 '$W/src_fuzz_len' --lengths tests/testdata/synth_src.wav tests/testdata/synth_src.flac tests/testdata/synth_src24.aiff tests/testdata/synth_caseA.mp3 tests/testdata/synth_caseD_lame.mp3 60 > '$W/src_fuzz_len.txt' &&
+   grep -qx 'SRC FUZZ OK' '$W/src_fuzz_len.txt' &&
+   [ \$(grep -c 'lengths near 2^31 and 2^32, no crash, each file' '$W/src_fuzz_len.txt') = 5 ]"
+chk private.no_leftovers "nothing read from the private export is left outside a run's own folder" \
+  "rm -rf '$W/nw63' &&
+   mkdir -p '$W/nw63/u' '$W/nw63/f' &&
+   NP='$W/syn6i/PIONEER/rekordbox/export.pdb' &&
+   nowrite tests/pdb_read.py \"\$NP\" > '$W/nw63/r.txt' &&
+   ! nowrite tests/pdb_read.py \"\$NP\" --json '$W/nw63/no.json' > /dev/null 2> '$W/nw63/no.txt' &&
+   grep -q '^nowrite: it opens a file to write' '$W/nw63/no.txt' &&
+   [ ! -e '$W/nw63/no.json' ] &&
+   python3 -I tests/pdb_read.py \"\$NP\" --json '$W/nw63/yes.json' > '$W/nw63/y.txt' &&
+   [ -s '$W/nw63/yes.json' ] &&
+   cmp -s '$W/nw63/r.txt' '$W/nw63/y.txt' &&
+   printf '%s\\n' '#include <stdio.h>' '#include <stdlib.h>' '#include <string.h>' 'static FILE*nw_fopen(const char*p,const char*m){ const char*d=getenv(\"NW_DIR\"); if(strpbrk(m,\"wa+\")&&(!d||strncmp(p,d,strlen(d)))){ fprintf(stderr,\"it writes outside the folder of the run: %s\\n\",p); exit(97); } return fopen(p,m); }' '#define fopen nw_fopen' > '$W/nw63/nw.h' &&
+   for t in ui_test parser_fuzz; do
+     gcc -O2 -w -std=gnu11 -include '$W/nw63/nw.h' -Isrc -o '$W/nw63/'\$t tests/\$t.c ||
+     exit 1;
+   done &&
+   NW_DIR='$W/nw63/u' '$W/nw63/ui_test' tests/testdata/synth_caseD.EXT tests/testdata/synth_caseD.DAT \"\$NP\" '$W/nw63/u/deck.ppm' '$W/nw63/u/browse.ppm' > '$W/nw63/u.txt' &&
+   [ \"\$(LC_ALL=C ls '$W/nw63/u' | tr '\\n' ' ')\" = 'browse.ppm browse_playlist.ppm browse_playlists.ppm deck.ppm ' ] &&
+   NW_DIR='$W/nw63/f' TMPDIR='$W/nw63/f' '$W/nw63/parser_fuzz' tests/testdata/synth_caseD.EXT tests/testdata/synth_caseD.DAT \"\$NP\" 50 > '$W/nw63/f.txt' &&
+   [ -z \"\$(ls -A '$W/nw63/f')\" ] &&
+   ! grep -nE '\"/tmp/[^\"]*\"' tests/*.c tests/*.h bench/*.c | grep -v 'XXXXXX\"' | grep -q . &&
+   ! grep -nE 'open\\([^)]*./tmp/' tests/*.py gen/*.py | grep -v '^tests/syscall_audit.py:' | grep -q ."
+chk private.fixed_names "no test gives a file in /tmp or /var/tmp a fixed name" \
+  "python3 -I -B ../tools/gate_private.py --fixed-names > '$W/fixed_names.txt' 2>&1 &&
+   says '$W/fixed_names.txt' 'FIXED NAMES NONE: 4 allowed, each with its reason'"
+section "release A64, the screens (FINDINGS Addendum 103; DECISIONS W65)"
+screens() {   # WHAT PLAYER NAME COUNT: tests/screens.py's check or faults with that player, in a folder of its own; COUNT results, every one "ok"
+  local out="$W/screens_$3.txt" right
+  python3 -I -B tests/screens.py "$1" --player "$2" --run "$W/screens_$3" > "$out" || { tail -5 "$out"; return 1; }
+  right=$(grep -c '^  ok ' "$out")
+  [ "$right" = "$4" ] || { echo "$right results, not $4: a screen or a fault came or went ($out)"; return 1; }
+}
+chk screens.pc "the 51 screens of the picture book are the approved ones, pixel for pixel, and what can be read on them is what the player knew" \
+  "screens check '$W/mdj_player' pc 103"
+chk screens.x32 "the same from the 32-bit player" \
+  "screens check '$W/player32' x32 103"
+if [ $QEMU_OK = 1 ]; then
+  chk screens.arm "the same from the ARMv5 player that goes into the images, under qemu-arm" \
+    "screens check 'qemu-arm-static $W/arm/mdj_player.armv5' arm 103"
+else need "screens.arm: the screens from the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk screens.faults "the test tested: 29 faults painted into finished pictures, each found by the picture, and by the second look where it changes a value" \
+  "screens faults '$W/mdj_player' faults 35"
+section "release A64: the player against damaged files (FINDINGS Addendum 102)"
+# san64 OUT TEST.c: that test under ASan+UBSan, libmad's objects built once
+san64() {
+  [ -s "$W/a64o/version.o" ] || {
+    mkdir -p "$W/a64o" &&
+      for f in $MAD; do
+        gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c "$f" -o "$W/a64o/$(basename "$f" .c).o" || return 1
+      done
+  }
+  gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -o "$1" "$2" "$W/a64o/"*.o -lpthread -lm
+}
+# rd64 PROGRAM...: readers_test over its inputs (made in $W/rd64 the first time), its digests held to the pinned ones. run64 OUT N PROGRAM...: a test run, what it says in OUT: it passed with N checks, it ended with 0 (a sanitizer that found a race or a leak ends it with another), and no sanitizer reported anything, there or in a log that the test keeps in OUT's folder. ok64 OUT N: what is in OUT alone, for a check that has looked at how its test ended itself
+rd64() {
+  local d="$W/rd64"
+  [ -s "$d/stick.pdb" ] || {
+    rm -rf "$d"
+    mkdir -p "$d"
+    "$@" --make "$d" &&
+      python3 -I tests/bigpdb.py "$d/small.pdb" 300 20 30 > /dev/null &&
+      python3 -I tests/synth_stick.py "$d/s" > /dev/null &&
+      cp "$d/s/PIONEER/rekordbox/export.pdb" "$d/stick.pdb" || return 1
+  }
+  TMPDIR="$d" "$@" 200 tests/testdata/synth_src.wav tests/testdata/synth_src24.aiff tests/testdata/synth_src.flac tests/testdata/synth_src48.flac \
+    tests/testdata/synth_caseA.mp3 tests/testdata/synth_caseD_lame.mp3 tests/testdata/synth_caseD.DAT tests/testdata/synth_caseD.EXT \
+    "$d/made.EXT" "$d/made.2EX" "$d/made.jpg" "$d/small.pdb" "$d/stick.pdb" > "$d/out.txt" &&
+    [ "$(wc -l < "$d/out.txt")" = 13 ] &&
+    grep -v '^#' tests/testdata/readers_a63.txt | diff - "$d/out.txt"
+}
+ok64() {
+  grep -a -E '^PASSED: ([0-9]+ checks, )?0 failure\(s\)$' "$1" > /dev/null || {
+    grep -a -E '^ *FAIL|^FAILED' "$1" | head -5
+    return 1
+  }
+  [ "$(grep -a -c '^  ok ' "$1")" = "$2" ] || {
+    echo "$(grep -a -c '^  ok ' "$1") checks, not $2"
+    return 1
+  }
+}
+run64() {
+  local out="$1" n="$2" how said='ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error: '
+  shift 2
+  "$@" > "$out" 2> "$out.err"
+  how=$?
+  if grep -a -q -r -E "$said" "$(dirname "$out")"; then
+    echo "a sanitizer's report:"
+    grep -a -r -h -E "$said" "$(dirname "$out")" | head -4 | cut -c1-160
+    return 1
+  fi
+  ok64 "$out" "$n" || {
+    echo "it ended with $how"
+    return 1
+  }
+  [ $how = 0 ] || {
+    echo "it passed, and ended with $how"
+    return 1
+  }
+}
+chk parts.host "the one reader for a file's length, its parts and its numbers" \
+  "rm -rf '$W/pa64' &&
+   mkdir -p '$W/pa64' &&
+   gcc -O2 -std=gnu11 -Isrc -o '$W/parts' tests/parts_test.c &&
+   run64 '$W/pa64/h.txt' 26 '$W/parts' '$W/pa64' &&
+   gcc -O1 -g -std=gnu11 -Isrc -fsanitize=address,undefined -fno-sanitize-recover=undefined -o '$W/parts_san' tests/parts_test.c &&
+   run64 '$W/pa64/s.txt' 26 '$W/parts_san' '$W/pa64'"
+chk readers.host "every file is read as release A63 read it, 200 damaged copies of each too" \
+  "gcc -O2 -std=gnu11 -fwrapv -DNDEBUG -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/readers' tests/readers_test.c $MAD -lm &&
+   rd64 '$W/readers' &&
+   san64 '$W/readers_san' tests/readers_test.c &&
+   rd64 '$W/readers_san'"
+chk limits.host "nothing in a file, nor what the other player says of one, uses up the memory" \
+  "rm -rf '$W/li64' &&
+   mkdir -p '$W/li64' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/limits' tests/limits_test.c $MAD -lpthread -lm &&
+   run64 '$W/li64/h.txt' 62 '$W/limits' '$W/li64' tests/testdata &&
+   san64 '$W/limits_san' tests/limits_test.c &&
+   run64 '$W/li64/s.txt' 62 '$W/limits_san' '$W/li64' tests/testdata"
+chk aulog.lost "the sound never stops for good unnoticed: the output is opened again, and the screen says so" \
+  "rm -rf '$W/al64' &&
+   mkdir -p '$W/al64' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/aulost' tests/aulog_test.c $MAD -lpthread -lm &&
+   run64 '$W/al64/h.txt' 19 '$W/aulost' '$W/al64' --lost &&
+   san64 '$W/aulost_san' tests/aulog_test.c &&
+   run64 '$W/al64/s.txt' 19 '$W/aulost_san' '$W/al64' --lost &&
+   words 1"
+chk libcut.host "a library cut short says so, on every screen" \
+  "rm -rf '$W/lc64' &&
+   mkdir -p '$W/lc64' &&
+   gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/libcut' tests/libcut_test.c $MAD -lpthread -lm &&
+   run64 '$W/lc64/h.txt' 19 '$W/libcut' '$W/lc64' &&
+   san64 '$W/libcut_san' tests/libcut_test.c &&
+   run64 '$W/lc64/s.txt' 19 '$W/libcut_san' '$W/lc64'"
+chk damaged.x32 "the same five (parts, readers, limits, aulog --lost, libcut) as 32-bit binaries" \
+  "rm -rf '$W/x64' &&
+   mkdir -p '$W/x64' &&
+   $X32 -Isrc -o '$W/x64/parts' tests/parts_test.c &&
+   run64 '$W/x64/p.txt' 26 '$W/x64/parts' '$W/x64' &&
+   for t in readers_test limits_test aulog_test libcut_test; do
+     $X32 -DNDEBUG -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/x64/'\$t tests/\$t.c $MAD ||
+     exit 1;
+   done &&
+   rd64 '$W/x64/readers_test' &&
+   run64 '$W/x64/l.txt' 62 '$W/x64/limits_test' '$W/x64' tests/testdata &&
+   run64 '$W/x64/a.txt' 19 '$W/x64/aulog_test' '$W/x64' --lost &&
+   run64 '$W/x64/c.txt' 19 '$W/x64/libcut_test' '$W/x64'"
+if [ $QEMU_OK = 1 ]; then
+  chk damaged.arm "the same five as compiled for the unit" \
+    "rm -rf '$W/r64' &&
+     mkdir -p '$W/r64' &&
+     $ARM -Isrc -o '$W/r64/parts' tests/parts_test.c src/atomics_mt.c -lpthread &&
+     run64 '$W/r64/p.txt' 26 qemu-arm-static '$W/r64/parts' '$W/r64' &&
+     for t in readers_test limits_test aulog_test libcut_test; do
+       $ARM -DNDEBUG -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o '$W/r64/'\$t tests/\$t.c $MAD src/atomics_mt.c -lpthread -lm ||
+       exit 1;
+     done &&
+     rd64 qemu-arm-static '$W/r64/readers_test' &&
+     run64 '$W/r64/l.txt' 62 qemu-arm-static '$W/r64/limits_test' '$W/r64' tests/testdata &&
+     run64 '$W/r64/a.txt' 19 qemu-arm-static '$W/r64/aulog_test' '$W/r64' --lost &&
+     run64 '$W/r64/c.txt' 19 qemu-arm-static '$W/r64/libcut_test' '$W/r64'"
+else need "damaged.arm: release A64's five tests as ARMv5 programs (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk damaged.tsan "the output lost and a library cut short, race-free under ThreadSanitizer" \
+  "rm -rf '$W/ts64' &&
+   mkdir -p '$W/ts64' &&
+   SA='';
+   setarch \$(uname -m) -R true 2>/dev/null &&
+   SA=\"setarch \$(uname -m) -R\";
+   for t in aulog_test:--lost:19 libcut_test::19; do
+     n=\${t%%:*};
+     k=\${t##*:};
+     a=\${t#*:};
+     a=\${a%:*};
+     gcc -O1 -g -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -fsanitize=thread -o '$W/ts64/'\$n tests/\$n.c $MAD -lpthread -lm ||
+     exit 1;
+     run64 '$W/ts64/'\$n.txt \$k \$SA '$W/ts64/'\$n '$W/ts64' \$a ||
+     exit 1;
+   done"
+chk source.file_sizes "no long for a size or a place in a file, and none cut to 32 bits unseen" \
+  "python3 -I tests/filesize_check.py src --self-test &&
+   python3 -I tests/filesize_check.py src &&
+   printf 'unsigned f(unsigned long long x);\nunsigned f(unsigned long long x){ unsigned y=x; return y; }\n' > '$W/sh64.c' &&
+   { $ARM -Wshorten-64-to-32 -c -o '$W/sh64a.o' '$W/sh64.c' 2>&1 | kept | grep -q 'Wshorten-64-to-32'; } &&
+   $ARM -Wshorten-64-to-32 -ferror-limit=0 -DHAVE_CONFIG_H -Isrc/mp3 -c -o '$W/sh64.o' src/mdj_player.c 2> '$W/sh64.txt' &&
+   python3 -I tests/filesize_check.py src --cut '$W/sh64.txt'"
+section "test player 6l (FINDINGS Addendum 100): a synced deck that holds its tempo"
+# t6l_build KIND TEST: tests/TEST.c into $W/t6l/TEST.KIND/bin. The tests that contain the player's source take libmad with them
+t6l_build() {
+  local kind=$1 t=$2 d="$W/t6l/$2.$1" inc="-Isrc" mad="" f
+  rm -rf "$d"
+  mkdir -p "$d" "$W/t6l/mado"
+  case $t in
+    syncclock_test | syncdeck_test | syncnet_test | loadoff_test | jumpwait_test | jumprace_test | pass_test | savejob_test | savesync_test | beatplan_test | aurules_test)
+      inc="-DHAVE_CONFIG_H -Isrc -Isrc/mp3"
+      mad="$MAD"
+      ;;
+  esac
+  case $kind in
+    host)
+      gcc -O2 -std=gnu11 -fwrapv $inc -o "$d/bin" tests/$t.c $mad -lpthread -lm
+      ;;
+    san)
+      if [ -n "$mad" ]; then
+        for f in $MAD; do
+          [ -f "$W/t6l/mado/$(basename $f .c).o" ] ||
+            gcc -O1 -g -std=gnu11 -DHAVE_CONFIG_H -Isrc/mp3 -fwrapv -fsanitize=address -c $f -o "$W/t6l/mado/$(basename $f .c).o" || return 1
+        done
+        mad="$W/t6l/mado/*.o"
+      fi
+      gcc -O1 -g -std=gnu11 -fwrapv $inc -fsanitize=address,undefined -fno-sanitize-recover=all -o "$d/bin" tests/$t.c $mad -lpthread -lm
+      ;;
+    x32)
+      $X32 $inc -o "$d/bin" tests/$t.c $mad
+      ;;
+    arm)
+      $ARM $inc -o "$d/bin" tests/$t.c $mad src/atomics_mt.c -lpthread -lm
+      ;;
+    tsan)
+      gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread $inc -o "$d/bin" tests/$t.c $mad -lpthread -lm
+      ;;
+  esac
+}
+# t6l KIND TEST CHECKS [ARGUMENTS]: built, run, passed, with that many checks made. {D} in the arguments is the run's own folder
+t6l() {
+  local kind=$1 t=$2 n=$3 d="$W/t6l/$2.$1" how=""
+  shift 3
+  t6l_build $kind $t || return 1
+  [ $kind = arm ] && how="qemu-arm-static"
+  [ $kind = tsan ] && how="setarch $(uname -m) -R"
+  $how "$d/bin" "${@//\{D\}/$d}" > "$d/out.txt" 2> "$d/err.txt" || {
+    grep '^  FAIL' "$d/out.txt" || tail -3 "$d/err.txt"
+    return 1
+  }
+  ! grep -q 'ThreadSanitizer' "$d/err.txt" &&
+    grep -qx 'PASSED: 0 failure(s)' "$d/out.txt" &&
+    [ $(grep -c '^  ok ' "$d/out.txt") = $n ]
+}
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "tclk.$k" "the unit's slow kernel clock turned into true time ($k)" \
+      "t6l $k tclk_test 30"
+    chk "beatclk.$k" "our clock of the master's beat, and the log's line about it ($k)" \
+      "t6l $k beatclk_test 63"
+    chk "grid.$k" "the beat grid before a track's first beat ($k)" \
+      "t6l $k grid_test 9"
+    chk "beatplan.$k" "what is to become of our next beat for the others: each reason of the decision, at its bounds ($k)" \
+      "t6l $k beatplan_test 65"
+    chk "aurules.$k" "the audio thread by ten rules, on a sound card that fails, runs dry and comes back ($k)" \
+      "t6l $k aurules_test 11 $([ $k = host ] && echo 2000 || echo 100)"
+    chk "syncclock.$k" "BEAT SYNC between two units on their slow clocks ($k)" \
+      "t6l $k syncclock_test 67 {D}"
+    chk "syncdeck.$k" "a synced deck as the DJ meets it ($k)" \
+      "t6l $k syncdeck_test 410 {D}"
+    chk "syncnet.$k" "three of our players on one network: who hears what of whom, and a deck in SYNC while two devices have one number ($k)" \
+      "t6l $k syncnet_test 35 {D}"
+    chk "deckskip.$k" "what BEAT SYNC needs of the deck: the skip and the timed start, to the sample ($k)" \
+      "t6l $k deckskip_test 40"
+    chk "slipkeys.$k" "SLIP, the hot cues, the loop keys and REV as a CDJ has them: where the music is after each key ($k)" \
+      "t6l $k slipkeys_test 122"
+    chk "loadsync.$k" "the MASTER's track changes while another player follows in sync ($k)" \
+      "[ -d '$W/t6l/stick' ] ||
+       python3 -I tests/synth_stick.py '$W/t6l/stick' --long 120 > /dev/null;
+       t6l $k loadoff_test 23 '$W/t6l/stick' {D} sync"
+  else
+    need "tclk.arm, beatclk.arm, grid.arm, beatplan.arm, aurules.arm, syncclock.arm, syncdeck.arm, syncnet.arm, deckskip.arm, slipkeys.arm, loadsync.arm: ARMv5 tclk_test, beatclk_test, grid_test, beatplan_test, aurules_test, syncclock_test, syncdeck_test, syncnet_test, deckskip_test, slipkeys_test and loadoff_test's sync part (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+chk loadsync.tsan "the same loads, race-free under ThreadSanitizer" \
+  "[ -d '$W/t6l/stick' ] ||
+   python3 -I tests/synth_stick.py '$W/t6l/stick' --long 120 > /dev/null;
+   t6l tsan loadoff_test 23 '$W/t6l/stick' {D} sync &&
+   ! grep -q 'ThreadSanitizer' '$W/t6l/loadoff_test.tsan/loadoff.log'"
+if [ -f "$W/pl_packets.txt" ]; then
+  chk beatclk.real "a real CDJ and a real mixer as master: our deck follows them" \
+    "t6l host beatclk_test 2 real '$W/pl_packets.txt'"
+else pskip "beatclk.real: a real CDJ and mixer as master (MDJ_REAL/prolink: section 6)"; fi
+chk plnet.priority "the beat thread runs between the 1 ms reader and the audio thread, or the player does not build" \
+  "words 2 &&
+   rm -rf '$W/t6l/prio' &&
+   mkdir -p '$W/t6l/prio' &&
+   for p in 40 50; do
+     cp -a src '$W/t6l/prio/src' &&
+     sed -i -E 's/^([[:space:]]*#[[:space:]]*define[[:space:]]+MDJ_BEAT_PRIO[[:space:]]+)45\\b/\\1'\$p'/' '$W/t6l/prio/src/dj/mdj_plnet.h' &&
+     ! gcc -fsyntax-only -std=gnu11 -DHAVE_CONFIG_H -I'$W/t6l/prio/src/mp3' '$W/t6l/prio/src/mdj_player.c' 2> '$W/t6l/prio/err' &&
+     grep -q 'the beat thread runs between the two' '$W/t6l/prio/err' &&
+     rm -rf '$W/t6l/prio/src' ||
+     exit 1;
+   done"
+if [ "$(beat_priority "$W/plnet_prio.txt")" != refused ]; then
+  # needs: plnet.host
+  chk threads.one_cpu "on one processor, as on the unit, the kernel gives the beat thread SCHED_FIFO 45 and every other thread still gets its turn" \
+    "rm -rf '$W/one_cpu' &&
+     mkdir -p '$W/one_cpu/work' &&
+     CPU=\$(taskset -cp \$\$ | grep -o '[0-9]*\$') &&
+     gcc -O2 -std=gnu11 -fwrapv -Isrc -o '$W/one_cpu/plnet_test' tests/plnet_test.c -lpthread -lm &&
+     taskset -c \$CPU '$W/one_cpu/plnet_test' > '$W/one_cpu/plnet.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/one_cpu/plnet.txt' &&
+     [ \"\$(beat_priority '$W/one_cpu/plnet.txt')\" = granted ] &&
+     [ \$(grep -c '^  ok ' '$W/one_cpu/plnet.txt') = \$(grep -c '^  ok ' '$W/plnet_prio.txt') ] &&
+     taskset -c \$CPU '$W/beatwait_test' > '$W/one_cpu/beatwait.txt' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/one_cpu/beatwait.txt' &&
+     grep -q 'its priority here: SCHED_FIFO 45, as on the unit' '$W/one_cpu/beatwait.txt' &&
+     [ \$(grep -c '^  ok ' '$W/one_cpu/beatwait.txt') = \$(grep -c '^  ok ' '$W/beatwait_test.out') ] &&
+     taskset -c \$CPU '$W/rdmain' tests/testdata '$W/one_cpu/work' > '$W/one_cpu/rdmain.txt' 2> '$W/one_cpu/rdmain.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/one_cpu/rdmain.txt' &&
+     [ \$(grep -c '^  ok ' '$W/one_cpu/rdmain.txt') = \$(grep -c '^  ok ' '$W/rdmain.txt') ] &&
+     cp -a '$W/t6l/stick' '$W/one_cpu/stick' &&
+     taskset -c \$CPU '$W/t6l/loadoff_test.host/bin' '$W/one_cpu/stick' '$W/one_cpu/work' sync > '$W/one_cpu/loadsync.txt' 2> '$W/one_cpu/loadsync.err' &&
+     grep -qx 'PASSED: 0 failure(s)' '$W/one_cpu/loadsync.txt' &&
+     [ \$(grep -c '^  ok ' '$W/one_cpu/loadsync.txt') = \$(grep -c '^  ok ' '$W/t6l/loadoff_test.host/out.txt') ]"
+else need "threads.one_cpu: the thread tests on one processor, the beat thread at SCHED_FIFO 45: this kernel gives this run no real-time priority (root has one; an unprivileged container has not)"; fi
+chk sync_faults.self "the sync's tests, tested: one fault of each kind, each caught by its test" \
+  "mkdir -p '$W/t6l' &&
+   python3 -I tests/sync_faults.py '$W/t6l/faults' --fit > '$W/t6l/faults_fit.txt' &&
+   says '$W/t6l/faults_fit.txt' '310 faults, 0 that no longer fit' &&
+   python3 -I tests/sync_faults.py '$W/t6l/faults' --few > '$W/t6l/faults.txt' &&
+   grep -q '^38 faults, 38 caught\$' '$W/t6l/faults.txt'"
+chk oldkernel.programs "the tests that run on an emulated old kernel by hand (tools/oldkernel/) build for the unit's processor" \
+  "bash ../tools/oldkernel/build.sh '$ROOT' '$W/oldkernel' > '$W/oldkernel.txt' 2>&1 &&
+   says '$W/oldkernel.txt' 'OLD KERNEL PROGRAMS BUILT: 24, for 27 runs'"
+chk oldkernel.archive "... and pack with the box's own BusyBox and C library into the archive that kernel starts from" \
+  "python3 -I -B ../tools/oldkernel/initramfs.py '$W/oldkernel.cpio.gz' '$W/oldkernel' tests/testdata '$BBROOT' > '$W/oldkernel_archive.txt' &&
+   grep -q '^OLD KERNEL ARCHIVE WRITTEN: ' '$W/oldkernel_archive.txt' &&
+   gzip -t '$W/oldkernel.cpio.gz'"
+chk oldkernel.judge "... and what that machine says is judged right, a failure behind an unfinished line too" \
+  "python3 -I -B ../tools/oldkernel/judge.py --selftest > '$W/oldkernel_judge.txt' 2>&1 &&
+   says '$W/oldkernel_judge.txt' 'OLD KERNEL JUDGE PASSED: 11 cases of 11, 27 runs on the list'"
+section "release A64, three fixes on the screens (FINDINGS Addendum 104; DECISIONS W69)"
+answers() {   # NAME COUNT TEST PROGRAM...: that test of tests/ with that build; COUNT results, all "ok". text_check.py asks tests/text_test.c, the player's own functions, and knows the
+  local out="$W/$1.txt" right      # answers from elsewhere; odd_tracks.py has the whole player load tracks that are not the usual ones
+  python3 -I -B "tests/$3" "${@:4}" > "$out" 2>&1 || { tail -5 "$out"; return 1; }
+  right=$(grep -c '^  ok ' "$out")
+  [ "$right" = "$2" ] || { echo "$right results, not $2: a check came or went ($out)"; return 1; }
+}
+chk letters.host "names in 34 languages, whole and broken, from the export to the screen and to their place in the lists" \
+  "gcc -O2 -std=gnu11 -fwrapv -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-format-truncation -Werror -Isrc -o '$W/text_test' tests/text_test.c -lm &&
+   answers letters_host 46 text_check.py '$W/text_test'"
+chk letters.san "the same under ASan+UBSan: no byte is read past a name's end" \
+  "gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -o '$W/text_san' tests/text_test.c -lm &&
+   answers letters_san 46 text_check.py '$W/text_san'"
+chk letters.x32 "the same as 32-bit code" \
+  "$X32 -Isrc -o '$W/text32' tests/text_test.c && answers letters_x32 46 text_check.py '$W/text32'"
+if [ $QEMU_OK = 1 ]; then
+  chk letters.arm "the same as compiled for the unit, under qemu-arm" \
+    "$ARM -Isrc -o '$W/arm/text_test.armv5' tests/text_test.c src/atomics_mt.c -lm &&
+     answers letters_arm 46 text_check.py qemu-arm-static '$W/arm/text_test.armv5'"
+else need "letters.arm: the letters as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk letters.screens "the eleven screens of these fixes are the approved ones, drawn by the player under ASan+UBSan" \
+  "python3 -I -B tests/screens.py check --player '$W/player_san' --run '$W/letters_screens' not_analysed plain_start plain_half plain_end usb_tracks usb_playlist list_accents list_alphabets list_playlists title_russian title_greek > '$W/letters_screens.txt' ||
+   { tail -5 '$W/letters_screens.txt'; false; }"
+chk odd_tracks.host "tracks that are not the usual ones, picked in the whole player: long paths in four scripts, an analysis that is there in part" \
+  "answers odd_tracks_host 21 odd_tracks.py '$W/mdj_player'"
+chk odd_tracks.san "the same under ASan+UBSan" \
+  "answers odd_tracks_san 21 odd_tracks.py '$W/player_san'"
+chk odd_tracks.x32 "the same from the 32-bit player" \
+  "answers odd_tracks_x32 21 odd_tracks.py '$W/player32'"
+if [ $QEMU_OK = 1 ]; then
+  chk odd_tracks.arm "the same from the ARMv5 player that goes into the images, under qemu-arm" \
+    "answers odd_tracks_arm 21 odd_tracks.py qemu-arm-static '$W/arm/mdj_player.armv5'"
+else need "odd_tracks.arm: the tracks that are not the usual ones, from the ARMv5 player (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+letters_cost() {   # WHAT LOW HIGH: the unit's instructions with names that are not plain, counted as cost.library_sort and cost.browser_frame count theirs: "sort", 4,000 in Latin, Greek and Cyrillic letters;
+  local file="$W/bigall.pdb" names=4000 from to n=1      # "broken", the sort of 500 that are no text; "frame", one of the browser's with the first ones
+  [ "$1" != broken ] || { file="$W/bigbroken.pdb"; names=500; }
+  if [ "$1" != frame ]; then
+    brbench_says "sort: $names tracks by title" sort "$file" || { echo "the bench does not say it sorted them"; return 1; }
+    from=$(count brbench_sym load "$file"); to=$(count brbench_sym sort "$file")
+  else
+    n=10
+    brbench_says '10 frames of the browser \(the tracks\), 4000 tracks, .*' frames "$file" 0 10 || { echo "the bench does not say it drew them"; return 1; }
+    from=$(count brbench_sym frames "$file" 0 0); to=$(count brbench_sym frames "$file" 0 10)
+  fi
+  are_counts "$from" "$to" || return 1
+  figure "$(((to-from)/n)) ARM instructions, $2 to $3 allowed"
+  [ $(((to-from)/n)) -ge "$2" ] && [ $(((to-from)/n)) -le "$3" ]
+}
+if [ $QEMU_OK = 1 ]; then
+  # needs: cost.library_build
+  chk letters.cost_sort "names with accents, Greek and Cyrillic do not make the sort expensive: 4,000 of them" \
+    "python3 -I tests/bigpdb.py '$W/bigall.pdb' 4000 50 80 --letters && letters_cost sort 5000000 30000000"
+  # needs: cost.library_build letters.cost_sort
+  chk letters.cost_frame "nor the browser's frame that shows them" \
+    "letters_cost frame 100000 700000"
+  # needs: cost.library_build
+  chk letters.cost_broken "nor do names that are no text: 500 titles of 95 bytes that never begin a letter, 90 of them the same" \
+    "python3 -I tests/bigpdb.py '$W/bigbroken.pdb' 500 4 8 --broken && letters_cost broken 1000000 10000000"
+else need "letters.cost_sort, letters.cost_frame, letters.cost_broken: what the letters cost on the ARM926: qemu-arm and brbench"; fi
+section "release A64, the deck (FINDINGS Addendum 105)"
+deck_part() {   # N COUNT: part [N] of tests/transport_test.c made COUNT checks in the host's run above
+  local made
+  made=$(awk -v part="[$1]" 'index($0, part) == 1 { on = 1; next } /^(\[|TRANSPORT)/ { on = 0 } on && /^  ok / { n++ } END { print n + 0 }' "$W/transport_test.out")
+  [ "$made" = "$2" ] || { echo "transport_test [$1]: $made checks, not $2"; return 1; }
+}
+chk transport.loops "a loop set by its button runs from wherever in the beat it is pressed, in phase and without a click: every size at every sixteenth of a beat" \
+  "deck_part 9 19 && deck_part 10 3 && deck_part 11 4 && deck_part 12 17"
+deck_check() {   # NAME PLAYER...: tests/deck_check.py with that player, in a folder of its own; its 187 checks
+  local out="$W/deck_check_$1.txt" dir="$W/deck_check_$1"; shift
+  python3 -I -B tests/deck_check.py "$dir" "$@" > "$out" || { grep '^  FAIL' "$out"; tail -2 "$out"; return 1; }
+  ok64 "$out" 187
+}
+chk deck_check.host "the deck as the DJ meets it, on the screen, the lights and the stick: My Settings taken once, by their content, whatever the unit's dates say" \
+  "deck_check pc '$W/mdj_player'"
+chk deck_check.san "the same under ASan+UBSan" \
+  "deck_check san '$W/player_san'"
+chk deck_check.x32 "the same from the 32-bit player" \
+  "deck_check x32 '$W/player32'"
+if [ $QEMU_OK = 1 ]; then
+  chk deck_check.arm "the same from the ARMv5 player that goes into the images, under qemu-arm" \
+    "deck_check arm qemu-arm-static '$W/arm/mdj_player.armv5'"
+else need "deck_check.arm: deck_check.arm (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk deck_check.tsan "the same under ThreadSanitizer, race-free with NO suppression: a load's thread hands the deck the library's BPM" \
+  "gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc/mp3 -o '$W/deck_player_tsan' src/mdj_player.c $MAD -lpthread -lm &&
+   deck_check tsan setarch \$(uname -m) -R '$W/deck_player_tsan' &&
+   ! grep -l ThreadSanitizer '$W'/deck_check_tsan/run_*/log.txt"
+deck_walk() {   # KIND: tests/walk_test.c built so, on a stick of its own; its 33 checks
+  local d="$W/walk_$1" how=""
+  rm -rf "$d"
+  mkdir -p "$d/w"
+  python3 -I -B tests/synth_stick.py "$d/stick" --long 120 > /dev/null || return 1
+  case $1 in
+    pc) gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o "$d/bin" tests/walk_test.c $MAD -lpthread -lm ;;
+    san) san64 "$d/bin" tests/walk_test.c ;;
+    x32) $X32 -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o "$d/bin" tests/walk_test.c $MAD ;;
+    arm) $ARM -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o "$d/bin" tests/walk_test.c $MAD src/atomics_mt.c -lpthread -lm; how=qemu-arm-static ;;
+    tsan) gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=thread -DHAVE_CONFIG_H -Isrc -Isrc/mp3 -o "$d/bin" tests/walk_test.c $MAD -lpthread -lm; how="setarch $(uname -m) -R" ;;
+  esac
+  $how "$d/bin" "$d/stick" "$d/w" > "$d/out.txt" 2> "$d/err.txt" || { grep '^  FAIL' "$d/out.txt"; tail -3 "$d/err.txt"; return 1; }
+  ! grep -q ThreadSanitizer "$d/err.txt" "$d/w/loadoff.log" && ok64 "$d/out.txt" 33
+}
+chk walk.host "TRACK SEARCH and CONTINUE past the tracks that cannot be played, on the player's own threads" \
+  "deck_walk pc"
+chk walk.san "the same under ASan+UBSan" \
+  "deck_walk san"
+chk walk.x32 "the same as a 32-bit program" \
+  "deck_walk x32"
+if [ $QEMU_OK = 1 ]; then
+  chk walk.arm "the same as compiled for the unit, under qemu-arm" \
+    "deck_walk arm"
+else need "walk.arm: walk.arm (qemu-arm-static cannot run a static ARM binary here — see section 8)"; fi
+chk walk.tsan "the same under ThreadSanitizer, race-free with NO suppression" \
+  "deck_walk tsan"
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "jumpwait.$k" "with QUANTIZE a hot cue, RELOOP and SLIP's way back wait for their place in the beat, to the sample, and a halved loop plays its beat out" \
+      "t6l $k jumpwait_test 238 {D}"
+  else
+    need "jumpwait.arm: what waits for the beat, as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+for k in host san tsan; do
+  chk "jumprace.$k" "hot cues and RELOOP on the panel while the deck plays, on the player's own threads: the beat runs on through every jump in the sound" \
+    "t6l $k jumprace_test 10 {D}"
+done
+# same_record KIND...: the deck's random play had the same record in each of these builds
+same_record() {
+  local k one="" all=""
+  for k in "$@"; do
+    one="$(grep '^THE RECORD: ' "$W/t6l/deckplay_test.$k/out.txt")" || return 1
+    all+="$k: $one"$'\n'
+  done
+  [ "$(grep -c "${one#*: }" <<< "$all")" = $# ] || {
+    echo "$all"
+    return 1
+  }
+}
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "deckplay.$k" "the deck's random play: whatever is pressed, and whatever befalls it, the deck keeps its rules ($k)" \
+      "t6l $k deckplay_test 2 1 200"
+  else
+    need "deckplay.arm: the deck's random play, as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+# needs: deckplay.host deckplay.san deckplay.x32 deckplay.arm
+chk deckplay.same "all that the deck knows, answers and gives out in that play is the same in each of these builds" \
+  "same_record host san x32 $([ $QEMU_OK = 1 ] && echo arm)"
+chk deck_beside.self "two versions of the deck side by side: the deck beside itself is the same, and planted faults are noticed" \
+  "python3 -I -B tests/deck_beside.py '$W/deck_beside' . . plays=60 > '$W/deck_beside.txt' &&
+   says '$W/deck_beside.txt' '60 plays of 150 actions (host): the same after every action' &&
+   python3 -I -B tests/deck_beside.py '$W/deck_beside' --few plays=60 > '$W/deck_beside_few.txt' &&
+   says '$W/deck_beside_few.txt' '8 faults, 8 noticed in 60 plays'"
+chk deck_faults.self "the deck's tests, tested" \
+  "python3 -I -B tests/deck_faults.py '$W/deck_faults' --fit > '$W/deck_faults_fit.txt' &&
+   says '$W/deck_faults_fit.txt' '466 faults, 0 that no longer fit' &&
+   python3 -I -B tests/deck_faults.py '$W/deck_faults' --few > '$W/deck_faults.txt' &&
+   grep -q '^22 faults, 22 caught\$' '$W/deck_faults.txt'"
+# release A64, the round of fixes after the independent review (FINDINGS Addendum 102 §12): a damaged FLAC, and the checks' own eyes. They stand after the others, so that the line numbers
+# cited above stay valid
+flac() {   # KIND CHECKS [ARGUMENTS]: tests/flac_test.c built that way and run through run64, in a folder of its own
+  local kind=$1 n=$2 d="$W/flac_$1" how="" in="-DHAVE_CONFIG_H -Isrc -Isrc/mp3"
+  shift 2
+  rm -rf "$d"
+  mkdir -p "$d"
+  case $kind in
+    host) gcc -O2 -std=gnu11 -fwrapv $in -o "$d.bin" tests/flac_test.c $MAD -lpthread -lm ;;
+    san) san64 "$d.bin" tests/flac_test.c ;;
+    x32) $X32 -DNDEBUG $in -o "$d.bin" tests/flac_test.c $MAD ;;
+    arm) $ARM -DNDEBUG $in -o "$d.bin" tests/flac_test.c $MAD src/atomics_mt.c -lpthread -lm && how=qemu-arm-static ;;
+    tsan) gcc -O1 -g -std=gnu11 -fwrapv $in -fsanitize=thread -o "$d.bin" tests/flac_test.c $MAD -lpthread -lm && how="setarch $(uname -m) -R" ;;
+  esac || return 1
+  run64 "$d/out.txt" "$n" $how "$d.bin" "$d" tests/testdata "$@"
+}
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "flac.$k" "a FLAC that is damaged, or goes on with another file's bytes, plays what is left of it, each frame in its place, silence for what is missing" \
+      "flac $k 54"
+  else
+    need "flac.arm: a damaged FLAC as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+chk flac.tsan "the same player's part race-free: the decoder's thread in the middle of a search, and the main loop that ends it" \
+  "flac tsan 5 --player"
+ended() {   # tests/ended.c, a test that ends the way it is told to: run64 takes the good one, and refuses each of the others for its reason
+  local d="$W/ended" how with run why
+  rm -rf "$d"
+  for with in none address thread; do
+    mkdir -p "$d"
+    gcc -O0 -g $([ $with = none ] || echo -fsanitize=$with) -o "$d/$with" tests/ended.c -lpthread || return 1
+  done
+  while read -r how with why; do
+    run=""
+    [ $with = thread ] && run="setarch $(uname -m) -R"
+    mkdir -p "$d/$how"
+    if run64 "$d/$how/out.txt" 2 $run "$d/$with" "$d/$how" "$how" > "$d/$how.txt"; then
+      [ "$how" = good ] || { echo "$how: taken for a pass"; return 1; }
+    else
+      grep -q "$why" "$d/$how.txt" || { echo "$how: refused, but not for '$why'"; cat "$d/$how.txt"; return 1; }
+    fi
+  done <<'HOW'
+good none (never)
+leak address LeakSanitizer
+race thread ThreadSanitizer
+exit none ended with 3
+short none 1 checks, not 2
+fail none FAIL three
+HOW
+}
+chk checks.ended "the checks tested: run64 takes a test that passed, and refuses one that leaks, one that races and says so in a log of its own" \
+  "ended"
+section "release A65, what a stick carries on (FINDINGS Addendum 108)"
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "settings.$k" "the settings' file as release A64 has written it: read, and written again byte for byte ($k)" \
+      "t6l $k settings_test 7 {D}"
+  else
+    need "settings.arm: the settings' file, as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+section "release A65, the player's real main: its start, a pass, its end (FINDINGS Addendum 108)"
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "pass.$k" "one pass of the main loop as the unit makes it, on stand-ins: each of its lines does its work, when that is due and not before" \
+      "t6l $k pass_test 55 {D}/w"
+  else
+    need "pass.arm: the main loop's pass, as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+# the save's job (FINDINGS Addendum 111): each of its steps takes a third of a second of that unit's time, and the sessions at random are 20 of 60 things
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "savejob.$k" "what goes to the stick is written by a job: the main loop waits for nothing of it, whatever happens at each step of a save ($k)" \
+      "t6l $k savejob_test 59 {D}/w"
+    chk "savesync.$k" "one of two players saves onto a slow stick, and the other one in SYNC with it hears nothing of that ($k)" \
+      "t6l $k savesync_test 4 {D}"
+  else
+    need "savejob.arm, savesync.arm: the save's job, as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+chk savejob.tsan "the save's job and all that goes on beside it, race-free under ThreadSanitizer" \
+  "t6l tsan savejob_test 59 {D}/w &&
+   t6l tsan savesync_test 4 {D}"
+# the player with a pretend unit around it: tests/ways_unit.c has the C library's names. (The checked calls of a fortified build would go past it.) Nothing
+# of it is started before ways_asked has seen that the player asks for nothing else that could reach a device of this computer
+WAYS="-U_FORTIFY_SOURCE -DHAVE_CONFIG_H -Isrc -Isrc/mp3"
+ways_asked() {
+  [ ! -f "$W/ways_asked.ok" ] || return 0
+  gcc -O2 -std=gnu11 -fwrapv $WAYS -c -o "$W/ways_player.o" src/mdj_player.c &&
+    gcc -O2 -std=gnu11 -fwrapv $WAYS -c -o "$W/ways_unit.o" tests/ways_unit.c || return 1
+  python3 -I -B tests/ways_test.py --asks "$W/ways_player.o" "$W/ways_unit.o" > "$W/ways_asked.txt" || {
+    cat "$W/ways_asked.txt"
+    return 1
+  }
+  # (and a program that asks for system() is not let through)
+  echo 'int system(const char *); int main(void) { return system("true"); }' | gcc -x c -c -o "$W/ways_planted.o" - &&
+    ! python3 -I -B tests/ways_test.py --asks "$W/ways_planted.o" "$W/ways_unit.o" > "$W/ways_planted.txt" &&
+    grep -q 'but what of system?' "$W/ways_planted.txt" || { echo "a call of system() was let through"; return 1; }
+  mv "$W/ways_asked.txt" "$W/ways_asked.ok"
+}
+ways() {   # KIND: that player built so, and sent all its ways
+  local kind=$1 d="$W/ways.$1" how="" src="src/mdj_player.c tests/ways_unit.c $MAD"
+  ways_asked || return 1
+  mkdir -p "$d"
+  case $kind in
+    host) gcc -O2 -std=gnu11 -fwrapv $WAYS -o "$d/player" $src -lpthread -lm ;;
+    san) gcc -O1 -g -std=gnu11 -fwrapv -fsanitize=address,undefined -fno-sanitize-recover=all $WAYS -o "$d/player" $src -lpthread -lm ;;
+    x32) $X32 $WAYS -o "$d/player" $src ;;
+    arm) $PLAYER_ARM $WAYS -o "$d/player" $src src/atomics_mt.c -lpthread ;;
+  esac || return 1
+  [ $kind = arm ] && how="qemu-arm-static"
+  python3 -I -B tests/ways_test.py "$d" $how "$d/player" > "$d/out.txt" || {
+    grep '^  FAIL' "$d/out.txt"
+    return 1
+  }
+  grep -qx 'PASSED: 0 failure(s)' "$d/out.txt" && [ $(grep -c '^  ok ' "$d/out.txt") = 296 ]
+}
+for k in host san x32 arm; do
+  if [ $k != arm ] || [ $QEMU_OK = 1 ]; then
+    chk "ways.$k" "the player's real main by 29 ways, in through its start and out again, on a pretend unit: the exit code and the note by which the stock app comes back" \
+      "ways $k"
+  else
+    need "ways.arm: the player's real main, as compiled for the unit (qemu-arm-static cannot run a static ARM binary here — see section 8)"
+  fi
+done
+chk pass_faults.self "the tests of the player's real main, tested" \
+  "python3 -I -B tests/pass_faults.py '$W/pass_faults' --fit > '$W/pass_faults_fit.txt' &&
+   says '$W/pass_faults_fit.txt' '151 faults, 0 that no longer fit' &&
+   python3 -I -B tests/pass_faults.py '$W/pass_faults' --few > '$W/pass_faults.txt' &&
+   grep -q '^22 faults, 22 caught\$' '$W/pass_faults.txt'"
+# a picture that Sander has not seen counts as approved until he says otherwise (DECISIONS W65). So every run names them, and the one that clears a player above all
+python3 -I -B tests/screens.py unseen | sed 's/^/        /'
+cd "$ROOT"
 
-if [ "${MDJ_DEV:-0}" = 1 ]; then verdict=" — DEVELOPMENT RUN (MDJ_DEV=1): clears nothing"
-elif [ $fails -gt 0 ]; then verdict=" — clears nothing"
-elif [ $skips -gt 0 ]; then verdict=" — the verify.sh gate holds for the instrumentation image; NOT for the add-on image, which carries the player ($skips player leg(s) skipped; MDJ_CLEAR=player requires them)"
-else verdict=" — no leg skipped: the verify.sh gate holds for the instrumentation image and for the add-on image; clearing either also takes the independent review and its step in SAFETY §4 (docs/RELEASES.md)"; fi
-echo; echo "== done: $fails failure(s), $skips skip(s)$verdict =="
-rm -rf "$W"
-[ "${MDJ_DEV:-0}" = 1 ] && [ $fails = 0 ] && exit 99            # a development run never exits 0
+section "10. docs"
+chk docs.player_files "every file of the player is listed in player/README.md, in its own words" \
+  "docs_player_files"
+chk docs.tools "every firmware/ and tools/ script is listed in README.md" \
+  "docs_tools"
+chk docs.current_release "the public front page and guide name the release that docs/RELEASES.md has as cleared" \
+  "python3 -I -B tools/gate_checks.py --release > '$W/current_release.txt' 2>&1"
+chk docs.record "every addendum has its file and its line in the index, and nothing else stands in the record" \
+  "python3 -I -B tools/gate_checks.py --record > '$W/record.txt' 2>&1"
+chk docs.manual "the manual's button table is what the player's own keymap says, and its pictures are the approved screens" \
+  "python3 -I -B tools/manual/buttons.py '$ROOT' --check > '$W/manual_buttons.txt' 2>&1 &&
+   python3 -I -B tools/manual/pictures.py '$ROOT' --check > '$W/manual_pictures.txt' 2>&1"
+chk hook.self "what is looked at before each commit: a wrong pin, an addendum without its line, C not laid out and a name of the library are refused" \
+  "if public_copy; then
+     figure 'the public copy has no such hook';
+   else
+     python3 -I -B maint/hooks/test_pre_commit.py '$W/hook' '$PDB' > '$W/hook.txt' 2>&1 &&
+     if [ -x '${CLANG_FORMAT:-$HOME/.cache/mdj/clang-format-22.1.8/clang-format}' ]; then
+       says '$W/hook.txt' 'HOOK TESTS PASSED: 35 cases';
+     else
+       says '$W/hook.txt' 'HOOK TESTS PASSED: 29 cases, none of the layout (clang-format 22.1.8 is not here)';
+     fi;
+   fi"
+chk private.outside "the run left no file outside its folder that names anything of the library" \
+  "python3 -I -B tools/gate_private.py --outside '$PDB' '$W/tree.before' > '$W/outside.txt' 2>&1"
+chk tree.unchanged "the run left the tree as it found it, outside logs/ and .git/" \
+  "tree_unchanged"
+chk vm_check.at_end "at the end as at the start: this run still holds the gate VM's lock, no emulator runs" \
+  "python3 -I tools/vm_quiet_check.py"
+
+# --- the end --------------------------------------------------------------------------------------------------------
+
+one_by_one                   # (should a group of checks side by side still be open: every result is told and counted)
+
+# what was to run ran, or a line above gives the reason: with --only the checks asked for, else every check of --list
+if [ ${#WANTED[@]} = 0 ]; then
+  printf '%s\n' "${RAN[@]}" > "$W/ran.txt"
+  printf '%s\n' "${CANNOT[@]}" > "$W/cannot.txt"
+  python3 -I -B "$ROOT/tools/gate_checks.py" --account "$W/ran.txt" "$W/cannot.txt" > "$W/account.txt" 2>&1
+  accounted=$?
+  account="$(tail -1 "$W/account.txt")"
+  if [ $accounted = 3 ]; then
+    while read -r line; do fail "$line"; done < <(sed '$d' "$W/account.txt")
+  elif [ $accounted != 0 ]; then
+    fail "the checks that ran could not be held against --list: $account"
+  fi
+else
+  missed=()
+  for name in $names; do
+    ran "$name" || { fail "$name: asked for or needed, and it did not run"; missed+=("$name"); }
+  done
+  if [ ${#missed[@]} -gt 0 ]; then
+    echo "        because of what this call or this machine does not have:"
+    printf '%s\n' "${CANNOT[@]}" | python3 -I -B "$ROOT/tools/gate_checks.py" --about "${missed[@]}" | sed 's/^/          /'
+  fi
+  account=""
+fi
+echo
+echo "the slowest of ${#TOOK[@]} checks, in seconds; all together $(printf '%s\n' "${TOOK[@]}" | awk '{s += $1} END {printf "%.0f", s}'):"
+printf '%s\n' "${TOOK[@]}" | LC_ALL=C sort -rn | head -12 | awk '{printf "  %8s  %s\n", $1, $2}'
+
+if [ $fails -gt 0 ] || [ $KEEP = 1 ]; then
+  echo "the work folder stays: $W ($(du -sh "$W" | cut -f1)). It holds copies of the owner's files: delete it when you have seen it"
+else
+  rm -rf "$W"
+fi
+[ -z "$account" ] || echo "$account"
+
+if [ ${#WANTED[@]} -gt 0 ]; then
+  echo "== a run with --only, ${#RAN[@]} check(s): $fails failure(s), $skips skip(s) — clears nothing =="
+else
+  if [ "${MDJ_DEV:-0}" = 1 ]; then verdict="DEVELOPMENT RUN (MDJ_DEV=1): clears nothing"
+  elif [ $fails -gt 0 ]; then verdict="clears nothing"
+  elif [ $skips -gt 0 ]; then
+    verdict="the verify.sh gate holds for the instrumentation image; NOT for the add-on image, which carries the player"
+    verdict="$verdict ($skips player check(s) skipped; MDJ_CLEAR=player requires them)"
+  else
+    verdict="no check skipped: the verify.sh gate holds for the instrumentation image and for the add-on image; clearing"
+    verdict="$verdict either also takes the independent review and its step in SAFETY §4 (docs/RELEASES.md)"
+  fi
+  echo "== done: $fails failure(s), $skips skip(s) — $verdict =="
+fi
+
+# a development run and a run with --only never exit 0
+if [ $fails = 0 ] && { [ "${MDJ_DEV:-0}" = 1 ] || [ ${#WANTED[@]} -gt 0 ]; }; then exit 99; fi
+# more than 98 failures give 98: 99 is taken, and an exit code of 256 would read as 0
+[ $fails -le 98 ] || fails=98
 exit $fails

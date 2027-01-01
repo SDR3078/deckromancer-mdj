@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """nudge_check.py LOG JOGREC — tests/testdata/sim_nudge.txt through the player (test player 6b; DECISIONS Q154, Q155, Q170, and since
-test player 6c Q174, level A only; src/mdj_nudge.h; FINDINGS Addendum 79 §1, §3 and §6, Addendum 80 §2):
+test player 6c Q174, level A only; src/dj/mdj_nudge.h; FINDINGS Addendum 79 §1, §3 and §6, Addendum 80 §2):
   - one level: test player 6b's level switch is gone (Q174): its sim events NUDGELEVEL and NUDGEGONE are unknown to the player (3 and 1
     "sim: unknown event" lines), no "NUDGE" toast at all, every push at level A (6b's player switched to B and C at them, and its shifts
     then differ from level A's model below);
   - the pushes, for CONSISTENCY with the C code: each one's shift (the frame heard against the deck's tempo, the player's own line) against
-    this checker's model, which is the same algorithm as src/mdj_nudge.h written again in Python — the rim's speed over the last 20 ms of
+    this checker's model, which is the same algorithm as src/dj/mdj_nudge.h written again in Python — the rim's speed over the last 20 ms of
     counts (each count spread over the time since the read with the count before it, a movement's first over at least 6 ms; the window
     ending at the last count, or 8 ms before now once none came for 8 ms), the movement check on fixed 60 ms blocks of the nudge's clock
     (the player's line gives the clock at the push's start: 0, then each push's start the last one's plus its reads, as only the PUSHes

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mdj_framerec.py — read the per-frame record's file (test player 6f; player/src/mdj_framerec.h; FINDINGS Addendum 85; DECISIONS Q200, Q203).
+"""mdj_framerec.py — read the per-frame record's file (test player 6f; player/src/dj/mdj_framerec.h; FINDINGS Addendum 85; DECISIONS Q200, Q203).
 
 On the unit, `: > /tmp/mdj_framerec` starts a recording and removing the file stops it; the player then writes /tmp/mdj_framerec.bin (RAM),
 which `tools/mdj_net.py get /tmp/mdj_framerec.bin` fetches. This prints the file's header, the frames under each urgency rule (and the window's

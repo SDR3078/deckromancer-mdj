@@ -1,0 +1,33 @@
+# How the player's C and the C of its tests are laid out: one step a line, two blanks for each level, at most 120 characters. tools/format.sh
+# lays a file out so, and the gate's check source.format asks for it. The files that are not ours to lay out are in .clang-format-ignore.
+# This is for clang-format 22.1.8, the one that setup.sh fetches: another version breaks lines at other places.
+Language: C
+BasedOnStyle: LLVM
+ColumnLimit: 120
+IndentWidth: 2
+
+# one step a line
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+SeparateDefinitionBlocks: Always
+
+# what no formatter may touch: the order of the includes (each file uses what stands above it), braces, and a text, which a search should find in
+# one piece: so a line with a long one is longer than 120
+SortIncludes: Never
+InsertBraces: false
+BreakStringLiterals: false
+
+# a comment that is wider is filled anew
+ReflowComments: Always
+
+# the values of #defines in a column, and the backslashes of a long one close to it
+AlignConsecutiveMacros:
+  Enabled: true
+  AcrossComments: true
+AlignEscapedNewlines: Left
+
+# a macro that is a whole statement, without a semicolon (tests/rdmain_test.c)
+StatementMacros: [PASSES]

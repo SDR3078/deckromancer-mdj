@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """knob_check.py LOG | --unit LOG_0x0d LOG_0x15 | --wav48 OUT — the START and STOP TIME knobs through the player (test player 6c; DECISIONS W46,
-Q180, and Q181 since its follow-up: two knobs, like the CDJ; src/mdj_knob.h; FINDINGS Addendum 80 §5, §10), from tests/testdata/sim_knob.txt's
+Q180, and Q181 since its follow-up: two knobs, like the CDJ; src/dj/mdj_knob.h; FINDINGS Addendum 80 §5, §10), from tests/testdata/sim_knob.txt's
 log (--unit 0x0d) or sim_knobunit.txt's two (--unit 0x0d and 0x15). The knobs' times are the CDJ's (the main tree's FINDINGS Addendum 70: 60 ms
 at its byte 64, 330 at 128, 1,411 at 192), written here.
   LOG       the raw line: the three bytes and each knob's time on the CDJ's scale, when they change, at most once a second — exactly
             "127 0 0: start 330 ms, stop 0 ms", "64 0 0: start 60 ms, stop 0 ms", "64 191 7: start 60 ms, stop 1411 ms" (the default range
             0-254 since test player 6d, the ends the unit reads: 127 and 191 the CDJ's 128 and 192; with 6c's 0-255, 329 and 1367 ms; none for
-            a change and its undoing within the second, nor when the records go on with the same bytes); the calibration's lines: "start byte 1,
-            128-0; stop byte 1, 0-254" and "start byte 0, 0-254; stop byte 1, 0-254 (default)" (none for "start 3 0 255" nor for 6c's
-            one-knob "1 0 255"); and the deck's ramps in each of the four PAUSE/PLAY traces (the "sim: bs" lines: the brake from the PAUSE
+            a change and its undoing within the second, nor when the records go on with the same bytes); and the deck's ramps in each of the four PAUSE/PLAY traces (the "sim: bs" lines: the brake from the PAUSE
             until the deck stands, the start from the PLAY 1.7 s later until the tempo), within two 256-frame blocks and a millisecond of:
             0/60 ms (STOP at 0: instant, START at 64), 1,411/60 (STOP at 192; VINYL SPEED ADJUST on TOUCH routing nothing on an MDJ-900),
-            1,411/0 (START reading knob[1] turned round: instant), 1,411/60 (the file gone: the defaults). The same log from a 48 kHz track
+            1,411/0 (START at 0: instant), 1,411/60 (START back at 64). The same log from a 48 kHz track
             passes alike: the ramps count output frames (6c's 6b-era count in the source's frames made them 8.8 % long)
   --unit    the same PAUSE/PLAY trace on an MDJ-900 (0x0d): the STOP knob's 330 ms brake and the START knob's 1,411 ms start, though VINYL
             SPEED ADJUST says TOUCH; on an MDJ-500 (0x15), no knobs: the settings' 500/250. Then a hand resting 1 s on the playing deck:
@@ -92,12 +90,10 @@ def main(argv):
     log = argv[1]
     lines = open(log, errors="replace").read().splitlines()
     raw = [m.group(1) for l in lines for m in [re.match(r"^knob: (\d+ \d+ \d+: .*)$", l)] if m]
-    if raw != ["127 0 0: start 330 ms, stop 0 ms", "64 0 0: start 60 ms, stop 0 ms", "64 191 7: start 60 ms, stop 1411 ms"]:
-        fails.append("the raw lines %r (wanted 127 0 0: start 330 ms, stop 0 ms; 64 0 0: start 60 ms, stop 0 ms; 64 191 7: start 60 ms, stop 1411 ms)" % raw)
-    cal = [m.group(1) for l in lines for m in [re.match(r"^knob: (start byte .*)$", l)] if m]
-    want_cal = ["start byte 1, 128-0; stop byte 1, 0-254", "start byte 0, 0-254; stop byte 1, 0-254 (default)"]
-    if cal != want_cal:
-        fails.append("the calibration's lines %r (wanted %s)" % (cal, "; ".join(want_cal)))
+    want_raw = ["127 0 0: start 330 ms, stop 0 ms", "64 0 0: start 60 ms, stop 0 ms", "64 191 7: start 60 ms, stop 1411 ms", "0 191 7: start 0 ms, stop 1411 ms",
+                "64 191 7: start 60 ms, stop 1411 ms"]
+    if raw != want_raw:
+        fails.append("the raw lines %r (wanted %s)" % (raw, "; ".join(want_raw)))
     want = [(0, 60), (1411, 60), (1411, 0), (1411, 60)]
     segs = segments(log)
     got = [ramps(s) for s in segs]
@@ -109,8 +105,7 @@ def main(argv):
                 fails.append("trace %d: the brake and the start %r ms (wanted %r)" % (k + 1, g, w))
     if fails:
         print("FAILED: " + "; ".join(fails)); return 1
-    print("PASSED: the raw lines %s; the calibration's %s; the ramps %s ms"
-          % (", ".join(raw), ", ".join(cal), ", ".join("%.0f/%.0f" % g for g in got)))
+    print("PASSED: the raw lines %s; the ramps %s ms" % (", ".join(raw), ", ".join("%.0f/%.0f" % g for g in got)))
     return 0
 
 

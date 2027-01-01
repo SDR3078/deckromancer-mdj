@@ -1,0 +1,1998 @@
+# sync_faults.txt — what tests/sync_faults.py breaks, one thing at a time, and which test must notice (test player 6l, FINDINGS Addendum 100 §11).
+# A block a fault: its name, the test, the part of that test ("-": all of it), then "san" when only the sanitizers can see it. The next
+# line says what is taken out. The rest is the change: in this function ("no function": outside every one) the statements behind a - go, and those
+# behind a + come in their place. Those that go must stand there at one place alone, so a neighbour may stand among both. How a statement is
+# written shows `python3 tests/csrc.py FUNCTION`; and `python3 tests/csrc.py --diff OLD NEW` says a change in this form.
+# (sync_faults.py --fit only asks whether each still has its place)
+#   T the clock (mdj_tclk.h)   A the clock in the player   B the cable delay   C the beat thread (C21 and C22 are told where two processors are free)
+#   D the beat clock and the log's line
+#   E the deck: PLAY, the next track, the nudge, the screen   F the grid before the first beat, the tempo range
+#   G what the review of test player 6l found: its fixes taken apart (G1-G22, G37-G43), and its own faults that the tests had not seen (G23-G36)
+#   H what the fresh review of those fixes found, taken apart
+#   N the network step among three units (app_syncstep.h): what goes to whom, when it is read, MASTER without a number; from N6 on two devices with one number
+#   P what is to become of our next beat for the others (app_beatpost.h), a reason of the decision each
+#   S SYNC as on a CDJ (release A65, DECISIONS Q309, Q311, Q312): the skip, the slide, the start that waits, a track without beats, the status; from S60 on what the review of the joined code
+#     found: its mends taken apart
+
+== T1_onewindow tclk_test -
+one window is enough to change the clock
+in mdj_tclk_answer
+- int twice=c->said&&mdj_tclk_near(now,c->said_loss,MDJ_TCLK_SAME);
++ int twice=1;
+
+== T2_nosnap tclk_test -
+a measured loss not taken for the known one
+in mdj_tclk_known
+- if(mdj_tclk_near(loss,MDJ_TCLK_UNIT,MDJ_TCLK_SNAP))
+- return MDJ_TCLK_UNIT;
+
+== T3_norun tclk_test -
+a stopped DAC counted on
+in mdj_tclk_take
+- if(!c->open||run!=c->run){
++ if(!c->open){
+
+== T4_framesfromstart tclk_test -
+the frames of a window counted from the start
+in mdj_tclk_take
+- c->win_frames=frames;
+
+== T5_nobound tclk_test -
+any loss believed
+in mdj_tclk_answer
+- if(!mdj_tclk_near(loss,0,MDJ_TCLK_MOST)){
++ if(0){
+
+== T6_nostart tclk_test -
+nothing assumed at the start
+in mdj_tclk_init
+- c->loss=loss;
+
+== T7_factor1 tclk_test -
+the factor always 1
+in mdj_tclk_us
+- int64_t lost=since*c->loss/MDJ_TCLK_ONE;
++ int64_t lost=0;
+
+== T8_nomeasure tclk_test -
+nothing measured
+in mdj_tclk_answer
+- if(twice&&!mdj_tclk_near(now,c->loss,MDJ_TCLK_SAME))
+- mdj_tclk_change(c,now,at_us);
++ (void)twice;
++ (void)at_us;
+
+== T9_rate tclk_test -
+frames always at 44,100
+in mdj_tclk_rate
+- return(uint32_t)(MDJ_TCLK_FRAMES+more);
++ return(uint32_t)(MDJ_TCLK_FRAMES+0*more);
+
+== T10_looks tclk_test -
+a look at every pass
+in mdj_tclk_due
+- c->looked_us=now_us;
+
+== T11_product tclk_test - san
+the whole time multiplied, not the share lost
+in mdj_tclk_us
+- return c->true0+since+lost;
++ (void)lost;
++ return c->true0+since*(MDJ_TCLK_ONE+c->loss)/MDJ_TCLK_ONE;
+
+== T12_always tclk_test -
+every kernel taken for the slow one
+in mdj_tclk_assumed
+- return strncmp(release,"2.6.31",6)==0?MDJ_TCLK_UNIT:0;
++ return release?MDJ_TCLK_UNIT:0;
+
+== T13_rewound tclk_test -
+what a rewind gave back still counted as played
+in mdj_oc_rewound
+- c->wrote-=frames;
+
+== A1_dacrate syncclock_test sums
+where the DAC is, worked out at 44,100 frames a kernel second
+in app_dac_pos_at
+- if(mdj_oc_dac(&a->au.oc,a->dk.oc_gen,now,mdj_tclk_rate(&a->net.tclk),&p))
++ if(mdj_oc_dac(&a->au.oc,a->dk.oc_gen,now,MDJ_OUT_RATE,&p))
+
+== A2_leadrate syncclock_test sums
+how long until a change is heard, at 44,100
+in app_out_lead_at
+- return mdj_oc_lead(&a->au.oc,now,mdj_tclk_rate(&a->net.tclk),average)+trim;
++ return mdj_oc_lead(&a->au.oc,now,MDJ_OUT_RATE,average)+trim;
+
+== A3_segrate syncclock_test sums
+the output clock's stretches, at 44,100
+in app_pl_next_beat
+- int ns=mdj_oc_segments(&a->au.oc,now,(uint32_t)rk,sg);
++ int ns=mdj_oc_segments(&a->au.oc,now,MDJ_OUT_RATE,sg);
+
+== A4_due syncclock_test -
+when the next beat is due, at 44,100
+in app_pl_next_beat
+- *due=now+t*1000000ll/rk+trim_us;
++ *due=now+t*1000000ll/MDJ_OUT_RATE+trim_us;
+
+== A5_beatus syncclock_test sums
+a beat's length, at 44,100
+in app_pl_next_beat
+- *beat_us=a->net.bn.beat_us=((((int64_t)mdj_beatlen_at(d,nb))<<16)/s->sf)*1000000ll/rk;
++ *beat_us=a->net.bn.beat_us=((((int64_t)mdj_beatlen_at(d,nb))<<16)/s->sf)*1000000ll/MDJ_OUT_RATE;
+
+== A6_loopus syncclock_test sums
+a loop's length, at 44,100
+in app_pl_next_beat
+- *loop_us=lp?((((int64_t)(d->loop_out-ls))<<16)/s->sf)*1000000ll/rk:0;
++ *loop_us=lp?((((int64_t)(d->loop_out-ls))<<16)/s->sf)*1000000ll/MDJ_OUT_RATE:0;
+
+== A7_heard syncclock_test sums
+when the beat before was heard, at 44,100
+in app_pl_next_beat
+- *heard=now+(t-((df<<16)/s->sf))*1000000ll/rk+trim_us;
++ *heard=now+(t-((df<<16)/s->sf))*1000000ll/MDJ_OUT_RATE+trim_us;
+
+== A8_trim syncclock_test sums
+sync_trim_us taken for kernel time
+in app_pl_next_beat
+- int64_t trim_us=mdj_tclk_kernel_span(&a->net.tclk,a->cfg.set.sync_trim_us);
++ int64_t trim_us=a->cfg.set.sync_trim_us;
+
+== A9_tworeadings syncclock_test reading
+two readings of the clock in a pass that read packets
+in app_sync_drive
+- MDJ_NEEDS_DECK_LOCK static void app_sync_drive(app_t*a,mdj_deck_t*d,int playing){
++ MDJ_NEEDS_DECK_LOCK static int64_t g_top;
++ static void app_sync_drive(app_t*a,mdj_deck_t*d,int playing){
+in app_sync_drive
+- const int64_t now=app_true_us(a,kernel_now);
++ const int64_t now=app_true_us(a,g_top);
+in app_sync_step
+- MDJ_TAKES_DECK_LOCK static void app_sync_step(app_t*a,int64_t now){
++ MDJ_TAKES_DECK_LOCK static void app_sync_step(app_t*a,int64_t now){
++ g_top=mdj_now_us();
+
+== A10_beatraw syncclock_test times
+a beat's arrival given to the sync in kernel time
+in app_pl_beat_in
+- int did=mdj_sync_beat_rx(s,num,bpm100,app_true_us(a,kernel_us));
++ int did=mdj_sync_beat_rx(s,num,bpm100,kernel_us);
+
+== A11_statusraw syncclock_test times
+a status's arrival in kernel time
+in app_pl_status_in
+- mdj_sync_status_rx(s,st,ip,name,t);
++ mdj_sync_status_rx(s,st,ip,name,now);
+
+== A12_tickraw syncclock_test times
+the sync's housekeeping in kernel time
+in app_sync_incoming
+- mdj_sync_tick(s,playing,a->trk.have_track&&d!=0,app_true_us(a,now));
++ mdj_sync_tick(s,playing,a->trk.have_track&&d!=0,now);
+
+== A13_pressraw syncclock_test roles
+SYNC's press in kernel time
+in app_sync_press
+- mdj_sync_press(s,app_true_now(a));
++ mdj_sync_press(s,app_now(a));
+
+== A14_mpressraw syncclock_test roles
+MASTER's press in kernel time
+in app_master_press
+- mdj_sync_master_press(s,app_true_now(a));
++ mdj_sync_master_press(s,app_now(a));
+
+== A15_reqraw syncclock_test roles
+a request for MASTER in kernel time
+in app_pl_msg
+- mdj_sync_req_rx(s,m->dev,app_true_us(a,now));
++ mdj_sync_req_rx(s,m->dev,now);
+
+== A16_ctlraw syncclock_test roles
+a mixer's order in kernel time
+in app_sync_ctl_in
+- mdj_sync_ctl_rx(s,cmd,app_true_us(a,kernel_us));
++ mdj_sync_ctl_rx(s,cmd,kernel_us);
+
+== A17_nomeasure syncclock_test -
+the clock never measured
+in app_sync_step
+- app_clock_step(a,now);
+
+== A18_noassume syncclock_test log
+the kernel not known for the slow one at the start
+in app_clock_start
+- loss=mdj_tclk_assumed(u.release);
++ loss=0;
+
+== A19_driveraw syncclock_test times
+the controller in kernel time
+in app_sync_drive
+- const int64_t now=app_true_us(a,kernel_now);
++ const int64_t now=kernel_now;
+
+== A20_nosay syncclock_test log
+the clock's line said once and never again
+in app_clock_step
+- if(first||minute||c->loss!=was)
++ if(first)
+
+== B1_delay syncclock_test cable
+a "cable delay" taken off a beat again, as large as A63's ping and pong said it was
+in app_pl_beat_in
+- int did=mdj_sync_beat_rx(s,num,bpm100,app_true_us(a,kernel_us));
++ int did=mdj_sync_beat_rx(s,num,bpm100,app_true_us(a,kernel_us)-10000);
+
+== C1_noprio plnet_test -
+the beat thread asks for no priority
+in mdj_plnet_beat_thread
+- mdj_plnet_ask_prio(n);
+
+== C2_coarse plnet_test -
+it asks for one with coarse timers too, where it reads the clock in a loop
+in mdj_plnet_ask_prio
+- if(MDJ_LOAD(n->spin_us))
+- return;
+
+== C3_refusal plnet_test -
+a refusal taken for a yes
+in mdj_plnet_ask_prio
+- MDJ_STORE(n->rt,e?-e:1);
++ MDJ_STORE(n->rt,1);
++ (void)e;
+
+== C4_prio55 plnet_test -
+its priority above the audio thread's
+in no function
+- #define MDJ_BEAT_PRIO 45
++ #define MDJ_BEAT_PRIO 55
+
+== C5_nonap beatwait_test -
+no nap after a wait that failed
+in mdj_plnet_wait
+- MDJ_PLNET_NAP(&ts);
++ (void)ts;
+
+== C6_noguard beatwait_test -
+nobody notices naps that do not sleep
+in mdj_plnet_wait
+- mdj_plnet_guard(n);
+
+== C7_malloc plnet_test -
+the thread allocates
+in mdj_plnet_beat_thread
+- if(!mdj_plnet_box_read(n,s1,pkt,&len,&due))
+- continue;
++ if(!mdj_plnet_box_read(n,s1,pkt,&len,&due))
++ continue;
++ free(malloc(8));
+
+== C8_print plnet_test -
+the thread prints
+in mdj_plnet_beat_thread
+- else
+- MDJ_PLNET_INC(n->beats_dropped);
++ else{
++ perror("x");
++ MDJ_PLNET_INC(n->beats_dropped);
++ }
++ if(late>2000)
++ fprintf(stderr,"late\n");
+
+== C9_lock plnet_test -
+the thread takes a lock
+in mdj_plnet_beat_thread
+- if(!mdj_plnet_box_read(n,s1,pkt,&len,&due))
+- continue;
++ if(!mdj_plnet_box_read(n,s1,pkt,&len,&due))
++ continue;
++ {
++ static pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
++ pthread_mutex_lock(&m);
++ pthread_mutex_unlock(&m);
++ }
+
+== C10_guardearly beatwait_test -
+it gives its priority up after twenty failed waits
+in no function
+- #define MDJ_PLNET_IDLE_MOST 300
++ #define MDJ_PLNET_IDLE_MOST 20
+
+== C11_nocount syncclock_test posts
+beats never posted are not counted
+in app_beat_post
+- if(len>0)
+- app_beat_count(a,idx,due);
+
+== C12_nojump syncclock_test posts
+SLIP's return counted as missing beats
+in app_beat_count
+- int same_run=b->load==a->net.bt.gen&&b->jump==a->net.bt.jump_gen;
++ int same_run=b->load==a->net.bt.gen;
+
+== C13_notime syncclock_test posts
+the platter turned on counted as missing beats
+in app_beat_count
+- if(off<b->beat_us/2)
+
+== C14_noload syncclock_test posts
+another track counted as missing beats
+in app_beat_count
+- int same_run=b->load==a->net.bt.gen&&b->jump==a->net.bt.jump_gen;
++ int same_run=b->jump==a->net.bt.jump_gen;
+
+== C15_nosay syncclock_test thread
+its priority not said
+in app_pl_net
+- app_beat_prio_say(a);
+
+== C16_sayall syncclock_test thread
+its priority said at every pass
+in app_beat_prio_say
+- if(a->net.beat_prio_said==(rt?1:0)+gave_up)
+- return;
+
+== C17_nominute syncclock_test posts
+the minute's line without the beats never posted
+in app_pl_net
+- fprintf(stderr,"prolink: player %u: %d device%s, rx %u tx %u (%u failed), %u unparsed, %u without a kernel time; beats sent %u, late (> 2 ms) %u, dropped %u, latest %u us; superseded unsent %u, held %u, never posted %u\n",a->net.pl.num,a->net.pl.ndev,a->net.pl.ndev==1?"":"s",a->net.pln.rx,a->net.pln.tx,a->net.pln.tx_fail,a->net.pl_bad,a->net.pln.ts_missing,MDJ_LOAD(a->net.pln.beats_sent),MDJ_LOAD(a->net.pln.beats_late),MDJ_LOAD(a->net.pln.beats_dropped),MDJ_LOAD(a->net.pln.late_max_us),a->net.bt.superseded,a->net.bt.held,a->net.bn.missed);
++ fprintf(stderr,"prolink: player %u: %d device%s, rx %u tx %u (%u failed), %u unparsed, %u without a kernel time; beats sent %u, late (> 2 ms) %u, dropped %u, latest %u us; superseded unsent %u, held %u, never posted %u\n",a->net.pl.num,a->net.pl.ndev,a->net.pl.ndev==1?"":"s",a->net.pln.rx,a->net.pln.tx,a->net.pln.tx_fail,a->net.pl_bad,a->net.pln.ts_missing,MDJ_LOAD(a->net.pln.beats_sent),MDJ_LOAD(a->net.pln.beats_late),MDJ_LOAD(a->net.pln.beats_dropped),MDJ_LOAD(a->net.pln.late_max_us),a->net.bt.superseded,a->net.bt.held,0u);
+
+== C18_dropslate plnet_test -
+the thread drops nine of ten beats that it finds more than 2 ms late, where it should send them
+in mdj_plnet_beat_thread
+- if(late>MDJ_PLNET_LATE_US){
++ static int many;
++ if(late>MDJ_PLNET_LATE_US||(late>2000&&++many%10)){
+
+== C19_polls plnet_test -
+the thread looks at the clock every 50 us, and is 1.5 ms late by itself
+in mdj_plnet_beat_thread
+- int moved=0,waited=0,spin=MDJ_LOAD(n->spin_us);
++ int moved=0,waited=0,spin=MDJ_LOAD(n->spin_us);
++ const int64_t was_due=due;
++ due+=1500;
+in mdj_plnet_beat_thread
+- mdj_plnet_wait(n,due-spin-now);
++ if(due-spin-now>60)
++ nanosleep(&(struct timespec){0,50000},0);
++ else
++ mdj_plnet_wait(n,due-spin-now);
+in mdj_plnet_beat_thread
+- int64_t late=now-due;
++ int64_t late=now-was_due;
+
+== C20_ignored beatclaim_test -
+the thread sends a beat though its claim has failed: one that was cancelled in that moment goes, and counts as dropped
+in mdj_plnet_take
+- return __atomic_compare_exchange_n(&n->claim,&open,s1|1u,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++ (void)__atomic_compare_exchange_n(&n->claim,&open,s1|1u,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++ return 1;
+
+== C21_twosteps beatclaim_test -
+the claim looks first and writes then, not in one step
+in mdj_plnet_take
+- return __atomic_compare_exchange_n(&n->claim,&open,s1|1u,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++ if(MDJ_LOAD(n->claim)!=open)
++ return 0;
++ MDJ_STORE(n->claim,s1|1u);
++ return 1;
+
+== C22_readsfirst beatclaim_test -
+... and so does the post that replaces a beat
+in mdj_plnet_beat_post
+- uint32_t s=MDJ_LOAD(n->seq),was=__atomic_exchange_n(&n->claim,s+2,__ATOMIC_ACQ_REL);
++ uint32_t s=MDJ_LOAD(n->seq),was=MDJ_LOAD(n->claim);
++ __atomic_exchange_n(&n->claim,s+2,__ATOMIC_ACQ_REL);
+
+== C23_neversays beatclaim_test -
+a post never says that the beat which it replaces had gone
+in mdj_plnet_beat_post
+- return was==(s|1u);
++ (void)was;
++ return 0;
+
+== D1_early beatclk_test -
+an early packet only averaged in
+in mdj_bc_known
+- by+=late+near_us;
+
+== D2_onelate beatclk_test -
+one late packet believed
+in mdj_bc_least_late
+- if(c->nbefore<more)
+- return 0;
++ return late;
+
+== D3_norough beatclk_test -
+no rough masters
+in mdj_bc_is_rough
+- return c->rough>=MDJ_BC_ROUGH_ON;
++ return 0;
+
+== D4_everylate beatclk_test -
+every late packet makes a master rougher
+in mdj_bc_learn
+- int alone=late<=MDJ_BC_ALONE_US&&c->nbefore&&c->before[0]>MDJ_BC_ALONE_US;
++ int alone=late>MDJ_BC_ALONE_US;
+
+== D5_jumpatonce beatclk_test -
+a jump believed at its first packet
+in mdj_bc_far
+- c->jump=1;
++ c->beat_us+=late;
++ c->n=2;
++ return MDJ_BC_JUMPED;
+
+== D6_nowrap beatclk_test -
+two packets either side of half a beat never agree
+in mdj_bc_far
+- if(apart>len/2)
+- apart-=len;
+- else if(apart<-len/2)
+- apart+=len;
+
+== D7_norange beatclk_test - san
+any stated tempo taken (0.01 BPM too)
+in mdj_bc_tempo
+- if(bpm100<MDJ_BC_BPM_LOW||bpm100>MDJ_BC_BPM_HIGH){
++ if(0){
+
+== D8_retempo beatclk_test -
+the beat under way jumps when the tempo changes
+in mdj_bc_tempo
+- if(mdj_bc_runs(c)&&since>0)
+- c->beat_us=now_us-since*(int64_t)c->bpm100/(int64_t)bpm100;
++ (void)since;
+
+== D9_forever beatclk_test -
+the clock never begins again after a long silence
+in mdj_bc_beat
+- if(!c->n||since<-c->len_us/2||since>MDJ_BC_LOST_BEATS*c->len_us){
++ if(!c->n||since<-c->len_us/2){
+
+== D10_unbounded beatclk_test -
+the hold without its bound
+in mdj_bc_hold
+- if(corr>MDJ_BC_HOLD_Q16)
+- corr=MDJ_BC_HOLD_Q16;
+
+== D11_samehold beatclk_test -
+a rough master held to as fast as a punctual one
+in mdj_bc_hold
+- int32_t corr=mdj_bc_is_rough(c)?gentle/2:gentle;
++ int32_t corr=gentle;
+
+== D12_notgentle beatclk_test -
+the last millisecond answered in full
+in mdj_bc_hold
+- int32_t gentle=off<=ms?off/8:ms/8+(off-ms);
++ int32_t gentle=off;
++ (void)ms;
+
+== D13_playclock beatclk_test -
+PLAY goes by the clock while a jump waits
+in mdj_bc_play_err
+- return mdj_bc_apart(c,our_phase,c->jump?c->packet_us:c->beat_us,now_us);
++ return mdj_bc_apart(c,our_phase,c->beat_us,now_us);
+
+== D14_youngmean beatclk_test -
+a new clock averages its early packets
+in mdj_bc_young
+- mdj_bc_move(c,late,late<0?late:late/c->n);
++ mdj_bc_move(c,late,late/c->n);
+
+== D15_stopforgets beatclk_test -
+a stop forgets what kind of master it is
+in mdj_bc_stop
+- static inline void mdj_bc_stop(mdj_beatclk_t*c){
++ static inline void mdj_bc_stop(mdj_beatclk_t*c){
++ c->rough=MDJ_BC_ROUGH_START;
+
+== D16_oldplace beatclk_test -
+the packets before not judged by where the clock stands now
+in mdj_bc_move
+- c->before[0]=late-by;
++ c->before[0]=late;
+
+== D17_laterjump beatclk_test -
+a jump lands on the later of its two packets
+in mdj_bc_far
+- c->beat_us+=apart<0?late:late-apart;
++ c->beat_us+=late;
+
+== D18_nomissed beatclk_test -
+missed beats not counted
+in mdj_ss_gap
+- if(fits)
+- m->missed+=(uint32_t)(beats-1);
+
+== D19_nooff beatclk_test -
+a jump bends the measured length
+in mdj_ss_gap
+- int fits=m->last_us&&beats>=1&&beats<=MDJ_BC_LOST_BEATS&&off<MDJ_SS_OFF_US&&off>-MDJ_SS_OFF_US;
++ int fits=m->last_us&&beats>=1&&beats<=MDJ_BC_LOST_BEATS;
+
+== D20_tempobend beatclk_test -
+a change of tempo bends the measured length
+in mdj_ss_gap
+- if(fits&&m->run.n&&m->run.bpm100==c->bpm100)
++ if(fits&&m->run.n)
+
+== D21_edge beatclk_test -
+a beat missed between two lines is lost
+in mdj_ss_next
+- m->last_us=last;
+
+== D22_nolength beatclk_test -
+the measured length always 0
+in mdj_ss_length
+- return us_a_beat*r->bpm100/6e9*100;
++ return 0;
+
+== D23_classes beatclk_test -
+packets 0.5 to 1 ms late in the wrong class
+in mdj_ss_class
+- if(late_us<=1000)
+- return MDJ_SS_TO1;
+
+== D24_nosilent sync_test -
+corrected by the clock while no packets come
+in mdj_sync_phase_err
+- if(now_us-m->clk.packet_us>MDJ_SYNC_SILENT_BEATS*m->clk.len_us)
+- return MDJ_SYNC_NOERR;
+
+== D25_lastpacket syncclock_test steady
+the phase by the last packet alone, as until A63
+in mdj_sync_phase_err
+- return mdj_bc_err(&m->clk,my_phase_q16,now_us);
++ return mdj_bc_apart(&m->clk,my_phase_q16,m->clk.packet_us,now_us);
+
+== D26_noskip syncclock_test skip
+SYNC does not bring the deck onto the beat at once
+in mdj_sync_press
+- mdj_sync_line_up(s);
+
+== D27_nostatus syncclock_test moves
+a status does not change the clock's tempo
+in mdj_sync_status_rx
+- else if(p->bpm100)
+- mdj_bc_tempo(&p->clk,p->bpm100,now_us);
+
+== D28_runson syncclock_test stop
+the clock runs on when the master stops
+in mdj_sync_status_rx
+- if(!p->beats||!p->has_track)
+- mdj_bc_stop(&p->clk);
++ if(0){
++ }
+
+== D29_noinit syncclock_test steady
+a master just heard taken for a punctual one
+in mdj_sync_peer_anew
+- mdj_bc_init(&p->clk);
+
+== D30_unfed syncclock_test line
+the line gets no packets
+in app_pl_beat_in
+- if(m&&m->num==num)
+- mdj_ss_packet(&a->net.sum,&m->clk,did);
++ (void)m;
++ (void)did;
+
+== D31_oldlaw syncclock_test steady
+A63's law on the new clock
+in mdj_sync_correct
+- if(err_us<=MDJ_SYNC_HOLD_US&&err_us>=-MDJ_SYNC_HOLD_US)
+- return mdj_bc_hold(&m->clk,err);
++ if(err_us<=MDJ_SYNC_HOLD_US&&err_us>=-MDJ_SYNC_HOLD_US){
++ if(err<=131&&err>=-131)
++ return 0;
++ int32_t b=983;
++ int32_t k=(int32_t)(-(int64_t)err*b/3277);
++ return k>b?b:k<-b?-b:k;
++ }
+
+== D32_nopass syncclock_test line
+the line gets no figures of our beat
+in app_sync_measure
+- mdj_ss_pass(sum,err_us,corr_q16);
++ (void)err_us;
++ (void)corr_q16;
+
+== E1_alignreturn syncdeck_test play
+PLAY that happens to be in phase is not moved (A63: 22 ms late)
+in app_sync_start
+- if(lets_be||!aimed)
+- return;
++ if(lets_be||!aimed)
++ return;
++ {
++ uint16_t b1=0;
++ uint8_t b2=0;
++ int32_t here=mdj_sync_play_err(s,mdj_grid_phase_q16(&d->grid,m.pos,&b1,&b2,a->trk.rate),true_now);
++ if(here<=131&&here>=-131){
++ mdj_sync_lined_up(s,true_now);
++ return;
++ }
++ }
+
+== E2_nolead syncdeck_test play
+PLAY moved without the time its sound needs
+in app_sync_aim
+- const int64_t before=app_out_lead_at(a,now)+d->stut_fade+d->stut_zero;
++ const int64_t before=0;
+
+== E3_noalign syncdeck_test play
+PLAY not aimed at all
+in app_sync_start
+- const int aimed=app_sync_aim(a,d,now,&m);
++ const int aimed=0*app_sync_aim(a,d,now,&m);
+
+== E4_nowait syncdeck_test first
+PLAY never waits for the beat
+in app_sync_start
+- if(waits&&app_sync_wait(a,d,frames,here,how,true_now))
+- return;
++ (void)waits;
+
+== E5_nolimit syncdeck_test waiting
+such a wait without its limit
+in app_sync_wait
+- if(true_now>=w->by_us)
+- return 0;
+
+== E6_waitblind deckskip_test quiet
+a deck that waits for the beat, and plays by a hot cue: its silence goes on
+in mdj_quiet_pre
+- if(timed?!stands:!mdj_deck_by_itself(d)){
++ if(!timed&&!mdj_deck_by_itself(d)){
+
+== E7_norearm syncdeck_test play
+PLAY just after a jump of the master's, aimed at the beat before it: not put right by a second skip
+in mdj_sync_jumped
+- if(!s->bpm_sync&&gone_by_then&&just_now)
+- s->line_up=1;
+
+== E8_nostart syncdeck_test start
+a deck started by a hot cue: from before the cue too
+in app_sync_drive
+- if(is_free&&mdj_quiet_by_key(d))
+- app_sync_start(a,d->quiet_start==MDJ_QUIET_AIM_LOOP?APP_START_LOOP:APP_START_KEY);
++ if(0){
++ }
+
+== E9_nomark syncdeck_test nudge
+a nudge not noticed
+in mdj_jog_apply
+- if((d->nudge_q16||d->bend_q16)&&d->clk.playing&&!d->scan)
+- mdj_deck_own_timing(d);
+
+== E10_onlybend syncdeck_test nudge
+the jog's nudge not noticed
+in mdj_jog_apply
+- if((d->nudge_q16||d->bend_q16)&&d->clk.playing&&!d->scan)
++ if(d->bend_q16&&d->clk.playing&&!d->scan)
+
+== E11_nudgepulled syncdeck_test nudge
+a nudge pulled back
+in mdj_sync_correct
+- if(s->bpm_sync||s->line_up)
++ if(s->line_up)
+
+== E12_noflag syncdeck_test nudge
+the status does not say BPM SYNC
+in mdj_sync_flags
+- int own=s->sync&&!s->master&&s->bpm_sync;
+- return(uint8_t)((s->master?MDJ_PL_F_MASTER:0)|(synced?MDJ_PL_F_SYNC:0)|(own?MDJ_PL_F_BPMSYNC:0));
++ return(uint8_t)((s->master?MDJ_PL_F_MASTER:0)|(synced?MDJ_PL_F_SYNC:0));
+
+== E13_syncagain syncdeck_test nudge
+SYNC on a nudged deck lines it up instead of switching off (DECISIONS Q297's rule, before Q311)
+in mdj_sync_press
+- s->sync_wanted=!s->sync_wanted;
+- s->changed=1;
+- return;
+- }
++ s->sync_wanted=!s->sync_wanted;
++ s->changed=1;
++ return;
++ }
++ if(s->sync&&s->bpm_sync){
++ mdj_sync_line_up(s);
++ return;
++ }
+
+== E14_mixeroff syncdeck_test nudge
+a mixer's SYNC off does not switch a nudged deck off
+in mdj_sync_ctl_rx
+- if(on)
++ if(on&&!s->bpm_sync)
+
+== E15_mixeron syncdeck_test nudge
+a mixer's SYNC on does not line a nudged deck up
+in mdj_sync_ctl_rx
+- else if(s->bpm_sync){
++ else if(0){
+
+== E16_newtrack syncdeck_test nudge
+a new track ends BPM SYNC
+in mdj_sync_new_track
+- mdj_sync_away(s);
++ mdj_sync_line_up(s);
+
+== E17_newmaster syncdeck_test nudge
+so does another player's MASTER
+in mdj_sync_tick
+- s->slide_end_us=0;
++ mdj_sync_line_up(s);
+
+== E18_takesmaster syncdeck_test nudge
+a nudged deck that takes MASTER still says BPM SYNC
+in mdj_sync_take_master
+- s->bpm_sync=0;
+
+== E19_keepcorrected syncdeck_test leave
+SYNC off keeps the correction of that moment
+in app_sync_keep_match
+- s->pitch_q16=s->target_q16;
+
+== E20_ownpitch syncdeck_test screen
+the deck's corrected tempo on the screen
+in mdj_sync_shown_q16
+- return s->driving?s->target_q16:0;
++ return 0;
+
+== E21_ownbpm syncdeck_test screen
+the library's BPM on the screen, not the master's
+in mdj_sync_shown_bpm100
+- return s->driving&&!s->out_of_range&&m?m->bpm100:0;
++ (void)m;
++ return 0;
+
+== E22_cutoff syncdeck_test screen
+a BPM cut off, not rounded (125.99)
+in mdj_ui_bpm100
+- return(uint32_t)(((uint64_t)bpm100*(uint32_t)tempo_q16+0x8000)>>16);
++ return(uint32_t)(((uint64_t)bpm100*(uint32_t)tempo_q16)>>16);
+
+== E23_nosign syncdeck_test screen
+-0.39 % shown as +0.39 %
+in mdj_ui_percent_text
+- snprintf(o,cap,"%c%d.%02d%%",hundredths<0?'-':'+',size/100,size%100);
++ snprintf(o,cap,"%c%d.%02d%%",'+',size/100,size%100);
+
+== E24_percentcut syncdeck_test screen
+percentages cut off
+in mdj_ui_percent_text
+- int hundredths=(int)((x+(x<0?-32768:32768))/65536);
++ int hundredths=(int)(x/65536);
+
+== E25_nobpmsync syncdeck_test words
+BPM SYNC not on the screen
+in mdj_ui_sync
+- else if(meta->sync&&meta->bpm_sync&&!meta->sync_range)
+- mdj_fb_print(f,&MDJ_F_SMALL,428,206,"BPM SYNC",mdj_rgb565(255,180,0),0);
+
+== E26_ledblinks syncdeck_test words
+the SYNC light blinks in BPM SYNC
+in app_led_sync
+- return s->locked||s->bpm_sync||s->no_beats?1:blink;
++ return s->locked||s->no_beats?1:blink;
+
+== E27_oldmessage syncdeck_test words
+a message too long for its line
+in app_sync_off_toast
+- snprintf(text,sizeof text,"SYNC OFF: FADER TAKES OVER AT %s",at);
++ snprintf(text,sizeof text,"SYNC OFF: MOVE THE FADER THROUGH AT %s",at);
+
+== E28_nexttrack loadoff_test sync
+the next track starts anywhere in the beat
+in app_ld_finish
+- a->dk.deck->clk.playing=1;
+- app_sync_start(a,APP_START_TRACK);
++ a->dk.deck->clk.playing=1;
+
+== E29_playagain syncdeck_test waiting
+PLAY once more on a deck that waits for the beat: it goes on waiting, and plays
+in app_play_press
+- app_sync_wait_ends(a);
+- if(slips)
+- mdj_slip_pause(d);
+- mdj_deck_stop(d,MDJ_STANDS_HERE);
+
+== E30_mixercorrected syncdeck_test leave
+a mixer switches SYNC off: the correction of the moment stays
+in app_sync_ctl_in
+- if(cmd==MDJ_PL_SYNC_OFF)
+- app_sync_keep_match(a);
+
+== F1_zero grid_test -
+the file's first frame taken for a beat
+in mdj_grid_prev_beat
+- return(int64_t)a->frame-(int64_t)beats*bl;
++ return(int64_t)a->frame-(int64_t)beats*bl<0?0:(int64_t)a->frame-(int64_t)beats*bl;
+
+== F2_snapbefore grid_test -
+QUANTIZE to a beat before the file
+in mdj_snap
+- int64_t r=prev>=0&&(frame-prev<=next-frame||next>end||past)?prev:next;
++ int64_t r=frame-prev<=next-frame?prev:next;
+
+== F3_partbefore grid_test -
+... to a part of one
+in mdj_snap
+- if(prev+k*beat/n<0)
+- k++;
+
+== F4_jumpzero grid_test -
+BEAT JUMP counted from the file's first frame
+in mdj_beats_on
+- const int64_t to=ref+(int64_t)beats*mdj_beatlen_at(d,ref<0?0:(uint32_t)ref),last=(int64_t)d->clk.src_frames-1;
++ const int64_t to=(ref<0?0:ref)+(int64_t)beats*mdj_beatlen_at(d,ref<0?0:(uint32_t)ref),last=(int64_t)d->clk.src_frames-1;
+
+== F5_zerosound syncdeck_test before
+the file's first frame taken for a beat: heard at PLAY
+in mdj_grid_prev_beat
+- return(int64_t)a->frame-(int64_t)beats*bl;
++ return(int64_t)a->frame-(int64_t)beats*bl<0?0:(int64_t)a->frame-(int64_t)beats*bl;
+
+== F6_swings syncdeck_test range
+out of range, the deck pulled about
+in mdj_sync_control
+- const int comparable=judged&&!s->out_of_range;
++ const int comparable=judged;
+
+== F7_forgotten syncdeck_test range
+SYNC pressed behind a master out of reach: the deck not put on its beat once it is within reach
+in mdj_sync_control
+- s->slide_end_us=0;
++ s->slide_end_us=0,s->line_up=0;
+
+== F8_masterbpm syncdeck_test range
+out of range, the master's BPM on the screen
+in mdj_sync_shown_bpm100
+- return s->driving&&!s->out_of_range&&m?m->bpm100:0;
++ return s->driving&&m?m->bpm100:0;
+
+== F9_tick0 syncdeck_test before
+a beat mark on the file's first frame
+in mdj_ui_beats
+- uint32_t beat=before<0?mdj_grid_next_beat(&d->grid,(uint32_t)from,d->rate):(uint32_t)before;
++ uint32_t beat=before<0?0:(uint32_t)before;
+
+== F10_loopbeat syncdeck_test before
+a loop's first beat before the file
+in app_loop_beat
+- return b>=0&&ls-b<=tol?(uint32_t)b:mdj_grid_next_beat(g,ls,rate);
++ return ls-b<=tol?(uint32_t)b:mdj_grid_next_beat(g,ls,rate);
+
+== F11_atbound sync_test -
+a master at exactly twice the deck's tempo followed: there is nothing left to catch up with
+in mdj_sync_control
+- s->out_of_range=match>=MDJ_SYNC_FASTEST_Q16||match<=MDJ_SYNC_SLOWEST_Q16;
++ s->out_of_range=target!=match;
+
+== G1_norampcost syncdeck_test play
+PLAY that spins up is started as if it did not (START TIME)
+in app_sync_aim
+- const int64_t behind=((before*m->tempo)>>16)+mdj_ramp_cost(d);
++ const int64_t behind=((before*m->tempo)>>16);
+
+== G2_halframp syncdeck_test spin
+a spin-up taken for half its length, without its steps
+in mdj_ramp_cost
+- int64_t lost_q16=64*steps*missing-(int64_t)65536*64*64*steps*(steps+1)/(2*length);
++ int64_t lost_q16=missing*missing*length/65536/2;
++ (void)steps;
+
+== G3_judgedramp syncdeck_test play
+the beat judged while the deck spins up
+in app_sync_judges
+- const int runs=is_free&&!d->ramp_dir&&!d->quiet;
++ const int runs=is_free&&!d->quiet;
+
+== G4_brake syncdeck_test stop
+PLAY pressed while PAUSE brakes: not put on the beat at once
+in mdj_deck_by_itself
+- return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->scan&&!d->reverse&&!d->cue_held;
++ return d->clk.playing&&!mdj_deck_held(d)&&!d->scan&&!d->reverse&&!d->cue_held;
+
+== G5_nospin syncdeck_test first
+a deck that waited for the beat starts without its spin-up
+in mdj_quiet_wait
+- d->quiet_start=spins?MDJ_QUIET_SPIN:MDJ_QUIET_PLAY;
++ d->quiet_start=MDJ_QUIET_PLAY;
+
+== G7_waithand syncdeck_test waiting
+a touch of the platter in the wait starts the deck off the beat
+in app_sync_waited
+- if(held&&app_true_now(a)<w->by_us){
++ if(0){
+
+== G8_waitbuzz syncdeck_test waiting
+in CDJ mode the jog makes a deck that waits stutter aloud
+in mdj_quiet_wait
+- mdj_deck_stop(d,MDJ_STANDS_ON_CUE);
++ mdj_deck_stop(d,MDJ_STANDS_HERE);
+
+== G9_cuelost syncdeck_test waiting
+CUE in the wait moves the DJ's cue point
+in mdj_cue_press
+- const int goes=mdj_deck_goes(d);
++ const int goes=d->clk.playing;
+
+== G10_searchtwice loadoff_test sync
+TRACK SEARCH once more while the next track waits: it stands
+in app_deck_plays
+- return!mdj_deck_stopped(d)||app_sync_waits(a);
++ return!mdj_deck_stopped(d);
+
+== G11_loadlock syncdeck_test waiting
+LOAD LOCK lets a load through while the deck waits
+in app_load_locked
+- playing=a->dk.deck->clk.playing||a->dk.deck->ramp_dir||app_sync_waits(a);
++ playing=a->dk.deck->clk.playing||a->dk.deck->ramp_dir;
+
+== G12_previewpulled syncdeck_test preview
+a CUE preview pulled onto the beat
+in mdj_deck_by_itself
+- return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->scan&&!d->reverse&&!d->cue_held;
++ return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->scan&&!d->reverse;
+
+== G13_previewnudge syncdeck_test preview
+a nudge in a CUE preview counts as the DJ's own timing: PLAY leaves the deck off the beat
+in app_sync_drive
+- if(own&&!j->hand&&mdj_deck_by_itself(d))
++ if(own&&!j->hand)
+
+== G14_tooearly syncdeck_test start
+the beat judged while the DAC still plays the pause
+in app_sync_judges
+- if(!runs||kernel_now<j->from_us)
++ if(!runs)
+
+== G15_oldplace syncdeck_test sync
+... or the place before the skip
+in app_sync_moved
+- a->net.judge.from_us=now+app_out_lead_at(a,now)*1000000/mdj_tclk_rate(&a->net.tclk)+MDJ_SYNC_HEARD_US;
+
+== G16_handjudged deckskip_test aim
+a hand back on the platter does not end the silence before an aim: the deck starts from under it
+in mdj_deck_by_itself
+- return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->scan&&!d->reverse&&!d->cue_held;
++ return d->clk.playing&&d->ramp_dir>=0&&!d->scan&&!d->reverse&&!d->cue_held;
+
+== G17_revjudged syncdeck_test hand
+... nor REV
+in mdj_deck_by_itself
+- return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->scan&&!d->reverse&&!d->cue_held;
++ return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->scan&&!d->cue_held;
+
+== G18_scanjudged syncdeck_test hand
+... nor SEARCH
+in mdj_deck_by_itself
+- return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->scan&&!d->reverse&&!d->cue_held;
++ return d->clk.playing&&d->ramp_dir>=0&&!mdj_deck_held(d)&&!d->reverse&&!d->cue_held;
+
+== G19_sametwice beatclk_test once
+two packets of one beat are two witnesses
+in mdj_bc_beat
+- if(gap<c->len_us/2){
++ if(0){
+
+== G20_oldbeat beatclk_test once
+an early packet after a gap believed at once
+in mdj_bc_beat
+- if(late>=MDJ_BC_JUMP_US||late<=-MDJ_BC_JUMP_US||older)
++ if(late>=MDJ_BC_JUMP_US||late<=-MDJ_BC_JUMP_US)
+
+== G21_enddoubt beatclk_test once
+a packet in time right after a very late one does not end the doubt
+in mdj_bc_beat
+- if(near)
+- c->jump=0;
+
+== G22_searchback syncdeck_test back
+TRACK SEARCH back to the start of the track: off the beat
+in app_track_restart
+- app_sync_start(a,APP_START_TRACK);
+
+== G23_runword tclk_test 13
+a window before an xrun counts as one of the two
+in mdj_tclk_begin
+- c->said=0;
+
+== G24_impossible tclk_test 13
+a window before an impossible one counts as one of the two
+in mdj_tclk_answer
+- c->said=0;
+
+== G25_oldclock beatclk_test jump
+after a jump the clock is not a young one
+in mdj_bc_far
+- c->n=2;
+
+== G26_beforejump beatclk_test jump
+a late packet before a far one still counts
+in mdj_bc_far
+- c->jump_us=late;
+- c->nbefore=0;
++ c->jump_us=late;
+
+== G27_otherjump sync_test -
+another player's jump ends our slide
+in mdj_sync_beat_rx
+- if(num!=s->follow_num)
+- return did;
+
+== G28_lurch syncclock_test moves
+a jump of the master long after our PLAY: a skip in the middle of the mix, no slide
+in mdj_sync_jumped
+- if(!s->bpm_sync&&gone_by_then&&just_now)
++ if(!s->bpm_sync)
+
+== G29_jumpundoes syncdeck_test nudge
+a jump of the master undoes BPM SYNC
+in mdj_sync_jumped
+- if(!s->bpm_sync&&gone_by_then&&just_now)
+- s->line_up=1;
++ if(s->bpm_sync||gone_by_then)
++ mdj_sync_line_up(s);
+
+== G30_oldstatus beatclk_test tempo
+a tempo stated for a moment before the last beat moves that beat
+in mdj_bc_tempo
+- if(mdj_bc_runs(c)&&since>0)
++ if(mdj_bc_runs(c))
+
+== G31_slipwaits deckskip_test quiet
+a slip that this PLAY began: its background does not know that the deck waited, and stays where that was before it was moved
+in mdj_deck_render_part
+- if(!d->quiet)
+- d->slip_at_play=0;
++ d->slip_at_play=0;
+
+== G32_pastend syncdeck_test play
+PLAY near the end of the track waits for a beat it has not got
+in app_sync_start
+- const int ends=!app_sync_needs(d,to);
++ const int ends=0;
+
+== G34_searchnudge deckskip_test aim
+the jog turned while SEARCH is held counts as a nudge
+in mdj_jog_apply
+- if((d->nudge_q16||d->bend_q16)&&d->clk.playing&&!d->scan)
++ if((d->nudge_q16||d->bend_q16)&&d->clk.playing)
+
+== G35_nobody syncdeck_test leave
+SYNC off with nobody to follow: a tempo that was never matched
+in app_sync_keep_match
+- if(!s->sync||s->master||!s->driving)
++ if(!s->sync||s->master)
+
+== G36_stillsent plnet_test -
+beats 100 ms late still sent
+in no function
+- #define MDJ_PLNET_LATE_US 20000
++ #define MDJ_PLNET_LATE_US 100000
+
+== G37_cuestarts syncdeck_test waiting
+CUE in the wait: the deck starts by itself all the same
+in app_cue_press
+- app_sync_wait_ends(a);
+in mdj_deck_stop
+- mdj_quiet_none(d);
+
+== G38_callstarts syncdeck_test waiting
+CALL in the wait: likewise
+in app_call_press
+- if(mdj_mem_call(a->dk.deck,dir)>=0)
+- app_sync_wait_ends(a);
++ mdj_mem_call(a->dk.deck,dir);
+in mdj_deck_stop
+- mdj_quiet_none(d);
+
+== G42_loadwaits loadoff_test sync
+a LOAD in the wait, AUTO CUE off, CDJ mode: taken for one from a cue point
+in app_ld_begin
+- else if(a->dk.deck->stut_cue&&!a->dk.deck->clk.playing&&!app_sync_waits(a))
++ else if(a->dk.deck->stut_cue&&!a->dk.deck->clk.playing)
+
+== G43_readerclock syncdeck_test reader
+PLAY tells the sync by itself that it has moved the deck, and so the 1 ms reader asks for the time (SYNC off, or MASTER)
+in app_play_press
+- return stood;
++ app_sync_moved(a,d,app_now(a));
++ return stood;
+
+== H1_brakestarts syncdeck_test back
+PAUSE, and TRACK SEARCH back while it still brakes: the deck starts by itself
+in mdj_deck_stopped
+- return!d->clk.playing||d->ramp_dir<0||d->cue_held;
++ return!d->clk.playing||d->cue_held;
+
+== H2_previewstarts syncdeck_test back
+CUE held, TRACK SEARCH back: the preview falls silent until the master's beat comes
+in mdj_deck_stopped
+- return!d->clk.playing||d->ramp_dir<0||d->cue_held;
++ return!d->clk.playing||d->ramp_dir<0;
+
+== H3_nextplays loadoff_test sync
+TRACK SEARCH while PAUSE brakes, or in a CUE preview: the next track plays
+in app_deck_plays
+- return!mdj_deck_stopped(d)||app_sync_waits(a);
++ return d->clk.playing||app_sync_waits(a);
+
+== H4_braked loadoff_test sync
+... while PAUSE brakes: likewise
+in mdj_deck_stopped
+- return!d->clk.playing||d->ramp_dir<0||d->cue_held;
++ return!d->clk.playing||d->cue_held;
+
+== H5_missedtouch deckskip_test aim
+a touch of the platter that is over before the main loop comes by is not noticed
+in mdj_deck_render_part
+- if(!mdj_deck_by_itself(d))
+- d->strayed=1;
+
+== H6_slipspin syncdeck_test slip
+SLIP's background starts where a deck that spins up starts, and is ahead of it
+in mdj_slip_sets_out
+- d->slip_pos=d->clk.pos-mdj_ramp_cost(d)*((int64_t)1<<32);
++ d->slip_pos=d->clk.pos;
+
+== H7_oldtempo syncdeck_test play
+a deck aimed with the tempo of the moment: the old track's, or one still being corrected
+in app_sync_aim
+- if(!app_sync_pitch(a,d,bpm,phase,0,true_now)||s->out_of_range||m->beat<=0)
++ if(m->beat<=0)
+
+== H8_deadjog syncdeck_test waiting
+PLAY that stops the wait in CDJ mode leaves the jog dead
+in app_play_press
+- d->stut_cue=0;
+
+== H14_heardpause syncdeck_test waiting
+PLAY that stops the wait in CDJ mode is a pause like any other: the deck stutters, where a CDJ stays silent
+in app_play_press
+- d->stut_cue=0;
++ mdj_deck_stop(d,MDJ_STANDS_PAUSED);
+
+== H15_playslip syncdeck_test waiting
+PLAY, and PLAY that stops the wait, with SLIP on and a loop set in the pause: the slip of the first PLAY is left
+in app_play_press
+- mdj_deck_stop(d,MDJ_STANDS_HERE);
+
+== H16_slipaimed syncdeck_test hand
+a hand in a slip loop: the skip that puts the deck on the beat moves the track behind it too, by what the spin-up costs
+in mdj_slip_skips
+- const int64_t on=(by-mdj_ramp_cost(d)+mdj_slip_beside(d)*beat/65536)%beat;
++ const int64_t on=(by+mdj_slip_beside(d)*beat/65536)%beat;
+
+== H17_byear deckskip_test ramp
+KEYLOCK on, a deck that spins up: aimed and judged by the ear, which still hears the slow part, and not by the deck's line
+in mdj_deck_render_stretch
+- const int64_t went[MDJ_WAYS]={clock,d->slipping?mdj_slip_rate(d):clock,ramps&&!z?at_tempo:clock};
++ const int64_t went[MDJ_WAYS]={clock,d->slipping?mdj_slip_rate(d):clock,clock};
+
+== H9_neverjumps beatclk_test once
+every packet twice: a jump of the master never believed
+in mdj_bc_beat
+- if(near)
+
+== H10_threequarters beatclk_test once
+a packet three quarters of a beat after the last is no witness
+in mdj_bc_beat
+- if(gap<c->len_us/2){
++ if(gap<c->len_us*3/4){
+
+== H11_endgoeson loadoff_test sync
+the end of its track in PAUSE's brake, in a CUE preview or by SEARCH: a deck the DJ has stopped goes on with the next one
+in app_track_ended
+- ended=!a->dk.deck->end_stopped;
++ ended=1;
+
+== H12_endlost loadoff_test sync
+... and the end of a track that played is lost when the app looks a few periods later
+in mdj_deck_render_raw
+- else if(d->clk.ended&&!had_ended)
++ else if(d->clk.ended)
+in mdj_deck_render_raw
+- d->end_stopped=stopped;
++ d->end_stopped=stopped;
++ (void)had_ended;
+
+== H13_slipends syncdeck_test both
+SLIP brings the deck back in the middle of a slide, and it slides on: not put on the beat at once
+in app_sync_strayed
+- const int strayed=d->strayed,slip_ends=j->slips&&!d->slipping;
++ const int strayed=d->strayed,slip_ends=0;
+
+== S1_noedge deckskip_test edge
+the skip without its soft edge
+in mdj_deck_skip
+- mdj_dip_jump(d,44,2,1);
+
+== S2_clockheld deckskip_test edge
+the edge begins at the clock's last frame, not at the one heard (MASTER TEMPO)
+in mdj_deck_skip
+- d->dip_v[0]=last[0];
+- d->dip_v[1]=last[1];
+
+== S3_edgestands deckskip_test edge
+the track stands while the edge sounds
+in mdj_deck_skip
+- mdj_dip_jump(d,44,2,1);
++ mdj_dip_jump(d,44,2,0);
+
+== S4_rewound deckskip_test edge
+audio_rewind takes back what the skip was timed for
+in mdj_sync_seek
+- d->jump_soft=1;
+
+== S5_slipstays deckskip_test loop
+a skip leaves SLIP's background where it was
+in mdj_deck_skip
+- if(slips){
++ if(0){
+
+== S6_outofloop deckskip_test loop
+a skip in a loop leaves the loop
+in mdj_deck_moved
+- return inside?mdj_loop_fold(to,in,out-in):to;
++ return to;
+
+== S7_noactive deckskip_test active
+an ACTIVE LOOP whose in-point the deck is put over does not begin
+in mdj_sync_seek
+- if(mdj_active_loop_check(d,passed)>=0&&!slips)
+- d->slip_at_play=1;
+
+== S8_anyloop syncdeck_test loop
+a loop of uneven length taken for an even one: the deck pulled about in it
+in mdj_loop_even
+- return even&&d->loop_out-d->loop_in>mdj_beatlen_at(d,d->loop_in)/2;
++ return even||1;
+
+== S9_evenwide deckskip_test loop
+a loop an eighth of a beat off whole beats taken for an even one
+in no function
+- #define MDJ_LOOP_EVEN_Q16 1311
++ #define MDJ_LOOP_EVEN_Q16 8192
+
+== S10_wrongplace syncdeck_test hand
+let go of a still platter the deck sounds from the old place first
+in mdj_vinyl_start
+- if(from<MDJ_STILL_Q16&&!d->slip)
+- mdj_quiet_aim(d,MDJ_QUIET_AIM_SKIP);
+
+== S11_aimforever deckskip_test aim
+a deck that nobody aims keeps silent for longer than 60 ms
+in no function
+- #define MDJ_QUIET_AIM_MOST 2646
++ #define MDJ_QUIET_AIM_MOST 26460
+
+== S12_everybody deckskip_test aim
+a deck that follows nobody keeps silent too
+in mdj_quiet_aim
+- if(!d->follows||d->reverse||d->scan||d->cue_held)
++ if(d->reverse||d->scan||d->cue_held)
+
+== S13_bytheperiod deckskip_test quiet
+a timed start at the end of its period, not on its frame
+in mdj_quiet_pre
+- const uint32_t k=d->quiet<n?d->quiet:n;
++ if(d->quiet<n)
++ d->quiet=n;
++ const uint32_t k=n;
+
+== S14_untold syncdeck_test play
+the output clock not told that a deck stood for a part of the period
+in app_oc_period
+- if(d->quiet_was)
+- return app_oc_quiet(d,h0,n,pc);
+
+== S15_before syncdeck_test play
+PLAY goes to the nearest beat, from before its place too (A64)
+in app_sync_start
+- const int64_t on=m.beat-wait;
++ const int64_t on=-ahead;
+in app_sync_start
+- const int waits=!here||comes||(!near&&!ends&&(how==APP_START_TRACK||!room));
++ const int waits=0*comes;
+
+== S16_cutfirst syncdeck_test play
+the next track by itself starts further on: its first sound cut
+in app_sync_start
+- const int waits=!here||comes||(!near&&!ends&&(how==APP_START_TRACK||!room));
++ const int waits=!here||comes||(!near&&!ends&&!room);
+
+== S17_slidefast syncclock_test moves
+the slide in one second
+in no function
+- #define MDJ_SYNC_SLIDE_US 2000000
++ #define MDJ_SYNC_SLIDE_US 1000000
+
+== S18_onepacket sync_test -
+a clock of one packet believed: the deck slides after a late one
+in mdj_sync_correct
+- if(!sure||m->clk.n<2)
++ if(!sure)
+
+== S19_faderrange syncdeck_test range
+SYNC follows no further than a fader's +16 %
+in no function
+- #define MDJ_SYNC_FASTEST_Q16 131072
++ #define MDJ_SYNC_FASTEST_Q16 76021
+
+== S20_parked syncdeck_test beats
+a track without beats: the fader dead
+in mdj_sync_fader
+- if(s->sync&&!s->master&&!s->no_beats&&mdj_sync_master_peer(s))
++ if(s->sync&&!s->master&&mdj_sync_master_peer(s))
+
+== S21_oldtempo syncdeck_test beats
+... and at the old track's tempo
+in mdj_sync_new_track
+- s->pitch_q16=s->fader_q16;
+
+== S22_nomessage syncdeck_test beats
+... and nothing said at its load
+in app_sync_new_track
+- a->net.needs_beats=s->sync&&!s->master&&s->no_beats;
++ a->net.needs_beats=0;
++ if(s->sync&&!s->master&&s->no_beats){
++ a->dk.pitch_q16=s->pitch_q16;
++ app_set_pitch(a);
++ }
+
+== S23_overtalks syncdeck_test beats
+... or said over another message of that load
+in app_sync_needs_beats
+- if(!a->net.needs_beats||app_ui_ms(a)<a->ui.toast_until_ms)
++ if(!a->net.needs_beats)
+
+== S24_notgrey syncdeck_test beats
+... and the word SYNC blinks as if the deck were on its way
+in mdj_ui_sync
+- else if(meta->sync&&meta->sync_no_beats)
++ else if(0)
+
+== S25_flagon syncdeck_test flags
+the status says that our beat can be followed whatever the deck does
+in app_pl_status_fill
+- st->flags=(uint8_t)((moving&&app_pl_beats(d)?MDJ_PL_F_PLAY:0)|mdj_sync_flags(&a->net.sync)|(a->net.pl_onair?MDJ_PL_F_ONAIR:0));
++ st->flags=(uint8_t)((moving?MDJ_PL_F_PLAY:0)|mdj_sync_flags(&a->net.sync)|(a->net.pl_onair?MDJ_PL_F_ONAIR:0));
+
+== S26_flagslip syncdeck_test flags
+... behind an uneven loop in SLIP it says no
+in app_pl_beats
+- if(!mdj_loop_uneven(d)||d->slipping)
++ if(!mdj_loop_uneven(d))
+
+== S27_flaghalf syncdeck_test flags
+... in a loop of half a beat too
+in app_pl_beats
+- return part>1;
++ return 0;
+
+== S28_flagwaits syncdeck_test flags
+a deck that waits for the beat says that it stands
+in app_pl_status_fill
+- int moving=ht&&(d->clk.playing||d->ramp_dir>0||mdj_deck_waits(d))&&!d->clk.ended;
++ int moving=ht&&(d->clk.playing||d->ramp_dir>0)&&!d->clk.ended;
+
+== S29_playsbyflag sync_test -
+a CDJ under a hand is taken for one that stopped
+in mdj_pl_plays
+- return mdj_pl_beats(s)||s->play_state==MDJ_PL_PLAYING||s->play_state==MDJ_PL_LOOPING;
++ return mdj_pl_beats(s);
+
+== S30_beatsbyplay sync_test -
+the beat of a CDJ under a hand believed
+in mdj_sync_status_rx
+- p->beats=(uint8_t)mdj_pl_beats(st);
++ p->beats=p->playing;
+
+== S31_hotpulled syncdeck_test jumps
+a hot cue off the beat, QUANTIZE off: slid back onto it
+in app_sync_jumped
+- if(!on_the_beat)
+- app_sync_own_timing(a,"a jump off the beat");
++ (void)on_the_beat;
+
+== S32_keptlost syncdeck_test jumps
+a jump that waited for its place in the beat is looked at like any other
+in app_sync_jumped
+- if(started||d->quantize)
++ if(started||(d->quantize&&!d->jump_kept_beat))
+in app_sync_jumped
+- const int on_the_beat=app_sync_aim(a,d,now,&m)&&app_sync_near(&m);
++ const int on_the_beat=!d->jump_kept_beat&&app_sync_aim(a,d,now,&m)&&app_sync_near(&m);
+in app_sync_drive
+- else if(is_free&&jumped&&!d->jump_kept_beat&&!s->bpm_sync)
++ else if(is_free&&jumped&&!s->bpm_sync)
+
+== S33_onthebeat syncdeck_test jumps
+a hot cue that comes down on the beat ends the lining up
+in app_sync_jumped
+- const int on_the_beat=app_sync_aim(a,d,now,&m)&&app_sync_near(&m);
++ const int on_the_beat=0*app_sync_aim(a,d,now,&m);
+
+== S34_turnson syncdeck_test hand
+the platter that turns on after the hand has let go counts as a nudge
+in app_sync_free
+- else if(!d->nudge_q16&&!mdj_platter_turns(d))
++ else if(!d->nudge_q16)
+
+== S35_elsewhere syncdeck_test jumps
+a hot cue held in SLIP ends the lining up
+in app_sync_free
+- const int put=jumped&&!d->jump_kept_beat&&!d->slip_at_play;
++ const int put=0;
+
+== S36_noroom syncdeck_test window
+a start or a skip to a place that is not decoded: a hole in the sound
+in app_sync_room
+- return app_sync_decoded(d->clk.win,from,needs);
++ return from+1>0;
+
+== S37_beyond syncdeck_test range
+SYNC off beyond the fader's range: the message names a tempo the fader cannot reach
+in app_sync_off_toast
+- mdj_ui_percent_text(s->pitch_q16>most?most:s->pitch_q16<least?least:s->pitch_q16,at,sizeof at);
++ mdj_ui_percent_text(s->pitch_q16+0*(most+least),at,sizeof at);
+
+== S38_lampwaits syncdeck_test flags
+PLAY's lamp blinks while the deck waits for the beat, as if it stood
+in app_led_state
+- const int plays=mdj_deck_goes(d);
++ const int plays=d->clk.playing;
+
+== S39_givenup syncdeck_test master
+our deck gives MASTER up, its SYNC on: it slides onto the new master's beat
+in mdj_sync_drop_master_
+- mdj_sync_line_up(s);
++ s->locked=0;
+
+== S40_jumpslides syncdeck_test jumps
+a hot cue in the middle of a slide: the slide goes on, off the beat again
+in app_sync_jumped
+- app_aim_t m;
++ app_aim_t m;
++ if(d->quantize)
+
+== S41_onelook sync_test -
+one wrong look at the phase is enough for a slide
+in mdj_sync_correct
+- const int sure=now_us-s->far_us>=MDJ_SYNC_SURE_US;
++ const int sure=1;
+
+== S42_slipbefore deckskip_test loop
+a skip back at the start of a track takes a slip's background to before it
+in mdj_deck_skip
+- d->slip_pos=behind<0?0:behind;
++ d->slip_pos=behind;
+
+== S43_toosoon syncdeck_test jumps
+after a jump our beat is judged a few frames before the DAC gets there
+in no function
+- #define MDJ_SYNC_HEARD_US 6000
++ #define MDJ_SYNC_HEARD_US 0
+
+== S44_hotatonce syncdeck_test start
+a hot cue that starts a paused deck, QUANTIZE off: at once and off the beat, as on a deck that plays
+in app_hot_press
+- if(stood)
++ if(stood&&d->quantize)
+in app_sync_jumped
+- if(started||d->quantize)
++ if(d->quantize)
+
+== S45_loopslides syncdeck_test loop
+a loop halved without QUANTIZE is slid back onto the beat while it runs
+in mdj_sync_correct
+- if(loops){
++ if(0){
+
+== S46_loopforgotten syncdeck_test loop
+... or left alone for good: out of it nothing skips
+in app_sync_free
+- if(!mdj_deck_loops(d))
+- a->net.sync.loop_apart=0;
+
+== S47_loopskips syncdeck_test loop
+... or skipped back at once, in the loop
+in app_sync_free
+- const int loop_beside=mdj_loop_uneven(d)||a->net.sync.loop_apart;
++ const int loop_beside=mdj_loop_uneven(d);
+
+== S48_searchskips syncdeck_test hand
+SEARCH let go: from the wrong place first, and from before the place where it ended
+in mdj_search
+- if(ran)
+- mdj_quiet_aim(d,MDJ_QUIET_AIM_PLAY);
+
+== S49_reloopwaits syncdeck_test start
+RELOOP that starts a deck waits for the beat, like PLAY
+in app_sync_start
+- const int comes=ahead>0&&how!=APP_START_LOOP;
++ const int comes=ahead>0;
+
+== S50_masterlamp syncdeck_test master
+SYNC on the MASTER deck: its lamp stays dark
+in app_led_sync
+- return s->sync_wanted;
++ return 0;
+
+== S51_flagsearch syncdeck_test flags
+the status says that our beat can be followed while SEARCH runs through the track
+in app_pl_beats
+- if(!d->grid.n||mdj_deck_held(d)||d->scan||d->cue_held)
++ if(!d->grid.n||mdj_deck_held(d)||d->cue_held)
+
+== S52_temponought sync_test -
+the tempo 0 of a CDJ that is paused just on a beat believed
+in mdj_sync_beat_rx
+- if(bpm100)
+
+== S53_masterskips sync_test -
+the deck we follow gives MASTER to another: ours skips in the middle of the mix
+in mdj_sync_tick
+- s->slide_end_us=0;
++ mdj_sync_away(s);
+
+== S54_untold syncdeck_test hand
+... or the deck says so, and the main loop does not listen: left to the slide
+in app_sync_strayed
+- return!is_free||strayed||slip_ends||d->quiet;
++ return!is_free||(0&strayed)||slip_ends||d->quiet;
+
+== S55_slipplay syncdeck_test slip
+PLAY while SLIP PAUSE still brakes: at once, and a skip after it
+in app_play_press
+- const int stood=!d->clk.playing||d->slip_paused;
++ const int stood=!d->clk.playing;
+
+== S57_slipkey syncdeck_test start
+RELOOP starts a deck with SLIP on, and the slip that begins with it is taken for one that was there: not aimed
+in app_key_started
+- if(!d->slipping||d->slip_at_play)
++ if(!d->slipping)
+
+== S58_slipaway syncdeck_test start
+... or for SLIP having the deck elsewhere for a moment: aimed never, off the beat for as long as the loop runs
+in app_sync_free
+- const int put=jumped&&!d->jump_kept_beat&&!d->slip_at_play;
++ const int put=jumped&&!d->jump_kept_beat;
+
+== S59_zeros syncdeck_test start
+PLAY's three zeros before the silence count as music: the output clock has the deck set out from the place before the aim
+in mdj_deck_render_part
+- if(d->quiet_was)
+- d->quiet_was=k;
+
+== S60_loopagain syncdeck_test active
+an ACTIVE LOOP that the DJ has just left begins again: BEAT SYNC puts the deck back before it, and it is not kept in mind that the deck had passed it
+in mdj_sync_seek
+- d->al_from=passed;
+
+== S61_secondskip deckskip_test active
+... or not any more after a second skip back
+in mdj_sync_seek
+- const uint32_t passed=put?at-1:at>d->al_from?at:d->al_from;
++ const uint32_t passed=put?at-1:at;
+
+== S62_elsewhere deckskip_test active
+... and it is kept in mind although the DJ has put the deck somewhere else since: the loop does not begin where it should
+in mdj_sync_seek
+- const uint32_t passed=put?at-1:at>d->al_from?at:d->al_from;
++ const uint32_t passed=at>d->al_from?at:d->al_from;
+
+== S63_neveragain syncdeck_test active
+... or has taken it back before the loop by hand
+in mdj_active_loop_check
+- if(put||p_after<p_before)
+- d->al_from=0;
+
+== S64_startover syncdeck_test active
+PLAY from just before an ACTIVE LOOP starts behind its in-point, and the loop does not begin
+in mdj_deck_seek_in_phase
+- mdj_sync_seek(d,frame);
++ mdj_deck_seek(d,frame);
++ d->jump_soft=1;
+
+== S65_slipover syncdeck_test active
+... or it does, with SLIP on, and the track behind it runs from the place before: a skip as the loop is left
+in mdj_sync_seek
+- if(mdj_active_loop_check(d,passed)>=0&&!slips)
+- d->slip_at_play=1;
++ mdj_active_loop_check(d,passed);
+
+== S66_late syncdeck_test late
+a deck started without a beat of the master's skips when that comes, however late
+in app_sync_line_up
+- if(now-*due_us>MDJ_SYNC_LATE_US){
++ if(0){
+
+== S67_dueforever syncdeck_test hand
+... and the time since then never begins anew: the next hand let go is left to the slide
+in app_sync_drive
+- if(due)
+- app_sync_line_up(a,d,kernel_now);
+- else
+- j->due_us=0;
++ if(due)
++ app_sync_line_up(a,d,kernel_now);
+
+== S68_jumpedlate syncdeck_test late
+the master's beat has jumped while the network was silent: a skip when the packets come, seconds after our PLAY
+in mdj_sync_jumped
+- const int just_now=now_us-s->lined_us<=3*clk->len_us;
++ const int just_now=1;
+
+== S69_halframp syncdeck_test back
+a start timed anew in the middle of a spin-up is aimed with what is left of that, and spins up from a stand: late
+in app_sync_start
+- if(!lets_be&&d->ramp_dir>0)
+- d->ramp_q16=0;
+
+== S70_startsagain syncdeck_test waiting
+a hot cue takes over a deck that waits, and PLAY stops it in the same pass: the wait is still there, and starts the deck
+in app_key_started
+- mdj_quiet_none(d);
+in mdj_deck_stop
+- mdj_quiet_none(d);
+
+== S71_lastloop syncdeck_test play
+a loop at the very end of the track is taken for the end of it: not put on the beat
+in app_sync_needs
+- const int turns=mdj_deck_loops(d)&&to<out;
++ const int turns=0;
+
+== S72_notdecoded syncdeck_test window
+a deck that waits for the beat starts where nothing is decoded yet: a hole, and off the beat
+in app_sync_start
+- const int here=ends||app_sync_room(d,m.pos);
++ const int here=1;
+
+== S73_cuestore syncdeck_test window
+what is kept ready at a cue point does not count as decoded: a far hot cue waits for the decoder
+in app_sync_decoded
+- if((c->valid&1)&&mdj_pcm_holds_from(c->start,c->len,from,frames))
+- return 1;
+
+== S74_rolling syncdeck_test window
+what is kept at SLIP's background counts as well, and is gone by the next block
+in app_sync_decoded
+- for(int i=0;i<MDJ_PCM_SHADOW_SLOT;i++){
++ for(int i=0;i<MDJ_PCM_NCUE;i++){
+
+== S75_beatback syncdeck_test play
+at the end of the track a skip goes back by more than half a beat
+in app_sync_line_up
+- const int64_t by[2]={nearest,nearest+m.beat};
++ const int64_t by[2]={nearest,nearest-m.beat};
+
+== S76_unaimed syncdeck_test window
+a deck whose sound is still to come is given a moment, no beat: with the main loop away it starts by itself, off the beat
+in app_sync_start
+- const int64_t frames=here||soon>MDJ_OUT_RATE/10?soon:soon+beat;
++ const int64_t frames=here?soon:MDJ_OUT_RATE/10;
+
+== S77_torn syncdeck_test both
+a hot cue comes out of a loop beside the beat, and the skip that was due for the loop tears it
+in app_sync_drive
+- if(came_by_its_beat)
+- s->line_up=0;
++ (void)came_by_its_beat;
+
+== S78_lastpass syncdeck_test both
+... or strikes before it, in the loop's last pass, which the hot cue's key has begun
+in app_sync_free
+- const int its_last_pass=j->beside&&mdj_hot_waits(d);
++ const int its_last_pass=0;
+
+== S79_taken syncdeck_test both
+such a hot cue held in SLIP is slid onto the beat, and the track behind it goes along, off the beat
+in app_sync_free
+- const int taken=(j->beside||lands)&&abs(mdj_slip_beside(d))>MDJ_LOOP_EVEN_Q16;
++ const int taken=0*lands;
+
+== S80_staysaway syncdeck_test loop
+SYNC pressed in a loop that has taken the deck off its track's beat (SLIP): nothing comes of it
+in app_sync_drive
+- j->elsewhere=0;
+
+== S81_trackalong syncdeck_test hand
+SLIP, a scratch in a loop, let go: the skip takes the track behind the deck along, though that is on the beat
+in mdj_deck_skip
+- const int64_t track_by=slips?mdj_slip_skips(d,by):0;
++ const int64_t track_by=slips?by:0;
+
+== S82_halfbeat deckskip_test loop
+... or takes it to a beat further away than its nearest
+in mdj_slip_skips
+- if(on<-beat/2)
+- return on+beat;
+
+== S83_slipstays syncdeck_test jumps
+SLIP switched off while a hot cue is held in it: the slip goes on for the sync, which does nothing any more
+in mdj_slip_set
+- mdj_slip_over(d);
++ if(on)
++ mdj_slip_over(d);
+
+== S84_oldclock syncdeck_test late
+a skip was due as SYNC went off, and is reckoned so for good: SYNC pressed again slides
+in app_sync_drive
+- j->load=0;
+- j->due_us=0;
++ j->load=0;
+
+== S85_soundlate syncdeck_test window
+a deck whose sound comes late waits no longer than any other: it starts silent, and sounds beside the beat
+in app_sync_wait
+- if(sound_comes)
+- w->by_us=true_now+beat_us+MDJ_SYNC_WAIT_MORE_US;
++ (void)sound_comes;
+
+== S86_nosound syncdeck_test window
+... or for ever, if it never comes
+in app_sync_wait
+- const int sound_comes=!here&&!a->dec.src.offline&&true_now<w->sound_us;
++ const int sound_comes=!here&&!a->dec.src.offline;
+
+== S87_stickout syncdeck_test window
+... or on, though its stick is out
+in app_sync_wait
+- const int sound_comes=!here&&!a->dec.src.offline&&true_now<w->sound_us;
++ const int sound_comes=!here&&true_now<w->sound_us;
+
+== S89_firstpass syncdeck_test both
+a hot cue out of the first pass of a loop, held in SLIP: not seen that it lands beside the track's beat, it is slid, and the track with it
+in app_sync_free
+- const int taken=(j->beside||lands)&&abs(mdj_slip_beside(d))>MDJ_LOOP_EVEN_Q16;
++ const int taken=(j->beside||0*lands)&&abs(mdj_slip_beside(d))>MDJ_LOOP_EVEN_Q16;
+
+== N1_stillmaster syncnet_test -
+our player number is lost, and we stay MASTER: two of them once we have another
+in app_new_number
+- if(s->my_num&&s->master){
+- s->master=0;
++ if(s->my_num&&s->master){
+
+== N2_onebeacon syncnet_test -
+one beacon a pass is taken in, and the others wait
+in app_beacons_in
+- for(int n=0;n<32&&mdj_link_rx(&a->net.link,&b,now);n++){
++ for(int n=0;n<1&&mdj_link_rx(&a->net.link,&b,now);n++){
+
+== N3_firstonly syncnet_test -
+our status goes to the first of the others alone: the next one never hears of us, and does not follow
+in app_send_status
+- mdj_plnet_send(&a->net.pln,2,a->net.pl.dev[i].ip,pkt,len);
++ {
++ mdj_plnet_send(&a->net.pln,2,a->net.pl.dev[i].ip,pkt,len);
++ break;
++ }
+
+== N4_nochange syncnet_test -
+our beacon goes once a second alone, and not on a change
+in app_out_beacon
+- o->beacon_due=now>=a->net.bc_due_us||o->beacon_sig!=a->net.bc_sig;
++ o->beacon_due=now>=a->net.bc_due_us;
+
+== N5_oldclock syncnet_test -
+the clock is not read again for our beat: out of a pass that was held up it goes early by as long as that was
+in app_sync_step
+- const int64_t later=alone?now+a->simu.sim_slow:mdj_now_us();
++ const int64_t later=alone?now+a->simu.sim_slow:now;
+
+== N6_numberalone syncnet_test -
+a player is known by its number alone: a second device that has the same one speaks for the first, "I am not MASTER" too
+in mdj_sync_status_rx
+- if(now_us-p->seen_us<MDJ_SYNC_NUMBER_US&&!leads){
+- p->second_ip=ip;
+- p->second_us=now_us;
+- return;
+- }
+
+== N7_itsbeats syncnet_test -
+the beats of a second device are taken for the MASTER's until its first status comes, up to two seconds
+in app_pl_is_its
+- return!p||(!mdj_sync_second(p,m->src_ip,t)&&(m->kind!=MDJ_PL_BEAT||mdj_sync_beat_is_its(p,m->src_ip,t)));
++ return!p||!mdj_sync_second(p,m->src_ip,t);
+
+== N8_itsrequest syncnet_test -
+a second device asks for MASTER, and the first one of that number gets it
+in app_pl_is_its
+- return!p||(!mdj_sync_second(p,m->src_ip,t)&&(m->kind!=MDJ_PL_BEAT||mdj_sync_beat_is_its(p,m->src_ip,t)));
++ return!p||m->kind!=MDJ_PL_BEAT||mdj_sync_beat_is_its(p,m->src_ip,t);
+
+== N9_itskey syncnet_test -
+the KEY SHIFT of a second device of that number is taken for the MASTER's: KEY SYNC would follow it
+in app_beacons_in
+- if(app_beacon_is_its(a,&b,now))
+- mdj_sync_extra_rx(&a->net.sync,b.num,b.key,b.key_shift);
++ mdj_sync_extra_rx(&a->net.sync,b.num,b.key,b.key_shift);
+
+== N10_itsstick syncnet_test -
+LINK goes to the stick of whichever device of the MASTER's number was heard first
+in app_link_server
+- if(m&&p->num&&p->num==m->num&&(!masters||p->ip==m->ip))
++ if(m&&p->num&&p->num==m->num&&!masters)
+
+== N11_bothmaster syncnet_test -
+two decks take MASTER over from the same one at the same moment, and one of them loses its SYNC by it
+in mdj_sync_status_rx
+- mdj_sync_drop_master_(s,!s->me_playing||(just_now&&(!s->master_silent||was_synced)));
++ mdj_sync_drop_master_(s,!s->me_playing||(just_now&&!s->master_silent));
+
+== N12_fourseconds syncnet_test -
+a number stays with a player that is gone for four seconds: one that comes back from another address is let in late
+in no function
+- #define MDJ_SYNC_NUMBER_US 1000000
++ #define MDJ_SYNC_NUMBER_US 4000000
+
+== N13_itsold syncnet_test -
+the second device gets the number, and with it the key and the beat of the one before
+in mdj_sync_status_rx
+- return;
+- }
+- mdj_sync_peer_anew(p,st->dev);
++ return;
++ }
+
+== N14_hidden syncnet_test -
+an idle device of the same number was heard first, and hides the MASTER for as long as it is there
+in mdj_sync_status_rx
+- if(now_us-p->seen_us<MDJ_SYNC_NUMBER_US&&!leads){
++ if(now_us-p->seen_us<MDJ_SYNC_NUMBER_US){
+
+== N15_alwaysleads sync_test -
+a MASTER always has the number, also where we know another one: half a network that is joined takes our decks along
+in mdj_sync_status_rx
+- const int leads=mdj_pl_master(st)&&!s->master&&!mdj_sync_master_peer(s);
++ const int leads=mdj_pl_master(st);
+
+== N16_newmaster syncnet_test slipped
+another deck becomes MASTER, and the beat that the DJ has put where he wants it goes onto that one's
+in mdj_sync_tick
+- s->follow_num=m->num;
++ s->follow_num=m->num;
++ mdj_sync_line_up(s);
+
+== P1_late beatplan_test -
+a beat is posted up to half a beat after its time
+in app_beat_decide
+- if(next->due-now>MDJ_PL_BEAT_AHEAD_US||next->due<=now-5000){
++ if(next->due-now>MDJ_PL_BEAT_AHEAD_US||next->due<=now-next->beat_us/2){
+
+== P2_replaced beatplan_test -
+a later beat takes the place of one that is about to go
+in app_beat_decide
+- if(goes_now&&!near)
+- return p;
+
+== P3_eachpass beatplan_test -
+a beat that waits is posted anew with each pass
+in app_beat_decide
+- const int replaces=!same||moved>1000||moved<-1000;
++ const int replaces=1;
+
+== P4_stopped beatplan_test -
+the deck has stopped, and the beat that waits goes all the same
+in app_beat_decide
+- p.does=waits?BEAT_DROP:BEAT_NOTHING;
++ p.does=BEAT_NOTHING;
+
+== P5_jumpback beatplan_test -
+a jump back to far before the next beat, and the one from before the jump goes all the same
+in app_beat_decide
+- p.does=waits&&!same?BEAT_DROP:BEAT_NOTHING;
++ p.does=BEAT_NOTHING;
+
+== P6_turns beatplan_test -
+a short loop's beat goes out at each of its turns, not a beat apart
+in app_beat_is_new
+- return!same||next->due-was->last_due>=apart;
++ return 1;
+
+== P7_stalled beatplan_test -
+a beat that a stall has overtaken is sent, as late as the stall
+in app_beat_passed
+- p->passed=p->ago<0||was->hseg?BEAT_UNHEARD:p->jump<=MDJ_PL_BEAT_HOLD_US?BEAT_HELD:BEAT_SUPERSEDED;
++ p->passed=p->ago<0||was->hseg?BEAT_UNHEARD:BEAT_HELD;
+
+== P8_seam beatplan_test -
+a time that was reckoned across a seam of the stretcher is believed, and a good beat dropped
+in app_beat_passed
+- p->passed=p->ago<0||was->hseg?BEAT_UNHEARD:p->jump<=MDJ_PL_BEAT_HOLD_US?BEAT_HELD:BEAT_SUPERSEDED;
++ p->passed=p->ago<0?BEAT_UNHEARD:p->jump<=MDJ_PL_BEAT_HOLD_US?BEAT_HELD:BEAT_SUPERSEDED;
+
+== P9_otherloop beatplan_test -
+the loop has changed under the beat that waits, and it is taken for one that a stall has overtaken
+in app_beat_passed
+- if(p->jump>was->pnw||p->jump<-was->pnw)
+- return;
+
+== P10_itself beatplan_test -
+the beat that waits is found again, and is taken for passed by itself
+in app_beat_decide
+- if(waits&&next->len&&!near&&next->heard!=INT64_MIN)
++ if(waits&&next->len&&next->heard!=INT64_MIN)
+
+== P11_othertrack beatplan_test -
+another track's beat of the same number is taken for the one just sent, and never goes
+in app_beat_decide
+- const int same=next->idx==was->idx&&load==was->gen;
++ const int same=next->idx==was->idx;
+
+== P12_countsheld beatplan_test -
+a beat that is held is counted with each pass
+in app_beat_note
+- if(first&&p->passed==BEAT_HELD)
++ if(p->passed==BEAT_HELD)
+
+== P13_halfaloop beatplan_test -
+in a loop shorter than a beat the next turn is taken for the beat that waits, at another time
+in app_beat_decide
+- p.half=(next->loop_us&&next->loop_us<next->beat_us?next->loop_us:next->beat_us)/2;
++ p.half=next->beat_us/2;
+
+== P14_stillwaits beatplan_test -
+a beat gets another time and has gone already: it is taken for one that waits
+in app_beat_send
+- if(p->does==BEAT_MOVE&&gone)
+- a->net.bt.due_us=0;
+
+== P15_twice beatplan_test -
+a beat gets another time and has gone already: it goes twice
+in app_beat_send
+- if(p->does==BEAT_POST||(p->does==BEAT_MOVE&&!gone))
++ if(p->does==BEAT_POST||p->does==BEAT_MOVE)
+
+== S90_oldslip syncdeck_test slip
+SLIP, a loop, PAUSE and PLAY in SYNC: the slip ends as the deck waits for its beat, and EXIT leaves the music in the loop's time
+in mdj_quiet_wait
+- const int spins=d->ramp_dir>0,slips=d->slipping;
++ const int spins=d->ramp_dir>0,slips=d->slipping&&d->slip_at_play;
+
+== S91_linewaits syncdeck_test slip
+... the track behind it waits too: beside the beat after EXIT, and a skip
+in mdj_slip_waits
+- return d->slipping&&!d->slip_at_play&&mdj_deck_waits(d);
++ return 0;
+
+== S92_lastblock syncdeck_test slip
+... it stands for the last part of a block of that wait: 3 ms off the beat, and a skip
+in mdj_quiet_pre
+- if(slips)
+- mdj_slip_runs_on(d,k);
+
+== S93_stopped syncdeck_test slip
+... PLAY pressed again while it waits: that ends the slip, which PAUSE does not
+in app_play_press
+- if(slips)
+- mdj_slip_pause(d);
+
+== S94_unnudged syncdeck_test nudge
+a nudge in a loop in SLIP is not for the track behind it: out of the loop the deck is on the master's beat again, and says BPM SYNC
+in mdj_slip_rate
+- return mdj_clock_frames(&d->clk,(int64_t)d->clk.pitch_q16*(65536+mdj_clock_bend(d)));
++ return mdj_clock_frames(&d->clk,(int64_t)d->clk.pitch_q16*65536);
+
+== S95_nowindow loadoff_test sync
+a track whose sound is ready a moment after the beat waits for the next one: half a second of silence for 3 ms
+in no function
+- #define MDJ_SYNC_NEAR_US 3000
++ #define MDJ_SYNC_NEAR_US 0
+
+== S96_widewindow loadoff_test sync
+a deck starts late by up to 5 ms, and is left so
+in no function
+- #define MDJ_SYNC_NEAR_US 3000
++ #define MDJ_SYNC_NEAR_US 5000

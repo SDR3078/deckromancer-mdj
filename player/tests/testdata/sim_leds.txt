@@ -1,9 +1,11 @@
 # the MDJ-900's LEDs from the player's state (test player C). verify.sh runs it with --unit 0x0d on a copy of the stick layout, the
 # same stick served on loopback as the other player's (--link-serve, --link-peer), no MDJ_KEYMAP.txt; tests/leds_check.py reads the
-# log. LEDS logs the LEDs the state asks for, in the unit type's map (the sim blinks nothing: a blinking LED reads dark). The source
-# LED of the library the browser shows (USB, LINK), then track A (row 134): PLAY, VINYL off, KEYLOCK on, REV pressed and pressed again (a switch
+# log. LEDS logs the LEDs the state asks for, in the unit type's map: those lit in the dark phase, and those that blink (since test player
+# 6i; before, a blinking LED read dark). The source LED of the library the browser shows (USB, LINK: since test player 6i the LINK and
+# UNLINK events are the source buttons'), then track A (row 134), its source's LED lit (solid since test player 6k, DECISIONS Q283; blinking in 6i): PLAY, VINYL off, KEYLOCK on, REV pressed and pressed again (a switch
 # since test player 4, FINDINGS Addendum 75: until then it was held, then let go), AUTO LOOP 4, SHIFT+AUTO LOOP 16 (1 beat), the same
-# again (out of the loop). Raw ladder records through the real decode and input handler.
+# again (out of the loop); before that LOOP IN and LOOP OUT in it, and LOOP OUT again (release A65: they take that end of the loop in
+# hand). Raw ladder records through the real decode and input handler.
 0     LEDS
 100   LINK
 200   LEDS
@@ -19,12 +21,19 @@
 1600  LEDS
 1700  LADDER  0 820 100
 1900  LEDS
-2000  LADDER  0 820 100
-2100  LEDS
-2200  LADDER  2 1837 100
-2400  LEDS
-2500  LADDER  2 2339 100 1
+2500  LEDS
+2600  LADDER  0 820 100
 2700  LEDS
-2800  LADDER  2 2339 100 1
+2800  LADDER  2 1837 100
 3000  LEDS
-3100  END
+3100  LADDER  2 2339 100 1
+3300  LEDS
+3400  LADDER  2 805 100
+3600  LEDS
+3700  LADDER  2 1065 100
+3900  LEDS
+4000  LADDER  2 1065 100
+4200  LEDS
+4300  LADDER  2 2339 100 1
+4500  LEDS
+4600  END

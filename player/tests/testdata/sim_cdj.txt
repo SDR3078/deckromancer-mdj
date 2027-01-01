@@ -1,4 +1,8 @@
 # CDJ behaviours (Addendum 35): EJECT/LOAD LOCK, play mode CONTINUE / SINGLE, the end-of-track alert, vinyl brake/start
+# (test player 6i, DECISIONS Q274: a source opens on its categories) the TRACK list opened first, as BROWSE's push on it, the deck screen shown:
+# the list SORT re-sorts and CONTINUE takes the next track from, as before
+0 TRACKS
+0 SCREEN deck
 0 LOAD 522
 500 PLAY
 1000 LOADLOCK 1

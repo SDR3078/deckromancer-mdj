@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """beat0_check.py --make DAT OUT_DAT | LOG — the phantom first beat (test player 6g; Sander's decision of 2026-12-01, DECISIONS Q200's
-third item; FINDINGS Addendum 75 §17, Addendum 90 §6; src/mdj_player.c's app_no_beat0).
+third item; FINDINGS Addendum 75 §17, Addendum 90 §6; src/dj/app_sync.h's app_no_beat0).
 
 --make DAT OUT_DAT  writes OUT_DAT: the synthetic track's analysis (tests/testdata/synth_caseD.DAT) with every beat of its grid (PQTZ)
                     200 ms later: its first beat at frame 8820, the one before it extrapolated before the track's start (a rekordbox grid

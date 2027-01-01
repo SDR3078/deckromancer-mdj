@@ -1,0 +1,6 @@
+# a track with hot cues A to H as this player saved them up to release A64, all in the .DAT, where a CDJ looks for A to C alone
+# (FINDINGS Addendum 109; cues_test --hot makes its files, with an .EXT and without one): hot cue A stored anew, and one write
+200   SEEK  3000
+300   HOT 0 1
+500   HOT 0 0
+3000  END

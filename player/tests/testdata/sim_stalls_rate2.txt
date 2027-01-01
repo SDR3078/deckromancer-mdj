@@ -1,5 +1,5 @@
 # the same with a jog nudge in the window (the platter turned untouched while playing), from the stall's start (Addendum 58's fourth
-# review, player4-1; tests/stall_check.py --rate). Since test player 6b the nudge is the CDJ's (src/mdj_nudge.h): it bends only while the
+# review, player4-1; tests/stall_check.py --rate). Since test player 6b the nudge is the CDJ's (src/dj/mdj_nudge.h): it bends only while the
 # last whole 60 ms block of the reads' clock saw the jog turn 4.67 degrees (27 counts of the 2048 a turn), faster than 100 degrees a
 # second, so the single JOG of 10 counts that gave the old nudge its +10 % bent nothing: the platter turns here at 4 counts every 2 ms
 # (352 degrees a second: +15.12 %) from 2670 ms, the nudge's clock starting at the first read, so that its first block ends at 2728 ms

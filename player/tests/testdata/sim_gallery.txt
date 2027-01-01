@@ -1,4 +1,6 @@
 # screen gallery on the stick layout (default settings): browser, playlists, deck in every state. --shots DIR, --stick DIR
+# (test player 6i, DECISIONS Q274: a source opens on its categories, TRACK and PLAYLIST) TRACK opened first, as BROWSE's push on it: the list this scenario turns in
+0     TRACKS
 0     SCREEN browse
 10    SHOT  g01_browser.ppm
 20    ROTARY 6

@@ -8,6 +8,10 @@ the 33 has a function of its own in the symbol table (a local FUNC symbol of tha
 host build, 16 under ASan+UBSan, 6 in the 32-bit build, 5 in the ARMv5 one. Each file needs its symbol table: the host, ASan+UBSan
 and 32-bit players keep theirs; the image's ARMv5 player is stripped at its link, so the ARMv5 leg reads the object file of the
 image's own compile of src/mdj_player.c (verify.sh's PLAYER_ARM_C, the flags PLAYER_ARM compiles it with), which that link takes.
+Since release A63's second step (DECISIONS Q290, one clock; FINDINGS Addendum 99 §2.4) the four clock readers of the 33 are one function,
+mdj_now.h's mdj_now_us, which the list names in their place: 30 names, each still a function of its own in every binary. Since release
+A65 mdj_stretch_held_lag is a word for mdj_stretch_lag, which has two readings (Addendum 107 §6): the list names that one. And it has 25 names
+more, 55 in all (Addendum 108 §8.2, §9.2).
 
 usage: noinline_check.py BINARY...   prints one line per binary and PASSED, exit 0; or what is missing, exit 1
 """
@@ -15,17 +19,25 @@ import struct
 import sys
 
 HELPERS = (
-    # the clock readers (eff-01)
-    "now_us", "mdj_fb_now_us", "mdj_rd_mono_us", "mdj_link_now_us",
+    # the clock reader (eff-01: four readers, now_us, mdj_fb_now_us, mdj_rd_mono_us, mdj_link_now_us; one since release A63's second step,
+    # DECISIONS Q290: mdj_now.h's, which the beat thread's inline fifth reads too)
+    "mdj_now_us",
     # cold helpers (eff-02)
     "mdj_key_set", "mdj_km_num", "mdj_lib_room", "mdj_browse_track", "mdj_browse_field", "mdj_fopen", "mdj_mp3_hdr",
     "mdj_mp3_close", "mdj_out_ioctl", "mdj_input_decode", "mdj_pcm_set_cues", "mdj_thread_start_", "mdj_rd_wait", "mdj_oc_reset",
     # the deck's keylock and transport helpers (eff-03)
-    "mdj_stretch_held_lag", "mdj_stretch_restart", "mdj_kl_src_q16", "mdj_pj_move", "mdj_deck_on_stretch", "mdj_snap", "mdj_kl_reset",
+    "mdj_stretch_lag", "mdj_stretch_restart", "mdj_kl_ahead", "mdj_pj_move", "mdj_deck_on_stretch", "mdj_snap", "mdj_kl_reset",
+    # ... and release A65's: its one stop, and five that the compiler had copied into each of their callers, 1,440 B (Addendum 108)
+    "mdj_deck_stop", "mdj_search_step", "mdj_key_shift_set", "mdj_loop_set", "mdj_loop_fraction", "mdj_dip_jump",
     # Pro DJ Link (eff-04)
     "mdj_pl_hdr_ann", "mdj_pl_queue", "mdj_plnet_send", "mdj_sync_peer",
     # the LINK file server (eff-05)
-    "mdj_link_until", "mdj_link_write_all", "mdj_link_wait", "mdj_link_sendto",
+    "mdj_net_until", "mdj_net_write_all", "mdj_net_wait", "mdj_link_sendto",
+    # release A65: what was written several times and is one function now ...
+    "mdj_net_addr", "mdj_net_nowait", "mdj_kv_put", "mdj_text_put", "pdb_string", "mdj_rec_map", "mdj_rec_open", "mdj_rec_write",
+    # ... and helpers that the compiler copied into each of their callers: 56 to 240 B of the image each
+    "app_au_failed", "app_ld_room", "app_sync_waits", "mdj_phrase_name", "mdj_anlz_whole_from", "mdj_bc_tempo", "mdj_lib_artwork_path",
+    "src_flac_open", "mdj_sync_master_press", "mdj_tclk_rate", "mdj_wave_overview3",
 )
 
 

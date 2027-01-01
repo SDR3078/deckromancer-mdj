@@ -53,8 +53,8 @@ claim, at its due time, and logs it) or superseded is matched to the time its fr
     1.2 ms early).
   stall_check.py --selftest   synthetic traces, each planting one defect the gate relies on this checker to catch, and clean traces it
     must pass; a plant counts only when its own rule, and no other, fails it, and a plant that raises is a FAIL line, not a traceback.
-    Prints the counts, a leg pins them. What they pin, and what they do not, is in selftest()'s docstring; the gate leg's text and
-    player/README.md's row say the same, and no more than the eighth review's fix round and its fix-up round measured by dropping
+    Prints the counts, a leg pins them. What they pin, and what they do not, is in selftest()'s docstring; the check's text in
+    docs/gate-checks.md says the same, and no more than the eighth review's fix round and its fix-up round measured by dropping
     each rule in turn, severing each mode's use of each shared rule, and walking each bound value by value past its plant.
 Exit 0 = passed."""
 import re, sys

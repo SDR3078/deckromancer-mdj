@@ -1,0 +1,46 @@
+# check.sh on one of GitHub's computers: at each publication here, and in your own fork at each push, once you have switched Actions on
+# there. It runs every test that needs nothing but this repository, as anybody can: sudo bash setup.sh, then ./check.sh.
+# It uses nobody else's actions, has no secret and may only read. A pass clears nothing for a unit (docs/SAFETY.md).
+name: check
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer push ends the run of the one before
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: The repository
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: The toolchain
+        run: sudo bash setup.sh
+
+      - name: The tests
+        run: ./check.sh | tee "$RUNNER_TEMP/said.txt"
+
+      - name: What came out
+        if: always()
+        run: |
+          {
+            echo '```'
+            sed -n '/^== check.sh: /,$p' "$RUNNER_TEMP/said.txt" || echo "the tests did not begin"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

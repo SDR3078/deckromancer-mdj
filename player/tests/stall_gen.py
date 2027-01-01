@@ -191,14 +191,14 @@ def trim_steps(path):
 
 # ---- seams and kssteps (FINDINGS Addendum 76 §11): key blips placed by an exact model of the heard position the output clock records ----
 SEMI = (32768, 34716, 36781, 38968, 41285, 43740, 46341, 49097, 52016, 55109, 58386, 61858, 65536, 69433, 73562, 77936, 82570, 87480, 92682,
-        98193, 104032, 110218, 116772, 123715, 131072)          # src/mdj_deck.h's MDJ_SEMITONE_Q16: a key shift's ratio, Q16
-OVL = 256                                                        # src/mdj_keylock.h's overlap at 44.1 kHz
+        98193, 104032, 110218, 116772, 123715, 131072)          # src/dj/mdj_deck_state.h's MDJ_SEMITONE_Q16: a key shift's ratio, Q16
+OVL = 256                                                        # src/dj/mdj_keylock.h's overlap at 44.1 kHz
 QF = 1024                                                        # the sim's buffer: a frame written is heard this many frames later
 ONE = 1 << 32                                                    # a frame in the clock's 32.32 position
 
 
 def kl_seq(tq):
-    """src/mdj_keylock.h's mdj_kl__calc_seq at 44.1 kHz: the sequence and the seek, in frames, at the stretcher's tempo tq (Q16)"""
+    """src/dj/mdj_keylock.h's mdj_kl__calc_seq at 44.1 kHz: the sequence and the seek, in frames, at the stretcher's tempo tq (Q16)"""
     u = 65536; s3 = 320 * u - 100 * tq; k3 = 65 * u - 10 * tq
     seq_ms = 40 if s3 < 40 * 3 * u else 90 if s3 > 90 * 3 * u else (2 * s3 + 3 * u) // (6 * u)
     seek_ms = 15 if k3 < 15 * 3 * u else 20 if k3 > 20 * 3 * u else (2 * k3 + 3 * u) // (6 * u)

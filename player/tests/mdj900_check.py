@@ -24,10 +24,14 @@ tests/testdata/synth_src.flac) and the settings file that run left on the stick,
     exiting; /2 and X2; LOOP ROLL a loop of the BEAT LOOP size with slip, landing where the track would have been, slip off again;
   - SYNC, MASTER, TIME, WAVE, QUANTIZE, AUTO CUE (a toast), RANGE (a toast since test player C), VINYL, as the settings file and the
     trace show them;
-  - TRACK SEARCH: the track's start beyond 3 s, the title before within 3 s (loaded, playing on), the next (an .m4a refused, the
-    playing track kept; track A loaded), and a playlist's own order, twice, while the browser shows another list;
+  - TRACK SEARCH: the track's start beyond 3 s, the title before within 3 s (loaded, playing on), the next (an .m4a, passed over with
+    the 49 titles after it, whose files are not on this stick, the playing track kept: release A64, DECISIONS Q305; then track A
+    loaded), and a playlist's own order, twice, while the browser shows another list, the second time to a file that is not on the
+    stick (passed over, the track on the deck kept);
   - SHIFT+HOT CUE deleting the cue (one cue write; the reload has one cue), and the hot cue bank: no flip after SHIFT with a button
-    that has no function, one after a bare tap.
+    that has no function, one after a bare tap;
+  - (test player 6i, DECISIONS Q274) SOURCE SELECT USB and LINK: their keys; LINK with no other player says so (NO PLAYER ON THE LINK PORT),
+    USB back to the own stick; the playing track plays on.
 
 The tracks' titles and file names it compares, and the paths of the two links, come from the stick's own export at run time (rows
 by id, tests/pdb_read.py), the titles and file names pinned by tests/libpin.py: the tree names no track of the library (DECISIONS
@@ -49,13 +53,13 @@ def rendered_at(ms):             # the frames the sim has rendered when it handl
     while r * 1000 // SEC < ms: r += BLOCK
     return r
 
-KEYS = {500: ['PLAY'], 1000: ['HOT1'], 5900: ['DIR_REVERSE'], 6150: ['DIR_REVERSE'], 6200: ['SLIP'], 6250: ['DIR_REVERSE'], 6400: ['DIR_REVERSE'],
-        6450: ['SLIP'], 6500: ['SYNC'], 7500: ['AUTO_LOOP_2'], 7700: ['AUTO_LOOP_2'], 7800: ['AUTO_LOOP_4'],
+KEYS = {500: ['PLAY'], 1000: ['HOT1'], 5850: ['QUANTIZE'], 5900: ['DIR_REVERSE'], 6150: ['DIR_REVERSE'], 6200: ['SLIP'], 6250: ['DIR_REVERSE'], 6400: ['DIR_REVERSE'],
+        6450: ['SLIP'], 6470: ['QUANTIZE'], 6500: ['SYNC'], 7500: ['AUTO_LOOP_2'], 7700: ['AUTO_LOOP_2'], 7800: ['AUTO_LOOP_4'],
         8000: ['AUTO_LOOP_8'], 8200: ['AUTO_LOOP_16'], 8400: ['AUTO_LOOP_16'], 8500: ['AUTO_LOOP_1_8'], 8700: ['AUTO_LOOP_1_4'],
         8900: ['AUTO_LOOP_1_2'], 9100: ['AUTO_LOOP_1'], 9300: ['LOOP_HALF'], 9500: ['LOOP_DOUBLE'], 9800: ['RELOOP'],
         11200: ['TIME_MODE'], 11400: ['WAVE'], 11600: ['QUANTIZE'], 11800: ['AUTO_CUE'], 12000: ['TEMPO_RANGE'], 13100: ['VINYL'],
-        13700: ['TRACK_SEARCH_BACK'], 13900: ['TRACK_SEARCH_FWD'], 14100: ['TRACK_SEARCH_BACK'], 15000: ['TRACK_SEARCH_FWD'],
-        15500: ['CUE'], 15550: ['SEARCH_FWD'], 16250: ['SEARCH_BACK'], 17400: ['BACK'], 17500: ['TRACK_SEARCH_FWD'], 'end': ['TRACK_SEARCH_FWD']}
+        13300: ['USB'], 13500: ['LINK'], 13550: ['USB'], 13700: ['TRACK_SEARCH_BACK'], 13900: ['TRACK_SEARCH_FWD'], 14100: ['TRACK_SEARCH_BACK'], 15000: ['TRACK_SEARCH_FWD'],
+        15500: ['CUE'], 15550: ['SEARCH_FWD'], 16250: ['SEARCH_BACK'], 17400: ['BACK'], 17500: ['TRACK_SEARCH_FWD'], 17700: ['TRACK_SEARCH_FWD']}
 HELD = {2000: 'SEARCH_FWD down', 3000: 'SEARCH_FWD up', 3100: 'SEARCH_BACK down', 3600: 'SEARCH_BACK up', 3700: 'PITCH_BEND_UP down',
         4700: 'PITCH_BEND_UP up', 4800: 'PITCH_BEND_DOWN down', 5800: 'PITCH_BEND_DOWN up', 6800: 'SEARCH_BACK down', 7000: 'SEARCH_BACK up', 7200: 'MASTER down', 7400: 'MASTER up',
         10000: 'LOOP_ROLL down', 11000: 'LOOP_ROLL up', 15700: 'SEARCH_FWD down', 16200: 'SEARCH_FWD up'}
@@ -104,17 +108,17 @@ def main():
             ev[t] = dict(pos=g[1], playing=g[2], loop=g[3], lin=g[4], lout=g[5], slip=g[6], slipping=g[7], shadow=g[8], rev=g[9], cue=g[10], sync=g[11], master=g[12])
             edges[t], lines[t], pend, cur = pend, cur, [], []; continue
         cur.append(l)
-    edges['end'], lines['end'] = pend, cur                                     # the last TRACK SEARCH (17700) unloads the deck: no trace line after it
+    edges['end'], lines['end'] = pend, cur                                     # after the last event: nothing is pressed
     script = [int(l.split()[0]) for l in open(__file__.replace('mdj900_check.py', 'testdata/sim_900.txt')).read().splitlines() if l[:1].isdigit()]
     want = {t: [] for t in script if t != 18000}                                 # (END: the sim stops there)
     for t, ks in KEYS.items(): want[t] = sum(([k + ' down', k + ' up'] for k in ks), [])
     for t, e in HELD.items(): want[t] = [e]
-    del want[17700]                                                             # (its edges come under 'end')
+    want['end'] = []
     got = {t: edges.get(t) for t in want}
     bad = [(t, want[t], got[t]) for t in want if got[t] != want[t]]
-    check(not bad and len(ev) == len(want) - 1, 'every key edge as the scenario says, event by event (%d events): the plain keys, the shifted ones with SHIFT, nothing for '
-          'SETTINGS/USB/MIDI/LINK/BPM TAP or for SHIFT with TRACK SEARCH forward (TEXT), BACK (SEARCH WINDOW), PITCH BEND + (BPM MODE) or BPM TAP (LOCK); '
-          'the layer kept while a button is held (6900, 7300)%s' % (len(want), '' if not bad else ': ' + '; '.join('%s want %s got %s' % b for b in bad[:6])))
+    check(not bad and len(ev) == len(want) - 1, 'every key edge as the scenario says, event by event (%d events): the plain keys, the shifted ones with SHIFT, USB and LINK '
+          '(since test player 6i), nothing for SETTINGS/MIDI/BPM TAP or for SHIFT with TRACK SEARCH forward (TEXT), BACK (SEARCH WINDOW), PITCH BEND + (BPM MODE) or BPM TAP (LOCK); '
+          'the layer kept while a button is held (6900, 7300)%s' % (len(ev), '' if not bad else ': ' + '; '.join('%s want %s got %s' % b for b in bad[:6])))
     def rate(t0, t1): return (ev[t1]['pos'] - ev[t0]['pos']) / (rendered_at(t1) - rendered_at(t0))
     def near(x, y, tol=0.002): return abs(x - y) <= tol
     try:
@@ -169,18 +173,28 @@ def main():
     l13, l139, l141, l15 = (lines.get(t, []) for t in (13700, 13900, 14100, 15000))
     check("track search: to the track's start" in l13 and ev.get(13700, {}).get('pos') == 9185 and ev.get(13700, {}).get('playing') == 1,
           'TRACK SEARCH back more than 3 s into track A: its start, frame 9185 (its auto cue), playing on')
-    check(any(l.startswith("track search: next '" + V['580.prefix']) for l in l139) and 'toast: AAC NOT SUPPORTED' in l139 and ev.get(13900, {}).get('playing') == 1
-          and ev.get(13900, {}).get('pos', 0) > 9185, 'TRACK SEARCH forward: the next title of the list track A came from (all tracks by title, row 580), an .m4a: refused, track A plays on')
-    check("track search: previous '%s'" % V['683.title'] in l141 and any(l.startswith('loaded ') and V['683.file'] in l for l in l141)
-          and ev.get(14100, {}).get('playing') == 1, 'TRACK SEARCH back within 3 s of the start: the title before (row 683), loaded as the browser loads one, playing on')
+    # (a title a pass of the main loop: the search is over 0.6 s after its key, and the back key of 14,100 ms waits for that)
+    walk = l139 + l141 + l15
+    over = next((i for i, l in enumerate(walk) if l == 'toast: 50 TRACKS IN A ROW CANNOT BE PLAYED'), 0)
+    check(any(l.startswith("track search: next '" + V['580.prefix']) for l in l139) and sum(l.startswith("track search: next '") for l in walk[:over]) == 50
+          and not any(l.startswith(('loaded ', 'sim: LOADING')) for l in walk[:over]) and ev.get(14100, {}).get('playing') == 1 and ev.get(14100, {}).get('pos', 0) > ev.get(13900, {}).get('pos', 0) > 9185,
+          'TRACK SEARCH forward: the next title of the list track A came from (all tracks by title, row 580), an .m4a: passed over, and the 49 after it that this stick does not have; said, and track A plays on')
+    check("track search: previous '%s'" % V['683.title'] in walk[over:] and any(l.startswith('loaded ') and V['683.file'] in l for l in walk[over:])
+          and "track search: previous '%s'" % V['683.title'] not in walk[:over], 'TRACK SEARCH back within 3 s of the start, pressed meanwhile: then the title before (row 683), loaded as the browser loads one')
     check("track search: next '%s'" % V['A.title'] in l15 and any(l.startswith('loaded ') and V['A.file'] in l and ', 1 cues' in l for l in l15) and ev.get(15000, {}).get('playing') == 1,
           'TRACK SEARCH forward from it: track A again, playing on, with one cue left (SHIFT+HOT CUE 1 deleted hot cue A, as before)')
     l175 = lines.get(17500, [])
     check("track search: next '%s'" % V['523.title'] in l175 and any(l.startswith('loaded ') and V['523.file'] in l for l in l175)
-          and "track search: next '%s'" % V['524.title'] in lines['end'] and not any(V['404.prefix'] in l for l in log),
+          and "track search: next '%s'" % V['524.title'] in lines.get(17700, []) and not any(V['404.prefix'] in l for l in log),
           "from a playlist (id 6), the browser gone up to the playlist list: TRACK SEARCH forward takes the playlist's next (row 523), not the "
           "title list's (row 404), and from the track it loaded the playlist's next again (row 524)")
+    # (until release A64 that load was tried, and left the deck empty: FINDINGS Addendum 102 §5; it is passed over: Addendum 105 §8g)
+    rest, stays = lines.get(17700, []) + lines['end'], ev.get(17500) is not None and ev.get(17700) == ev.get(17500)
+    check(stays and sum(l.startswith("track search: next '") for l in rest) > 1 and not any(l.startswith(('loaded ', 'sim: LOADING')) for l in rest),
+          "row 524's file is not on this stick: passed over for the ones after it, nothing is unloaded for it, and the track of row 523 stays where it stands")
     check(ev.get(15500, {}).get('playing') == 0 and ev.get(15500, {}).get('pos') == ev.get(15500, {}).get('cue'), 'CUE while playing: back to the cue, paused')
+    check('toast: NO PLAYER ON THE LINK PORT' in lines.get(13500, []) and not any('LINK LOST' in l for l in log) and ev.get(13550, {}).get('playing') == 1,
+          '(test player 6i, DECISIONS Q274) LINK with no other player on the network: NO PLAYER ON THE LINK PORT; USB back to the own stick (the playlist below is its); track A plays on through both')
     flips = [i for i, l in enumerate(log) if 'hot cue bank: the buttons now drive' in l]
     at17 = [i for i, l in enumerate(log) if l.startswith('sim: ev 17000 ')]
     check(len(flips) == 1 and 'E-H' in log[flips[0]] and at17 and flips[0] < at17[0] and not any(l.startswith('sim: ev 16800 ') for l in log[flips[0]:]),

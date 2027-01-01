@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""jumpplan_check.py LOG SHOTS_DIR | --part2 LOG [--glass] | --make DIR — the jump plan through the player (test player 6f; DECISIONS Q199's first item, Q200's first item, Q203;
+"""jumpplan_check.py LOG SHOTS_DIR | --part2 LOG [--glass] | --make DIR — the jump plan through the player (test player 6f; DECISIONS Q199's first item, Q200's first item;
 FINDINGS Addendum 85): tests/testdata/sim_jumpplan.txt's log (MDJ_SIM_TRACE=1, MDJ_SIM_PERIOD=512, MDJ_SIM_FPS=30, --unit 0x0d, the track
 tests/fillorder_check.py --make's 100 s WAV with the synthetic analysis) and its shots folder, where the per-frame record was written.
-  - the urgency rule's switch (src/mdj_decprio.h, app_urgency_poll): each URGENCY event's state after it in order — B/Q, B/R, B/R (C K
-    ignored), N/K, A/K, U/W (rule U since test player 6f2, DECISIONS Q217), U/- (the file gone: the default, rule A until 6f2, U since),
-    B/X — a toast of PRIORITY and the letter only for each change that names a letter (Q, R, K, K, W, X: six), none for the file gone or
-    the ignored line, and a log line naming the rule for each change (seven)
   - the far hot cue at 9 s: one pre-roll copied into the window, from 4 s and 8 frames before the hot cue's frame (its frame the "pos" the
     trace gives after the HOT event at 200 ms) to 1 s after it (DECISIONS Q218; 2 s as test player 6f2 was first built, DECISIONS Q217,
     0.544 s before it) and at most five forward steps of 1152 frames more (the sim traces the window at the end of the block, and runs at
@@ -14,9 +10,9 @@ tests/fillorder_check.py --make's 100 s WAV with the synthetic analysis) and its
   - the VINYL lights (app_jog, mdj_pcm_backspin_ready): steady on at the start (the window from the track's start); blinking after the far
     jumps (an "off" within 0.6 s after the SEEK to 60 s and after the hot cue at 9 s), each change while blinking a multiple of 250 ms after
     the one before (within the 40 ms the jog display is updated at), on and steady again before the backspin
-  - the per-frame record (src/mdj_framerec.h; tools/mdj_framerec.py reads it): written once, 400 frames or more, about 30 a second, none
-    over 50 ms (the sim draws on its own clock), one far jump about 8 s into the recording with its pre-roll copied, the frames before the
-    URGENCY event at 13 s under the default (rule U since test player 6f2) and those after it under rule B, the decoder's steps and the renders counted in the frames; since
+  - the per-frame record (src/dj/mdj_framerec.h; tools/mdj_framerec.py reads it): written once, 400 frames or more, about 30 a second, none
+    over 50 ms (the sim draws on its own clock), one far jump about 8 s into the recording with its pre-roll copied, every frame under
+    rule U (src/dj/mdj_decprio.h), the decoder's steps and the renders counted in the frames; since
     test player 6f's check (its low 5) the checkpoints in every deck frame (the detail waveform, the overview, the drawing's end, in that
     order) and the stick's reads timed (some time in at least one frame in ten with steps, never more than the steps' own time)
 --part2 (tests/testdata/sim_jumpplan2.txt; the check's lows 4 and 5): on the LED ring (--unit 0x0d) the lights blink after the far jump
@@ -187,15 +183,6 @@ def main(argv):
     if len(argv) == 3 and argv[1] == "--make": return make(argv[2])
     if len(argv) != 3: print("usage: jumpplan_check.py LOG SHOTS_DIR | --part2 LOG [--glass] | --make DIR"); return 2
     log = open(argv[1], errors="replace").read().splitlines(); bad = []
-    st = [m.groups() for m in (re.match(r"sim: urgency rule (\w), letter (.)$", l) for l in log) if m]
-    want = [("B", "Q"), ("B", "R"), ("B", "R"), ("N", "K"), ("A", "K"), ("U", "W"), ("U", "-"), ("B", "X")]
-    if st != want: bad.append("the rule after each URGENCY event: %s, not %s" % (st, want))
-    toasts = [l[7:] for l in log if l.startswith("toast: PRIORITY")]
-    if toasts != ["PRIORITY Q", "PRIORITY R", "PRIORITY K", "PRIORITY K", "PRIORITY W", "PRIORITY X"]: bad.append("the toasts: %s" % toasts)
-    ul = [l for l in log if l.startswith("urgency: ")]
-    rules = [re.search(r": (rule [UABN]):", l).group(1) if re.search(r": (rule [UABN]):", l) else "?" for l in ul]
-    if rules != ["rule B", "rule B", "rule N", "rule A", "rule U", "rule U", "rule B"] or "the file gone: the default" not in ul[5]:
-        bad.append("the urgency lines: %s" % rules)
     pos = None
     for l in log:
         m = re.match(r"sim: ev 200 HOT 0 \d+ -> pos (\d+) ", l)
@@ -230,15 +217,14 @@ def main(argv):
         if len(frames) < 400 or not 28 <= (len(frames) - 1) / dur <= 32: bad.append("%d frames over %.2f s" % (len(frames), dur))
         if max(r["since"] for r in frames[1:]) > 50000: bad.append("a frame over 50 ms in the sim")
         if len(fj) != 1 or not fj[0][1] or not 7.9e6 <= frames[fj[0][0]]["t"] <= 8.2e6: bad.append("the far jumps found: %s" % [(frames[i]["t"], c) for i, c in fj])
-        ra = set(chr(r["rule"]) for r in frames if r["t"] < 11.95e6); rb = set(chr(r["rule"]) for r in frames if r["t"] > 12.1e6)
-        if ra != {"U"} or rb != {"B"}: bad.append("the rules in the record: %s before 13 s, %s after" % (ra, rb))
+        if set(chr(r["rule"]) for r in frames) != {"U"}: bad.append("the rules in the record: %s" % set(chr(r["rule"]) for r in frames))
         if sum(1 for r in frames if r["steps"] > 0) < len(frames) // 2 or min(r["renders"] for r in frames[1:]) < 1: bad.append("the decoder's steps or the renders not counted")
         deck = [r for r in frames if r["flags"] & 64]
         if not deck or [r for r in deck if r["detail"] == mdj_framerec.NONE or r["overview"] == mdj_framerec.NONE or not r["detail"] <= r["overview"] <= r["drawn"]]:
             bad.append("the checkpoints not in every deck frame, in order (%d deck frames)" % len(deck))
         st = [r for r in frames if r["steps"] > 0]
         if sum(1 for r in st if r["io_us"] > 0) * 10 < len(st) or [r for r in frames if r["io_us"] > r["dec_us"]]: bad.append("the stick's reads not timed (%d of %d frames with steps)" % (sum(1 for r in st if r["io_us"] > 0), len(st)))
-    print("FAILED: " + "; ".join(bad) if bad else "PASSED: the urgency switch (%d changes, 6 toasts of the letter only), one pre-roll copy at the far hot cue and no underrun after it, the VINYL lights blinking after the far jumps and steady when ready, the per-frame record (%d frames, its far jump found, the rule, the checkpoints and the stick's read time in each)" % (len(ul), len(frames)))
+    print("FAILED: " + "; ".join(bad) if bad else "PASSED: one pre-roll copy at the far hot cue and no underrun after it, the VINYL lights blinking after the far jumps and steady when ready, the per-frame record (%d frames, its far jump found, the rule, the checkpoints and the stick's read time in each)" % len(frames))
     return 1 if bad else 0
 
 if __name__ == "__main__":

@@ -1,0 +1,20 @@
+# a stick with MDJ_KEYMAP.txt and no library (test player 6i, FINDINGS Addendum 96 §5; DECISIONS Q274): verify.sh runs it with --unit 0x0d
+# and MDJ_SIM_TRACE=1 on a stick holding only that file (tests/synth_stick.py --keymap-only: PLAY=B1:1580, PLAY on the SETTINGS button), a
+# synthetic stick served on loopback as the other player's; tests/source_check.py --nolib reads the log: the file read (its count on a line
+# of its own), PLAY where it says, USB showing that the stick has no library (BACK there: the deck screen), LINK the other player's. LEDS (since
+# release A63's fix round; DECISIONS Q294): the USB LED lit as the player starts, as USB is pressed and on the deck screen after it, LINK's
+# alone once LINK is picked. verify.sh runs it a second time with no stick at all (source_check.py --nostick): the same, without the file.
+0     BROWSER
+50    LEDS
+100   LADDER  1 1580 100
+200   LADDER  1 1832 100
+300   BROWSER
+310   LEDS
+350   SHOT    usb_nolib.ppm
+360   LADDER  1 1308 100
+370   BROWSER
+380   LEDS
+400   LADDER  1 2336 100
+500   BROWSER
+510   LEDS
+600   END

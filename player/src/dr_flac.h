@@ -5001,13 +5001,18 @@ static drflac_bool32 drflac__decode_samples__lpc(drflac_bs* bs, drflac_uint32 bl
 }
 
 
-static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_uint8 streaminfoBitsPerSample, drflac_frame_header* header)
+static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_uint8 streaminfoBitsPerSample, drflac_frame_header* pHeaderOut)
 {
+    /* MDJ player (December 2026): a header is read into a variable of its own, and handed over once its CRC is right. It went field by field into
+       the decoder's state, so one that broke off, or was none, left its channels and its block size beside the samples of the frame before it. The
+       next read then took samples of a channel that was not there: a FLAC that ends in another file's bytes ended the player at that place. */
+    drflac_frame_header newHeader;
+    drflac_frame_header* header = &newHeader;
     const drflac_uint32 sampleRateTable[12]  = {0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000};
     const drflac_uint8 bitsPerSampleTable[8] = {0, 8, 12, (drflac_uint8)-1, 16, 20, 24, (drflac_uint8)-1};   /* -1 = reserved. */
 
     DRFLAC_ASSERT(bs != NULL);
-    DRFLAC_ASSERT(header != NULL);
+    DRFLAC_ASSERT(pHeaderOut != NULL);
 
     /* Keep looping until we find a valid sync code. */
     for (;;) {
@@ -5176,6 +5181,7 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             continue;    /* CRC mismatch. Loop back to the top and find the next sync code. */
         }
 #endif
+        *pHeaderOut = newHeader;
         return DRFLAC_TRUE;
     }
 }
@@ -5420,6 +5426,7 @@ static drflac_result drflac__decode_flac_frame(drflac* pFlac)
     int i;
     drflac_uint8 paddingSizeInBits;
     drflac_uint16 desiredCRC16;
+    drflac_result result = DRFLAC_ERROR;
 #ifndef DR_FLAC_NO_CRC
     drflac_uint16 actualCRC16;
 #endif
@@ -5441,7 +5448,7 @@ static drflac_result drflac__decode_flac_frame(drflac* pFlac)
 
     for (i = 0; i < channelCount; ++i) {
         if (!drflac__decode_subframe(&pFlac->bs, &pFlac->currentFLACFrame, i, pFlac->pDecodedSamples + (pFlac->currentFLACFrame.header.blockSizeInPCMFrames * i))) {
-            return DRFLAC_ERROR;
+            goto error;
         }
     }
 
@@ -5449,7 +5456,8 @@ static drflac_result drflac__decode_flac_frame(drflac* pFlac)
     if (paddingSizeInBits > 0) {
         drflac_uint8 padding = 0;
         if (!drflac__read_uint8(&pFlac->bs, paddingSizeInBits, &padding)) {
-            return DRFLAC_AT_END;
+            result = DRFLAC_AT_END;
+            goto error;
         }
     }
 
@@ -5457,18 +5465,26 @@ static drflac_result drflac__decode_flac_frame(drflac* pFlac)
     actualCRC16 = drflac__flush_crc16(&pFlac->bs);
 #endif
     if (!drflac__read_uint16(&pFlac->bs, 16, &desiredCRC16)) {
-        return DRFLAC_AT_END;
+        result = DRFLAC_AT_END;
+        goto error;
     }
 
 #ifndef DR_FLAC_NO_CRC
     if (actualCRC16 != desiredCRC16) {
-        return DRFLAC_CRC_MISMATCH;    /* CRC mismatch. */
+        result = DRFLAC_CRC_MISMATCH;    /* CRC mismatch. */
+        goto error;
     }
 #endif
 
     pFlac->currentFLACFrame.pcmFramesRemaining = pFlac->currentFLACFrame.header.blockSizeInPCMFrames;
 
     return DRFLAC_SUCCESS;
+
+    /* MDJ player (December 2026): a frame that does not come out whole leaves none, neither header nor subframes. They stood there as if it had, some of
+       the samples its own and the rest the last frame's, and a short seek back (drflac_seek_to_pcm_frame) read them. */
+error:
+    DRFLAC_ZERO_MEMORY(&pFlac->currentFLACFrame, sizeof(pFlac->currentFLACFrame));
+    return result;
 }
 
 static drflac_result drflac__seek_flac_frame(drflac* pFlac)
@@ -6345,6 +6361,10 @@ static drflac_bool32 drflac__read_and_decode_metadata(drflac_read_proc onRead, d
     drflac_uint32 seektableSize    = 0;
     drflac_int64  fileSize         = 0;
     drflac_bool32 hasKnownFileSize = DRFLAC_FALSE;
+#ifdef DR_FLAC_MDJ_MAX_BLOCKS
+    drflac_uint32 blockCount       = 0;
+    drflac_uint32 unknownCount     = 0;
+#endif
 
     /* We'll be doing some memory allocations here against untrusted data. We'll do a basic validation check that they don't exceed the size of the file. */
     if (onTell != NULL && onSeek != NULL) {
@@ -6365,6 +6385,21 @@ static drflac_bool32 drflac__read_and_decode_metadata(drflac_read_proc onRead, d
         if (drflac__read_and_decode_block_header(onRead, pUserData, &isLastBlock, &blockType, &blockSize) == DRFLAC_FALSE) {
             return DRFLAC_FALSE;
         }
+#ifdef DR_FLAC_MDJ_MAX_BLOCKS
+        /* MDJ player (December 2026): a file has one STREAMINFO, read before this loop, and a few blocks of the kinds 1 to 6.
+           Rubbish in their place, as in a file whose copying was cut short, reads as blocks too: zeros as an empty STREAMINFO
+           every 4 bytes, and the file was walked to its end 4 bytes at a time. So a second STREAMINFO, a 17th block of a kind
+           that does not exist, or too many of any kind: no FLAC. */
+        if (blockType == DRFLAC_METADATA_BLOCK_TYPE_STREAMINFO) {
+            return DRFLAC_FALSE;
+        }
+        if (blockType > DRFLAC_METADATA_BLOCK_TYPE_PICTURE && unknownCount++ == 16) {
+            return DRFLAC_FALSE;
+        }
+        if (blockCount++ == DR_FLAC_MDJ_MAX_BLOCKS) {
+            return DRFLAC_FALSE;
+        }
+#endif
 
         if (hasKnownFileSize && (blockSize > ((drflac_uint64)fileSize - runningFilePos))) {
             return DRFLAC_FALSE;    /* Block size exceeds the size of the file. */
@@ -6409,8 +6444,13 @@ static drflac_bool32 drflac__read_and_decode_metadata(drflac_read_proc onRead, d
 
             case DRFLAC_METADATA_BLOCK_TYPE_SEEKTABLE:
             {
+                /* MDJ player (December 2026): the file's own table is skipped, as the player seeks with a table of its own. It was
+                   loaded behind the decoder's state, 24 bytes for each of its points, and stayed there: a damaged size of 16 MB
+                   took 21 MB of the unit's RAM. */
+#ifndef DR_FLAC_MDJ_NO_SEEKTABLE
                 seektablePos  = runningFilePos;
                 seektableSize = blockSize;
+#endif
 
                 if (onMeta) {
                     drflac_uint32 seekpointCount;

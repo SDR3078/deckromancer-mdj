@@ -2,8 +2,10 @@
 # finish_test.sh — release/finish_release.sh, run on a copy of this tree in a folder NOT named mdj, with two stand-in images
 # (random bytes) pinned in the copy's verify.sh, check_pins.py stubbed in the copy (it is not what is tested here) and a
 # run's output made to pass (DECISIONS Q68 (2), (3); FINDINGS Addendum 82 §16). It wants:
-#   - the 20 bad cases refused (exit 1, no log written, no delivery folder made): a FAIL or a skip line, verify exit 1, no
-#     exit line, a done line with a failure or a skip, the v2 PASS line naming another hash, the add-on's PASS line gone, an
+#   - the 24 bad cases refused (exit 1, no log written, no delivery folder made): a FAIL or a skip line, verify exit 1, no
+#     exit line, a done line with a failure or a skip, the v2 PASS line naming another hash, the add-on's PASS line gone; the
+#     PASS line of any other check gone, or the line that holds the run against --list, a run with --only, and a PASS line without
+#     a name, as they were up to release A63 (since release A64); an
 #     image one byte off, check_pins failing, the tree changed after the run, no manifest, a LOG_NAME with a slash or a
 #     leading dot, a DELIVER_DIR that exists, lies in the tree or in its logs/, no fifth argument (a former harness's 18,
 #     work/fix12/check), and since release A59 a run without its time file, and one whose time file lacks its end;
@@ -14,7 +16,7 @@
 # Before release A59 the header named the finish's day and the zip's folder the tree's: the good cases fail, as does the
 # missing time file (the script finished without it).
 #   release/finish_test.sh WORK      (WORK: a folder outside the tree, made here; deleted when the test passes)
-# Prints one line per case and "FINISH TESTS PASSED: N checks" (exit 0; 27, which verify.sh's leg pins) or "FINISH TESTS
+# Prints one line per case and "FINISH TESTS PASSED: N checks" (exit 0; 31, which verify.sh's release.finish pins) or "FINISH TESTS
 # FAILED: ..." (exit 1). One of the gate's own checkers (HANDOVER.md §7, since release A59).
 set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -30,13 +32,19 @@ head -c 4096 /dev/urandom > "$H/build/mdj_instrument_v2.gci"; head -c 4096 /dev/
 V2=$(sha256sum "$H/build/mdj_instrument_v2.gci" | cut -c1-64); V3=$(sha256sum "$H/build/mdj_addon.gci" | cut -c1-64)
 sed -i "s/^V2_SHA=[0-9a-f]\{64\}/V2_SHA=$V2/; s/^V3_SHA=[0-9a-f]\{64\}/V3_SHA=$V3/" "$T/verify.sh"
 printf 'import os, sys\nprint("PINS stub")\nsys.exit(1 if os.environ.get("STUB_PINS_FAIL") else 0)\n' > "$T/release/check_pins.py"
-# a release run's output that passed, with the lines finish_release.sh reads
-{ echo "== 0. toolchain and inputs =="; echo "  PASS  the stock image is Gemini's 6.10 file (sha256 d0983e3f...)"
-  echo "== 3. firmware images (firmware/) =="
-  echo "  PASS  ... and is BYTE-IDENTICAL to the released mdj_instrument_v2.gci (sha256 ${V2:0:8}..., docs/RELEASES.md)"
-  echo "  PASS  ... and is BYTE-IDENTICAL to the recorded mdj_addon.gci (sha256 ${V3:0:8}..., docs/RELEASES.md)"
-  echo "  PASS  the run left the tree as it found it"; echo
-  echo "== done: 0 failure(s), 0 skip(s) — no leg skipped: the verify.sh gate holds =="; echo "verify exit 0"; } > "$H/wd/verify_run1.txt"
+# a release run's output that passed: a PASS line for every check of the copy's verify.sh, and the lines finish_release.sh reads
+python3 -I -B "$T/tools/gate_checks.py" --names > "$H/names" || { echo "no list of the checks"; exit 2; }
+grep -vx 'stock.busybox\|cuewrite.size_limit' "$H/names" > "$H/ran"            # (these two have no place in a release run as root)
+{ echo "== 0. toolchain and inputs =="
+  while read -r name; do
+    case "$name" in
+      image.v2_pinned) echo "  PASS  $name: ... and is BYTE-IDENTICAL to the released mdj_instrument_v2.gci (sha256 ${V2:0:8}..., docs/RELEASES.md) (0.0 s)";;
+      image.addon_pinned) echo "  PASS  $name: ... and is BYTE-IDENTICAL to the recorded mdj_addon.gci (sha256 ${V3:0:8}..., docs/RELEASES.md) (0.0 s)";;
+      *) echo "  PASS  $name: a stand-in's line (0.0 s)";;
+    esac
+  done < "$H/ran"
+  echo; echo "== $(wc -l < "$H/names") checks on the list: $(wc -l < "$H/ran") ran, 0 refused, 2 without a place in this run (stock.busybox, cuewrite.size_limit) =="
+  echo "== done: 0 failure(s), 0 skip(s) — no check skipped: the verify.sh gate holds =="; echo "verify exit 0"; } > "$H/wd/verify_run1.txt"
 bash "$T/release/manifest.sh" "$T" > "$H/wd/manifest_before_run1.txt" || exit 2
 printf 'start 2026-11-14T20:49:07Z\nend 2026-11-14T21:36:40Z\n' > "$H/wd/time_run1.txt"
 fails=0; n=0
@@ -48,6 +56,8 @@ mk 5 's/^== done: 0 failure(s)/== done: 1 failure(s)/'; mk 6 "s/(sha256 ${V2:0:8
 mk 7 '/BYTE-IDENTICAL to the recorded mdj_addon.gci/d'; mk 8 '/^verify exit /d'; mk 9 's/^== done: .*/== done: 0 failure(s), 1 skip(s) =/'
 mk 10 ''; rm -f "$H/wd/time_run10.txt"
 mk 11 ''; printf 'start 2026-11-14T20:49:07Z\n' > "$H/wd/time_run11.txt"
+mk 13 '/^  PASS  deck\.host: /d'; mk 14 '/ checks on the list: /d'; mk 15 's/^== done: .*/== a run with --only, 3 check(s): 0 failure(s), 0 skip(s) — clears nothing ==/'
+mk 16 's/^  PASS  deck\.host: /  PASS  /'
 cp -a "$H/build" "$H/build_bad"; printf 'x' >> "$H/build_bad/mdj_addon.gci"
 LOGH(){ [ -f "$T/logs/verify_addon.txt" ] && sha256sum "$T/logs/verify_addon.txt" | cut -c1-16 || echo none; }
 F="$T/release/finish_release.sh"
@@ -64,6 +74,10 @@ neg no_exit_line   bash "$F" 8 "$H/wd" "$H/build" "$H/del_no_exit_line" verify_a
 neg done_1skip     bash "$F" 9 "$H/wd" "$H/build" "$H/del_done_1skip" verify_addon.txt
 neg no_time_file   bash "$F" 10 "$H/wd" "$H/build" "$H/del_no_time_file" verify_addon.txt
 neg time_no_end    bash "$F" 11 "$H/wd" "$H/build" "$H/del_time_no_end" verify_addon.txt
+neg line_cut_out   bash "$F" 13 "$H/wd" "$H/build" "$H/del_line_cut_out" verify_addon.txt
+neg no_account     bash "$F" 14 "$H/wd" "$H/build" "$H/del_no_account" verify_addon.txt
+neg only_run       bash "$F" 15 "$H/wd" "$H/build" "$H/del_only_run" verify_addon.txt
+neg no_name        bash "$F" 16 "$H/wd" "$H/build" "$H/del_no_name" verify_addon.txt
 neg build_mismatch bash "$F" 1 "$H/wd" "$H/build_bad" "$H/del_build_mismatch" verify_addon.txt
 neg pins_fail      env STUB_PINS_FAIL=1 bash "$F" 1 "$H/wd" "$H/build" "$H/del_pins_fail" verify_addon.txt
 cp -p "$T/README.md" "$H/README.bak"; echo >> "$T/README.md"

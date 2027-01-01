@@ -5,10 +5,12 @@ between two players ends up on), broadcast 169.254.255.255, both up, and lo up. 
 only (raw rtnetlink: no iproute2 on the build machine). The namespaces live at /run/netns/A and /run/netns/B (default mdjA, mdjB): run a
 program in one with `nsenter --net=/run/netns/mdjA PROGRAM`. Nothing outside the two namespaces is touched; `down` removes them, and the
 pair with them; an `up` that fails partway takes down what it made.
+The names are the machine's, and `up` begins with a `down`: so each run takes names of its own (own_names), or two at once would take down each
+other's cable. What a run has left that was killed goes with the next `up`.
 As a module (tests/prolink_twoaddr.py, FINDINGS Addendum 60): up(a, b, ends) gives the two ends other addresses ((address, prefix,
 broadcast) each; the default is the pair above), and add_addr(n, address, prefix, broadcast, scope) gives n's eth0 one more — scope 253
 (link) as the stock /zcip.script adds its 169.254/16 address (`ip address add ... scope link`), which the kernel then lists first."""
-import os, socket, struct, subprocess, sys
+import os, re, socket, struct, subprocess, sys
 
 NETLINK_ROUTE = 0
 RTM_NEWLINK, RTM_NEWADDR = 16, 20
@@ -18,6 +20,8 @@ IFLA_INFO_KIND, IFLA_INFO_DATA, VETH_INFO_PEER = 1, 2, 1
 IFA_ADDRESS, IFA_LOCAL, IFA_BROADCAST = 1, 2, 4
 IFF_UP = 1
 NSDIR = "/run/netns"
+# a session through that cable runs by the clock, and so its failure says
+IN_REAL_TIME = "about time itself, half a minute between two programs: a busy machine is enough to fail it, ask it again by itself"
 ENDS = (("169.254.10.1", 16, "169.254.255.255"), ("169.254.10.2", 16, "169.254.255.255"))
 
 
@@ -50,8 +54,18 @@ def ns_path(name):
     return os.path.join(NSDIR, name)
 
 
-def down(a, b):
-    for n in (a, b):
+def own_names(*names):
+    """the same names, this process's own"""
+    return [f"{n}.{os.getpid()}" for n in names]
+
+
+def left_behind():
+    """the own names of processes that are gone"""
+    return [n for n in (os.listdir(NSDIR) if os.path.isdir(NSDIR) else []) if (m := re.fullmatch(r"mdj2?[AB]\.(\d+)", n)) and not os.path.exists(f"/proc/{m[1]}")]
+
+
+def down(*names):
+    for n in names:
         p = ns_path(n)
         if os.path.exists(p):
             subprocess.run(["umount", p], stderr=subprocess.DEVNULL)
@@ -59,7 +73,7 @@ def down(a, b):
 
 
 def up(a, b, ends=ENDS):
-    down(a, b)
+    down(a, b, *left_behind())
     try:
         _up(a, b, ends)
     except BaseException:                                                # anything half made is taken down again (review note)

@@ -1,0 +1,2 @@
+# a track is loaded, and no key is pressed: what the player writes of itself (DECISIONS W74, FINDINGS Addendum 109)
+3000  END

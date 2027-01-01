@@ -1,0 +1,2864 @@
+# deck_faults.txt — what tests/deck_faults.py breaks, one thing at a time, and which test must notice (release A64, FINDINGS Addendum 105).
+# A block a fault: its name, the test, the part of that test ("-": all of it), then "san" when only the sanitizers can see it. The next
+# line says what is taken out. The rest is the change: in this function ("no function": outside every one) the statements behind a - go, and those
+# behind a + come in their place. Those that go must stand there at one place alone, so a neighbour may stand among both. How a statement is
+# written shows `python3 tests/csrc.py FUNCTION`; and `python3 tests/csrc.py --diff OLD NEW` says a change in this form.
+#   S My Settings by content   O the list's order   L loops set behind the playhead, and loops too short   B the beats without a grid   H the loop's words
+#   N a memory cue's name beside the zoom   K KEYLOCK at the bottom of the 100 % range
+# and of what Sander decided (§8): C the CUE light   F folders   V WAVE's message   E the hot cue bank   U SHIFT + CUE   W TRACK SEARCH and CONTINUE past a bad track
+# Release A65 (FINDINGS Addendum 107 §6; DECISIONS Q309, Q310):
+#   J a hot cue and RELOOP that wait for their place in the beat   A a halved loop that plays its beat out   P the waiting jump's sound   R the player around it
+#   M where the two halves of A65 meet: SYNC, and what waits for the beat
+# and of its one stop (Addendum 108): T what a deck that has stopped may not hold any more
+# and of what no check held when step 8 was reviewed (Addendum 108 §13): I what a key does   X the audio thread, by its rules
+#   Y SLIP, the loop keys and REV as a CDJ has them (Addendum 107 §3d; DECISIONS Q318)
+
+== S1_dates deck_check mysettings
+My Settings taken by the dates alone
+in app_myset_due
+- if(s->rb_taken)
+- return s->rb_taken!=a->cfg.myset.sum;
+
+== S2_notkept deck_check mysettings
+the settings file does not say which ones were taken
+in mdj_settings_save
+- mdj_kv_write(MDJ_SETTINGS,MDJ_SETTINGS_N,s,f);
++ mdj_kv_write(MDJ_SETTINGS,MDJ_SETTINGS_N-1,s,f);
+
+== S3_notnoted deck_check mysettings
+the ones taken are not noted
+in app_rb_settings
+- a->cfg.set.rb_taken=a->cfg.myset.sum;
+
+== S4_version deck_check mysettings
+known by the whole file, rekordbox's version in it too
+in mdj_myset_load
+- sum=mdj_fnv(sum,d+104,mdj_le32(d+100));
++ sum=mdj_fnv(sum,d,n);
+
+== S5_memory deck_check mysettings
+a settings file that says nothing leaves what the stick before said
+in mdj_settings_load
+- if(n)
++ if(n&&taken)
+
+== S6_empty deck_check mysettings
+an empty settings file makes the player forget
+in mdj_settings_load
+- if(n)
+
+== S7_byhand deck_check mysettings
+asked for by hand, the known ones refused
+in app_rb_settings
+- const int due=force||app_myset_due(a,st.st_mtime);
++ const int due=app_myset_due(a,st.st_mtime);
+
+== S8_off deck_check mysettings
+rb_settings=0 without effect
+in app_rb_settings
+- if(!force&&!a->cfg.set.rb_settings)
+- return 0;
+
+== S9_first deck_check mysettings
+a stick without a settings file: nothing taken
+in app_myset_due
+- return 1;
++ return 0;
+
+== S10_unread deck_check mysettings
+taken although the stick does not read one of the three files, and so once more at the start that reads it
+in mdj_myset_load
+- if(errno!=ENOENT&&errno!=EFBIG)
+- m->unread++;
+
+== S11_toolong deck_check mysettings
+a file far too long taken for one that the stick does not read: My Settings never come by themselves
+in mdj_myset_load
+- if(errno!=ENOENT&&errno!=EFBIG)
++ if(errno!=ENOENT)
+
+== O1_opening deck_check order
+the browser opened in the order of the titles
+in app_mount_stick
+- a->nav.br.sort=a->cfg.set.browse_sort&3;
+
+== O2_sorted deck_check order
+the library sorted by the titles
+in app_mount_stick
+- mdj_lib_sort(&a->nav.lib,a->cfg.set.browse_sort&3);
++ mdj_lib_sort(&a->nav.lib,0);
+
+== O3_anykey deck_check order_link
+any setting's button writes the browser's order down
+in app_setting_changed
+- MDJ_NEEDS_DECK_LOCK static void app_setting_changed(app_t*a){
++ MDJ_NEEDS_DECK_LOCK static void app_setting_changed(app_t*a){
++ a->cfg.set.browse_sort=a->nav.br.sort;
+
+== O4_sort deck_check order
+SORT changes the list alone
+in app_sort_next
+- a->cfg.set.browse_sort=b->sort;
+
+== O5_unsaved deck_check order
+SORT's order not saved
+in app_sort_next
+- app_settings_touch(a);
+
+== L1_auto transport_test -
+AUTO LOOP behind the playhead taken for a jump
+in mdj_auto_loop
+- mdj_loop_here(d);
+
+== L2_out transport_test -
+the same for LOOP OUT
+in mdj_loop_out
+- if(d->dip_first)
+- mdj_loop_here(d);
+
+== L3_active transport_test -
+the same for a loop rekordbox marked active
+in mdj_active_loop_check
+- mdj_loop_here(d);
+
+== L4_shorter transport_test -
+the same for a loop made shorter
+in mdj_dip_shrunk
+- if(d->clk.pos>=((int64_t)d->loop_in<<32)&&past<0)
+- mdj_loop_here(d);
++ if(d->clk.pos>=((int64_t)d->loop_in<<32)&&d->clk.pos<((int64_t)old_out<<32)){
++ }
+
+== L5_lengths transport_test -
+the playhead brought in by one length, not by as many as it takes
+in mdj_deck_render_raw
+- if(ov>=len_fx)
+- ov%=len_fx;
+
+== L6_lengthsrev transport_test -
+the same with REV
+in mdj_deck_render_raw
+- d->clk.pos=d->clk.rate_q32<0?mdj_loop_fold(d->clk.pos,in_fx,len_fx):in_fx;
++ d->clk.pos=d->clk.rate_q32<0?d->clk.pos+len_fx:in_fx;
+
+== L7_click transport_test -
+a short loop's first jump back made hard
+in mdj_deck_render_raw
+- if(d->dip_first&&d->clk.rate_q32>0&&was_playing&&!mdj_deck_held(d)){
++ if(dip&&d->dip_first&&was_playing&&!mdj_deck_held(d)){
+
+== L8_nolength transport_test - san
+a loop without a length taken for one
+in mdj_deck_render_raw
+- if(len_fx<=0||(!pend&&!here&&(d->clk.pos-out_fx>=len_fx||in_fx-d->clk.pos>len_fx))){
++ if((!pend&&!here&&(d->clk.pos-out_fx>=len_fx||in_fx-d->clk.pos>len_fx))){
+
+== L9_stale transport_test -
+the place where a loop was set never forgotten
+in mdj_deck_render_raw
+- d->loop_at=MDJ_NOWHERE;
+
+== L10_button deck_check eighths
+L1 again, by the panel's button and the screen
+in mdj_auto_loop
+- mdj_loop_here(d);
+
+== L11_toolong transport_test -
+sixteen beats at 0.01 BPM longer than a place in a track can be
+in mdj_loop_ends
+- if(out>MDJ_POS_MAX)
+- out=MDJ_POS_MAX;
+
+== L12_soon transport_test -
+LOOP OUT a hair after the in-point is no beat but that hair, or the shortest loop
+in mdj_loop_out
+- if(len<mdj_loop_out_least(d,bl))
++ if(len<=0)
+
+== L13_parts transport_test -
+the parts of a beat in whole frames each: the last one ends short of the next beat
+in mdj_snap
+- const int64_t r=prev+k*beat/n;
++ const int64_t r=prev+k*(beat/n);
+
+== L14_shortest transport_test -
+a loop of the stick as short as the stick says
+in mdj_loop_ends
+- if(out>in&&out<first)
+- out=first;
+
+== L15_halved transport_test -
+halved down to 64 frames, as release A63
+in mdj_loop_halve
+- if(mdj_loop_size(d)/2>=mdj_loop_shortest(d))
++ if(mdj_loop_size(d)/2>=64)
+
+== L16_doubled transport_test -
+doubled past what 32 bits hold
+in mdj_loop_double
+- mdj_loop_resize(d,2*mdj_loop_size(d));
++ d->loop_out=d->loop_in+(d->loop_out-d->loop_in)*2;
+
+== L17_hot transport_test -
+a hot loop past the one place that sets a loop
+in mdj_hot_go
+- mdj_loop_set(d,d->hot[n],d->hot_out[n]);
++ d->loop_in=d->hot[n];
++ d->loop_out=d->hot_out[n];
+
+== L18_called transport_test -
+a loop called with CALL past it
+in mdj_mem_call
+- mdj_loop_set(d,d->mem_in[k],d->mem_out[k]);
++ d->loop_in=d->mem_in[k];
++ d->loop_out=d->mem_out[k];
+
+== L19_marked transport_test -
+one that rekordbox marked active past it
+in mdj_active_loop_check
+- mdj_loop_set(d,d->mem_in[hit],d->mem_out[hit]);
++ d->loop_in=d->mem_in[hit];
++ d->loop_out=d->mem_out[hit];
+
+== L20_bybutton deck_check loop_out
+as release A64 had it at first, by the panel's button: the end goes to the grid, and only less than the shortest loop is a beat
+in mdj_loop_out
+- int64_t len=(int64_t)mdj_snap(d,pos)-mdj_snap(d,d->loop_in);
+- if(len<mdj_loop_out_least(d,bl))
++ int64_t len=(int64_t)mdj_snap(d,pos)-(int64_t)d->loop_in;
++ if(len<mdj_loop_shortest(d))
+
+== L21_landing calldip_test -
+the landing in a loop made many times shorter brought in by one length, not by as many as it takes
+in mdj_deck_render_raw
+- to=mdj_loop_fold(to,begin,end-begin);
++ to-=end-begin;
+
+== L22_togrid transport_test -
+LOOP OUT's end goes to the grid, wherever the in-point stands: a loop that slips with every pass
+in mdj_loop_out
+- int64_t len=(int64_t)mdj_snap(d,pos)-mdj_snap(d,d->loop_in);
++ int64_t len=(int64_t)mdj_snap(d,pos)-(int64_t)d->loop_in;
+
+== L23_humming transport_test -
+without QUANTIZE a loop that has just come round is cut to a hum
+in mdj_loop_out_least
+- return d->loop_active?beat/8:mdj_loop_shortest(d);
++ return mdj_loop_shortest(d);
+
+== L24_nogrid transport_test -
+a track without a beat grid taken for one that has one, as QUANTIZE is on
+in mdj_loop_out_least
+- if(d->quantize&&d->grid.n)
++ if(d->quantize)
+
+== L25_beatvalue transport_test -
+the same least at every beat value: no loop of an eighth
+in mdj_loop_out_least
+- return(beat>>(d->quantize_beat&3))*3/4;
++ return beat*3/4;
+
+== L26_unevenbeats transport_test -
+half a part is a loop
+in mdj_loop_out_least
+- return(beat>>(d->quantize_beat&3))*3/4;
++ return(beat>>(d->quantize_beat&3))/2;
+
+== L27_byhand transport_test -
+no loop under 1/8 beat by hand, which a CDJ makes
+in mdj_loop_out_least
+- return d->loop_active?beat/8:mdj_loop_shortest(d);
++ return beat/8;
+
+== B1_128 transport_test -
+without a beat grid the beats of 128 BPM
+in mdj_beatlen_at
+- if(!bpm100&&d->bpm100<=UINT16_MAX)
+- bpm100=d->bpm100;
+
+== B2_load deck_check beats
+the load does not hand the deck the library's BPM
+in app_ld_job
+- dk->bpm100=L->meta.bpm100;
+
+== B3_damaged transport_test -
+any number of a damaged library believed
+in mdj_beatlen_at
+- if(!bpm100&&d->bpm100<=UINT16_MAX)
++ if(!bpm100)
+
+== B4_grid transport_test -
+the library's BPM before the beat grid's
+in mdj_beatlen_at
+- uint32_t bpm100=i<0?0:d->grid.b[i].bpm100;
++ uint32_t bpm100=0;
++ (void)i;
+
+== H1_half deck_check beats
+half a beat called a beat
+in mdj_ui_loop_text
+- if(len>beat/2){
++ if(len>=beat/2){
+
+== N1_edge deck_check names
+a name drawn up to the strip's edge
+in mdj_wave_draw_markers_detail
+- int room=wd-mdj_wave_zoom_w(span_ms)-(int)dx-6;
++ int room=wd-(int)dx-6;
+
+== N3_longest deck_check names
+room for ZOOM 6s where ZOOM 3.2s stands
+in mdj_wave_zoom_w
+- return 6+(span_ms%1000?9:7)*6;
++ return 6+7*6;
+
+== N2_noroom deck_check names
+a name drawn where there is no room at all
+in mdj_wave_draw_markers_detail
+- if(room>0)
+
+== K1_creep transport_test -
+the stretcher's lowest tempo is the deck's
+in mdj_deck_render_stretch
+- if(stretch<MDJ_KL_TEMPO_MIN){
++ if(0){
+
+== K2_screen deck_check bottom
+K1 again, by the buttons and the screen
+# ---- what Sander decided (Addendum 105 §8) ----
+in mdj_deck_render_stretch
+- if(stretch<MDJ_KL_TEMPO_MIN){
++ if(0){
+
+== C1_asbefore deck_check cue_light
+the lights of release A63
+in app_led_state
+- mdj_led(o,LED_CUE,plays||on_cue?1:blink);
++ (void)on_cue;
++ mdj_led(o,LED_CUE,plays?blink:1);
+
+== C2_searching deck_check cue_light
+on the cue point's frame, but not standing on it
+in app_led_state
+- const int on_cue=d->stut_cue&&mdj_pos(d)==d->cue;
++ const int on_cue=mdj_pos(d)==d->cue;
+
+== C3_scratched deck_check cue_light
+moved off the cue point by hand
+# 8b, a folder of playlists
+in app_led_state
+- const int on_cue=d->stut_cue&&mdj_pos(d)==d->cue;
++ const int on_cue=d->stut_cue;
+
+== C4_restart deck_check cue_light
+TRACK SEARCH back in pause leaves the deck paused at the start, not on its cue point
+in app_track_restart
+- if(stands&&a->cfg.set.auto_cue&&a->trk.ts_start==d->cue)
+- mdj_stut_cue(d);
+
+== C5_nocue deck_check cue_light
+on its cue point with AUTO CUE off too
+in app_track_restart
+- if(stands&&a->cfg.set.auto_cue&&a->trk.ts_start==d->cue)
++ if(stands&&a->trk.ts_start==d->cue)
+
+== C6_slippause deck_check cue_light
+in SLIP PAUSE it stands on its cue point too
+in app_track_restart
+- const int stands=!d->clk.playing&&!d->slip_paused&&!waits;
++ const int stands=!d->clk.playing&&!waits;
+
+== C7_elsewhere deck_check cue_light
+and where the DJ has set the cue point elsewhere
+in app_track_restart
+- if(stands&&a->cfg.set.auto_cue&&a->trk.ts_start==d->cue)
++ if(stands&&a->cfg.set.auto_cue)
+
+== F1_flat deck_check folder
+all playlists and folders in one list
+in mdj_browse_open_folder
+- if(mdj_lib_folder_of(L,(int)i)==folder)
++ if(1)
+
+== F2_empty deck_check folder
+a folder opened as a list of tracks
+in mdj_browse_open_selected
+- if(pl->is_folder)
+- mdj_browse_open_folder(b,L,pl->id);
++ if(0){
++ }
+
+== F3_backtotop deck_check folder
+BACK in a folder leaves the playlists
+in app_br_up
+- else if(b->mode==MDJ_BR_PLAYLIST||(b->mode==MDJ_BR_FOLDER&&b->folder))
++ else if(b->mode==MDJ_BR_PLAYLIST)
+
+== F4_backrow deck_check folder
+BACK to the first row, not the one it came from
+in mdj_browse_to_playlists
+- if(at<b->nlists)
+- mdj_browse_move(b,L,at);
+
+== F5_nofolder deck_check folder
+a list whose folder is not in the library shown nowhere
+in mdj_lib_folder_of
+- if(at<0||!L->pl[at].is_folder||deep==MDJ_FOLDERS_DEEP)
++ if(at<0)
++ return L->pl[row].parent;
++ if(!L->pl[at].is_folder||deep==MDJ_FOLDERS_DEEP)
+
+== F6_playlist deck_check folder
+one whose folder is a playlist shown nowhere
+in mdj_lib_folder_of
+- if(at<0||!L->pl[at].is_folder||deep==MDJ_FOLDERS_DEEP)
++ if(at<0||deep==MDJ_FOLDERS_DEEP)
+
+== F7_ring deck_check folder
+a ring of folders followed for ever, then shown nowhere
+in mdj_lib_folder_of
+- if(at<0||!L->pl[at].is_folder||deep==MDJ_FOLDERS_DEEP)
++ if(at<0||!L->pl[at].is_folder)
+in mdj_lib_folder_of
+- return 0;
++ return 0;
++ if(deep==MDJ_FOLDERS_DEEP)
++ break;
+
+== F8_sizes deck_check folder
+a folder's size counted as a playlist's
+# 8d, WAVE on a track without 3-band data
+in mdj_browse_draw
+- if(pl->is_folder){
++ if(0){
+
+== V1_silent deck_check wave_button
+nothing said
+in app_wave_toggle
+- if(was!=2&&!a->trk.wave.have_b3)
+- app_toast(a,bands?"NO 3-BAND WAVEFORM ON THIS TRACK":"3-BAND WAVEFORM OFF");
+
+== V2_always deck_check wave_button
+said on every track
+in app_wave_toggle
+- if(was!=2&&!a->trk.wave.have_b3)
++ if(was!=2)
+
+== V3_blue deck_check wave_button
+said where the waveform goes from blue to RGB
+# 8e, the hot cue bank after a load
+in app_wave_toggle
+- if(was!=2&&!a->trk.wave.have_b3)
++ if(!a->trk.wave.have_b3)
+
+== E1_stays deck_check hot_cue_bank
+E to H for the next track too
+in app_ld_begin
+- a->dk.hot_bank=0;
+
+== E2_during loadoff_test -
+the same, with a tap of SHIFT during the load
+in app_ld_begin
+- a->dk.hot_bank=0;
+
+== E3_said loadoff_test -
+the old track's tap said after the load has begun
+# 8f, SHIFT + CUE
+in app_ld_begin
+- a->inp.rd_bank_said=a->inp.rd.bank_flips;
+
+== U1_asbefore deck_check shift_cue
+CUE with SHIFT held is CUE
+in act_deck_key
+- else if(!shift)
++ else
+
+== U2_letgo deck_check shift_cue
+CUE let go with SHIFT held does not end the preview
+in act_deck_key
+- case K_CUE:
+- if(!down)
++ case K_CUE:
++ if(!down&&!shift)
+
+== W1_stops deck_check bad_tracks
+TRACK SEARCH and CONTINUE stop at a track that cannot be played, as release A63
+in app_ld_bad
+- if(!w->dir){
++ if(1){
+
+== W2_loaded walk_test -
+passed over only where it is known at once, not where the load finds it
+in app_ld_failed
+- int its_fault=L->why==LD_WHY_FILE||L->why==LD_WHY_RATE;
++ int its_fault=0;
+
+== W3_endless deck_check bad_tracks
+no end to a row of bad ones
+in app_walk_step
+- const int found=w.passed<MDJ_WALK_MAX?app_walk_on(a,&w,&t):0;
++ const int found=app_walk_on(a,&w,&t);
+
+== W4_allatonce walk_test -
+every bad one in a single pass of the main loop
+in app_track_ended
+- MDJ_TAKES_DECK_LOCK static int app_track_ended(app_t*a){
++ MDJ_TAKES_DECK_LOCK static int app_track_ended(app_t*a){
++ while(a->load.walk.dir)
++ if(app_walk_step(a))
++ return 1;
+
+== W5_nolink walk_test -
+on to the next one of a player that does not answer
+in app_ld_failed
+- int its_fault=L->why==LD_WHY_FILE||L->why==LD_WHY_RATE;
++ int its_fault=L->why==LD_WHY_LINK||L->why==LD_WHY_FILE||L->why==LD_WHY_RATE;
+
+== W6_unread walk_test -
+no end where the stick reads nothing
+in app_ld_failed
+- its_fault=w->unread<=MDJ_WALK_UNREAD;
++ its_fault=1;
+
+== W7_pick walk_test -
+a track picked in the browser does not end the walk
+in app_ld_begin
+- }
+- a->load.walk.dir=0;
++ }
+
+== W8_pulled walk_test -
+nor does a pulled stick
+in app_stick_gone
+- if(a->load.walk.dir&&!a->load.walk.remote){
+- a->load.walk.dir=0;
+- app_ld_await(a);
+- }
+
+== W9_keys walk_test -
+the keys do not wait between two steps
+in app_ld_awaited
+- return a->load.loading||a->load.walk.dir;
++ return a->load.loading;
+
+== W10_flicker walk_test -
+between two loads the screen and the lights of an empty deck
+in app_ld_between
+- return a->load.loading||(a->load.walk.dir&&!a->trk.have_track);
++ return a->load.loading;
+
+== W11_autoplay deck_check bad_tracks
+after a load that failed the next one takes the deck for an empty one, and starts by itself with AUTO CUE off
+in app_load_for
+- L->chained=w->emptied;
++ L->chained=0;
+
+== W12_restart deck_check bad_tracks
+TRACK SEARCH back with nothing before that plays: not to the start
+in app_walk_end
+- if(w->dir<0&&!w->emptied){
++ if(0){
+
+== W13_ended walk_test -
+the end of the track turns TRACK SEARCH back round
+in app_track_ended
+- if(a->load.ld_chk||a->load.walk.dir)
++ if(a->load.ld_chk)
+
+== W14_bank walk_test -
+a tap of SHIFT lost at the walk's next load
+in app_ld_begin
+- if(!L->walk.emptied){
++ if(1){
+
+== W15_silent deck_check bad_tracks
+nothing said of what was skipped
+in app_ld_finish
+- else if(r==0&&L->walk.passed)
+- app_walk_say(a,L->walk.passed);
+
+== W16_norow deck_check bad_tracks
+the walk ends at a playlist's entry that is no track of the library
+in app_walk_on
+- return-1;
++ return 0;
+
+== W17_nothing deck_check bad_tracks
+nothing said where none is left
+in app_walk_end
+- app_toast(a,m);
++ (void)m;
+
+== W18_opens walk_test -
+a stick that opens nothing taken for a row of bad tracks
+in app_ld_job
+- L->why=so==MDJ_SRC_ERR_RATE?LD_WHY_RATE:L->remote&&(so==MDJ_SRC_ERR_IO||e==ETIMEDOUT)?LD_WHY_LINK:so==MDJ_SRC_ERR_IO||e==EIO?LD_WHY_IO:e==ENOMEM?LD_WHY_NONE:LD_WHY_FILE;
++ L->why=so==MDJ_SRC_ERR_RATE?LD_WHY_RATE:L->remote&&(so==MDJ_SRC_ERR_IO||e==ETIMEDOUT)?LD_WHY_LINK:so==MDJ_SRC_ERR_IO?LD_WHY_IO:e==ENOMEM?LD_WHY_NONE:LD_WHY_FILE;
+
+== W19_nomemory walk_test -
+on to the next track where there was no memory for one
+in app_ld_job
+- L->why=so==MDJ_SRC_ERR_RATE?LD_WHY_RATE:L->remote&&(so==MDJ_SRC_ERR_IO||e==ETIMEDOUT)?LD_WHY_LINK:so==MDJ_SRC_ERR_IO||e==EIO?LD_WHY_IO:e==ENOMEM?LD_WHY_NONE:LD_WHY_FILE;
++ L->why=so==MDJ_SRC_ERR_RATE?LD_WHY_RATE:L->remote&&(so==MDJ_SRC_ERR_IO||e==ETIMEDOUT)?LD_WHY_LINK:so==MDJ_SRC_ERR_IO||e==EIO?LD_WHY_IO:LD_WHY_FILE;
+
+== W20_closed walk_test -
+why an open failed lost as the file is closed
+in mdj_mp3_close
+- errno=why;
+
+== W21_atthekey walk_test -
+whether the next track plays is asked at the key, as release A63
+in app_ld_begin
+- L->play=L->walk.play=app_deck_plays(a);
+in app_track_search
+- return;
+- }
++ return;
++ }
++ const int play=app_deck_plays(a);
+in app_track_search
+- app_walk_begin(a,dir,0,1);
++ app_walk_begin(a,dir,play,1);
+
+== W22_firstload walk_test -
+asked again only for a track whose own sample rate was read
+in app_ld_begin
+- if(L->walk.show&&app_has_deck(a)){
++ if(L->check==2&&L->walk.show&&app_has_deck(a)){
+in app_track_search
+- return;
+- }
++ return;
++ }
++ const int play=app_deck_plays(a);
+in app_track_search
+- app_walk_begin(a,dir,0,1);
++ app_walk_begin(a,dir,play,1);
+
+== W23_itsend walk_test -
+a track that came to its end by itself taken for one that was stopped
+in app_deck_plays
+- if(at_its_end&&goes_on)
+- return!d->end_stopped;
+
+== W24_wasatend walk_test -
+one that is no longer at its end taken for one that is
+in app_deck_plays
+- const int at_its_end=!d->clk.playing&&(d->clk.pos>>32)+2>=d->clk.src_frames;
++ const int at_its_end=!d->clk.playing;
+
+== W25_deadjog walk_test -
+the pick that ends a walk leaves the jog waiting for the walk's track
+in app_ld_hold
+- if(!on)
+- a->inp.rd.ld=(uint8_t)app_ld_awaited(a);
+
+== W26_thrownout walk_test -
+the deck's screen again with each load of the walk
+in app_walk_step
+- asked=app_load_for(a,&w,t,w.remote)==0;
++ asked=app_load_for(a,&w,t,w.remote)==0;
++ if(asked&&w.show)
++ a->ui.screen=SCREEN_DECK;
+
+== W27_noscreen walk_test -
+no deck's screen where the first track is bad
+in app_walk_begin
+- if(show&&(asked||a->load.walk.dir))
++ if(show&&asked)
+
+== W28_readon walk_test -
+a pick from the other player's list does not end the walk while its sample rate is read
+in app_ld_begin
+- if(L->check<2&&far&&a->trk.have_track&&app_has_deck(a)&&!(L->remote&&mdj_src_path_mp3(mp3))){
+- a->load.walk.dir=0;
++ if(L->check<2&&far&&a->trk.have_track&&app_has_deck(a)&&!(L->remote&&mdj_src_path_mp3(mp3))){
+
+== W29_waits walk_test -
+nor does one that has to wait for the load under way
+in app_load_for
+- a->load.walk.dir=0;
+
+== W30_forgotten deck_check bad_tracks
+what the deck was before the first of two bad loads forgotten
+in app_ld_failed
+- w->was=L->was;
+
+== W31_reader walk_test -
+between two loads of a walk the 1 ms reader may act on a key
+in app_ld_finish
+- a->inp.rd.ld=(uint8_t)(next||a->load.walk.dir);
++ a->inp.rd.ld=(uint8_t)next;
+
+== W33_cutshort walk_test -
+a pick with a very long path judged by the first part of it while another track loads
+in app_load_for
+- mdj_lib_file(lib,t,0,root,p,sizeof p);
++ snprintf(p,sizeof p,"%s%s",root,t->path);
+
+== W34_again deck_check bad_tracks
+TRACK SEARCH after a walk that gave up goes over the same fifty again
+in app_walk_end
+- a->load.rest=*w;
+
+== W35_itslist deck_check bad_tracks
+the same in the list of all tracks only
+in app_walk_begin
+- w.id=rest->id;
+
+== W36_itsplace deck_check bad_tracks
+the same in a playlist where one bad track stands many times
+in app_walk_begin
+- w.entry=rest->entry;
+- w.placed=rest->placed;
+
+== W37_eitherway deck_check bad_tracks
+on from there the other way too
+in app_walk_begin
+- if(show&&rest->dir==dir&&a->load.rest_load==a->dk.load_gen){
++ if(show&&rest->dir&&a->load.rest_load==a->dk.load_gen){
+
+== W38_othertrack deck_check bad_tracks
+on from there although another track was loaded since
+in app_walk_begin
+- if(show&&rest->dir==dir&&a->load.rest_load==a->dk.load_gen){
++ if(show&&rest->dir==dir){
+
+== W39_forgotten walk_test -
+a track that came to its end by itself forgotten once CONTINUE has taken note of it: the next one stands
+in app_deck_plays
+- const int goes_on=d->clk.ended||a->cfg.set.play_mode==0;
++ const int goes_on=d->clk.ended;
+
+== W40_single walk_test -
+with SINGLE too the next one plays, however long the deck has stood at its end
+in app_deck_plays
+- const int goes_on=d->clk.ended||a->cfg.set.play_mode==0;
++ const int goes_on=1;
+
+== W41_nobody walk_test -
+and where the DJ had stopped the deck before its end
+in app_deck_plays
+- return!d->end_stopped;
++ return 1;
+
+== W42_jumped walk_test -
+a paused deck that BEAT JUMP took to its end taken for one that played there
+in mdj_beat_jump_go
+- if(mdj_deck_stopped(d))
+- d->end_stopped=1;
+
+== W43_gaveup deck_check bad_tracks
+W39 again, after CONTINUE gave up
+in app_deck_plays
+- const int goes_on=d->clk.ended||a->cfg.set.play_mode==0;
++ const int goes_on=d->clk.ended;
+
+== W44_listsend deck_check bad_tracks
+where the list ended TRACK SEARCH goes on from its end
+in app_walk_end
+- if(w->passed<MDJ_WALK_MAX)
+- return;
+
+== W45_onceonly deck_check bad_tracks
+where a walk gave up is kept after TRACK SEARCH went on from there
+in app_walk_begin
+- a->load.rest.dir=0;
+
+== J1_atonce jumpwait_test 1
+nothing waits: a hot cue goes at once, QUANTIZE or not
+in mdj_jump_ask
+- if(!mdj_jump_time(d,1)){
++ if(1){
+
+== J2_late jumpwait_test 2
+a press just after its moment waits for the next beat
+in mdj_jump_time
+- d->jump.left=pressed&&mdj_jump_in_time(d,&m,pace)?-m.past:clear+m.ahead;
++ d->jump.left=clear+m.ahead;
+
+== J3_nolead jumpwait_test 2
+how late a press is taken by the rendering, not by the ear
+in mdj_jump_in_time
+- const int64_t late=d->lead+(MDJ_PANEL_MS+by_ear)*MDJ_OUT_RATE/1000;
++ const int64_t late=(MDJ_PANEL_MS+by_ear)*MDJ_OUT_RATE/1000;
+
+== J4_nearer jumpwait_test 2
+a late press at once although the next place is nearer
+in mdj_jump_in_time
+- return m->past<=m->ahead&&m->past<=late*pace;
++ return m->past<=late*pace;
+
+== J44_parts jumpwait_test 2
+just after a half or a quarter of a beat as late as after the whole one
+in mdj_jump_in_time
+- const int by_ear=m->whole&&!turns?MDJ_LATE_MS:MDJ_LATE_PART_MS;
++ const int by_ear=MDJ_LATE_MS;
+
+== J5_value jumpwait_test 1
+QUANTIZE BEAT VALUE without effect
+in mdj_deck_meets
+- if(!mdj_beat_meet(d,mdj_deck_heard_fx(d)+way*on,d->jump.to,1<<(d->quantize_beat&3),m))
++ if(!mdj_beat_meet(d,mdj_deck_heard_fx(d)+way*on,d->jump.to,1,m))
+in mdj_jump_after
+- const int parts=1<<(d->quantize_beat&3);
++ const int parts=1;
+
+== J6_place jumpwait_test 1
+every cue taken for one on the beat
+in mdj_beat_meet
+- const int64_t own=into/goal.len,in_part=into%goal.len;
++ const int64_t own=into/goal.len,in_part=0;
+
+== J7_on jumpwait_test 1
+a late jump begins with the cue's first frame, and the beat is late from there on
+in mdj_jump_make
+- d->jump.on=past>=pace?(uint32_t)((past+((int64_t)1<<31))>>32):0;
++ d->jump.on=0;
+
+== J8_secondframe jumpwait_test 1
+... and one in time with its second: the place lies between two frames of the output
+in mdj_jump_make
+- d->jump.on=past>=pace?(uint32_t)((past+((int64_t)1<<31))>>32):0;
++ d->jump.on=past>0?(uint32_t)((past+((int64_t)1<<31))>>32):0;
+
+== J9_noedge jumpwait_test 7
+a hard cut
+in mdj_jump_render
+- mdj_jump_edge(d,o,part,in);
+
+== J10_oneside jumpwait_test 7
+the edge's second half gone: the old sound fades out, the new one starts hard
+in mdj_jump_edge
+- if(down)
+- down--;
++ down=0;
+
+== J11_hard jumpwait_test 5
+a jump that ends in the middle of its edge: a step in the sound
+in mdj_jump_render
+- d->jump.busy=d->jump.what!=MDJ_JUMP_NONE||d->jump.down||d->jump.at!=MDJ_NO_JUMP;
++ d->jump.busy=d->jump.what!=MDJ_JUMP_NONE||d->jump.at!=MDJ_NO_JUMP;
+
+== J12_relocated jumpwait_test 5
+CALL, TRACK SEARCH and the like do not end it
+in mdj_jump_waits
+- return d->jump.what!=MDJ_JUMP_NONE&&d->jump.gen==d->jump_gen&&runs&&mdj_jump_goal(d)==d->jump.to;
++ return d->jump.what!=MDJ_JUMP_NONE&&runs&&mdj_jump_goal(d)==d->jump.to;
+
+== J13_stopped jumpwait_test 5
+REV, SEARCH and a stick pulled do not end it
+in mdj_jump_waits
+- return d->jump.what!=MDJ_JUMP_NONE&&d->jump.gen==d->jump_gen&&runs&&mdj_jump_goal(d)==d->jump.to;
++ return d->jump.what!=MDJ_JUMP_NONE&&d->jump.gen==d->jump_gen&&mdj_jump_goal(d)==d->jump.to;
+
+== J14_between slipkeys_test rev
+SLIP, REV off and on again before its beat: the track comes back on that beat all the same, and goes backwards from there
+in mdj_reverse
+- if(mdj_jump_goes_back(d->jump.what))
+- mdj_jump_drop(d);
+
+== J15_goal jumpwait_test 4
+RELOOP comes although another loop has begun meanwhile
+in mdj_jump_waits
+- return d->jump.what!=MDJ_JUMP_NONE&&d->jump.gen==d->jump_gen&&runs&&mdj_jump_goal(d)==d->jump.to;
++ return d->jump.what!=MDJ_JUMP_NONE&&d->jump.gen==d->jump_gen&&runs;
+
+== J29_starts jumpwait_test 4
+RELOOP starts a paused deck in VINYL mode too
+in mdj_reloop
+- if(!d->clk.playing&&!d->vinyl&&!d->slip_paused)
++ if(!d->clk.playing&&!d->slip_paused)
+
+== J30_stands jumpwait_test 4
+RELOOP leaves a paused deck standing in CDJ mode too
+in mdj_reloop
+- if(!d->clk.playing&&!d->vinyl&&!d->slip_paused)
+- mdj_play_pause(d);
+
+== J33_play jumpwait_test 5
+PLAY/PAUSE while one waits pauses the deck
+in mdj_play_pause
+- if(mdj_jump_first(d))
+- return;
+
+== J34_cue jumpwait_test 5
+CUE while one waits goes to the cue point
+in mdj_cue_press
+- if(mdj_jump_first(d))
+- return;
+
+== J35_other jumpwait_test 5
+another hot cue takes the place of the one that waits
+in mdj_hot_press
+- if(mdj_jump_first(d)){
+- if(d->jump.what==n+1)
+- d->jump.pad=MDJ_PAD_HELD;
+- return;
+- }
+
+== J16_reloop jumpwait_test 5
+RELOOP takes the place of the hot cue that waits
+in mdj_reloop
+- if(mdj_jump_first(d))
+- return 0;
+
+== J36_beats jumpwait_test 5
+BEAT JUMP takes the place of the one that waits
+in mdj_beat_jump
+- if(!d->grid.n||!beats||mdj_jump_first(d))
++ if(!d->grid.n||!beats)
+
+== J37_forlong jumpwait_test 5
+PLAY/PAUSE is ignored for as long as a jump does not come, for want of its sound or with the fader at a stand
+in mdj_jump_first
+- return mdj_jump_asked(d)&&!d->jump.put_off;
++ return mdj_jump_asked(d);
+in mdj_jump_asked
+- return mdj_jump_waits(d)&&!mdj_jump_goes_back(d->jump.what)&&d->clk.pitch_q16>=MDJ_JUMP_TEMPO;
++ return mdj_jump_waits(d)&&!mdj_jump_goes_back(d->jump.what);
+
+== J38_hand jumpwait_test 5
+a hand on the platter stops the music at once, and the jump is gone
+in mdj_jog
+- else if(d->vinyl&&!d->touched&&mdj_jump_asked(d)){
++ else if(0){
+
+== J39_lifted jumpwait_test 5
+a hand that is gone before the jump holds the deck after it all the same
+in mdj_jog
+- if(!touched)
+- d->jump.hand=0;
++ if(0){
++ }
+
+== J40_nudged jumpwait_test 5
+the hand's turning nudges the music while it plays on
+in mdj_deck_nudge_read
+- if(mdj_deck_held(d)||d->jump.hand||d->adjust_hand||mdj_adjusts(d)){
++ if(mdj_deck_held(d)||d->adjust_hand||mdj_adjusts(d)){
+
+== J41_brakes jumpwait_test 5
+under the hand the deck brakes from the jump on, as if the platter had only just been stopped
+in mdj_hand_holds
+- d->brake_frames=0;
+
+== J17_letgo jumpwait_test 6
+SLIP: a cue let go before its turn comes all the same
+in mdj_jump_goal
+- return d->jump.pad==MDJ_PAD_UP_IN_SLIP?MDJ_NOCUE:d->hot[d->jump.what-1];
++ return d->hot[d->jump.what-1];
+
+== J28_otherfinger jumpwait_test 6
+SLIP: a cue tapped before its turn ends the one that is held
+in mdj_hot_release
+- if(!d->slipping||d->loop_active||d->slip_pad)
++ if(!d->slipping||d->loop_active)
+
+== J31_notyet jumpwait_test 6
+SLIP: the cue that plays let go while another waits: the track comes back, and the other never
+in mdj_hot_release
+- if(brings&&mdj_jump_waits(d))
+- return;
+
+== J101_beats jumpwait_test 6
+... while a BEAT JUMP waits: that comes, and nothing brings the track back any more
+in mdj_hot_release
+- const int brings=d->jump.what!=MDJ_JUMP_BEATS&&!mdj_jump_goes_back(d->jump.what);
++ const int brings=!mdj_jump_goes_back(d->jump.what);
+
+== J32_slipback jumpwait_test 6
+SLIP: a cue let go, and the track is back at once, not on the beat
+in mdj_hot_release
+- if(!mdj_jump_ask_beat(d,MDJ_JUMP_SLIP))
+
+== J43_slipleft jumpwait_test 6
+a loop left in SLIP puts the deck elsewhere: the jump that waits is not timed anew
+in mdj_slip_exit
+- mdj_jump_moved(d);
+
+== J45_slipoff jumpwait_test 6
+SLIP switched off before the track is back: it never comes back
+in mdj_slip_set
+- mdj_slip_back_now(d);
+
+== J48_tapped jumpwait_test 6
+a cue tapped, and SLIP switched on before its turn: the deck slips from there on for good
+in mdj_hot_release
+- if(waits)
+- d->jump.pad=d->slip?MDJ_PAD_UP_IN_SLIP:MDJ_PAD_UP;
++ if(waits&&d->slip)
++ d->jump.pad=MDJ_PAD_UP_IN_SLIP;
+
+== J49_reloop jumpwait_test 6
+SLIP: RELOOP takes the place of the way back to the track
+in mdj_reloop
+- mdj_slip_back_now(d);
+
+== J51_rev jumpwait_test 6
+... REV
+in mdj_reverse
+- mdj_slip_back_now(d);
+
+== J52_beatjump jumpwait_test 6
+... BEAT JUMP
+in mdj_beat_jump
+- mdj_slip_back_now(d);
+
+== J18_counted jumpwait_test 11
+the tempo taken as heard at once, with the stretcher in too
+in mdj_jump_render
+- mdj_jump_measure(d,mdj_deck_gone(d)-gone,part,pace);
+
+== J42_stand jumpwait_test 5
+the music that stands at the ear, the fader just back from -100 %, counted as playing
+in mdj_jump_measure
+- d->jump.drift+=gone-part*pace;
++ if(gone>32*frame)
++ d->jump.drift+=gone-part*pace;
+
+== J19_end jumpwait_test 8
+the track's end before the jump: the deck stops, and it never comes
+in mdj_jump_render
+- d->clk.playing=1;
+
+== J20_skipped jumpwait_test 5
+BEAT SYNC's skip: the jump is not timed anew
+in mdj_jump_again
+- mdj_jump_anew(d);
+
+== J54_unpressed jumpwait_test 5
+BEAT SYNC's skip has put the deck just past the cue's place: that counts as a late press, and the cue loses up to 56 ms of its beginning
+in mdj_jump_time
+- d->jump.left=pressed&&mdj_jump_in_time(d,&m,pace)?-m.past:clear+m.ahead;
++ d->jump.left=mdj_jump_in_time(d,&m,pace)?-m.past:clear+m.ahead;
+
+== J55_tooclose jumpwait_test 5
+... or just before it: there is no time for the edge, and the cue begins as much further on
+in mdj_jump_time
+- const int64_t pace=mdj_deck_pace(d),clear=pressed?0:MDJ_SEAM*pace;
++ const int64_t pace=mdj_deck_pace(d),clear=0;
+
+== J21_word jumpwait_test 1
+BEAT SYNC is not told that the beat was kept
+in mdj_jump_make
+- d->jump_kept_beat=1;
+
+== J22_loops jumpwait_test 5
+a running loop goes on until the jump
+in mdj_hot_press
+- d->loop_active=0;
+
+== J23_crawls jumpwait_test 3
+a deck almost at a stand waits too, for seconds
+in mdj_jump_ask
+- if(!d->quantize||!d->grid.n||!runs||d->clk.pitch_q16<MDJ_JUMP_TEMPO)
++ if(!d->quantize||!d->grid.n||!runs)
+
+== J24_anybeat jumpwait_test 3
+a damaged grid's beats of 40 frames or of 20 seconds taken for beats
+in mdj_beat_span
+- return b->len>=d->rate/10&&b->len<=4*(int64_t)d->rate;
++ return b->len>0;
+
+== J25_short jumpwait_test 4
+RELOOP pressed later than its loop is long: the loop is left at once
+in mdj_reloop_go
+- if(at>=d->loop_out)
+- mdj_loop_here(d);
+
+== J46_jumpfrom jumpwait_test 4
+BEAT JUMP with QUANTIZE off from the beat before, not from where the music is
+in mdj_beat_jump
+- mdj_beat_jump_go(d,d->quantize?mdj_grid_prev_beat(&d->grid,pos,d->rate):pos,beats);
++ mdj_beat_jump_go(d,1?mdj_grid_prev_beat(&d->grid,pos,d->rate):pos,beats);
+
+== J47_heard jumpwait_test 4
+... or from the clock, a tenth of a second ahead of the ear with MASTER TEMPO
+in mdj_beat_jump
+- const uint32_t pos=mdj_deck_shown_pos(d);
++ const uint32_t pos=mdj_pos(d);
+
+== J26_soft jumprace_test -
+audio_rewind takes queued sound back for a jump that is timed for it
+in mdj_jump_make
+- d->jump_soft=1;
+
+== J27_stale jumprace_test -
+the deck goes on saying that its last render made a jump
+in mdj_jump_render
+- d->jump.at=MDJ_NO_JUMP;
+
+== J56_cut jumpwait_test 5
+the tempo put right as the edge sounds already: the jump comes before the old sound is down, a click
+in mdj_jump_in
+- if(frames<edge)
+- return edge;
+
+== J57_overdue jumpwait_test 5
+... or is over by then, and the jump comes at once
+in mdj_jump_in
+- if(d->jump.left<=0)
+- return edge;
++ if(d->jump.left<=0)
++ return 0;
+
+== J58_unbent jumpwait_test 5
+PITCH BEND, REV and SEARCH are not in what the ear is said to hear: with MASTER TEMPO the jump comes 3 to 230 ms beside the beat
+in mdj_deck_render_stretch
+- const int64_t clock=(d->went-before)/(int64_t)got,at_tempo=(int64_t)rclk*d->clk.base_q16;
++ const int64_t at_tempo=(int64_t)rclk*d->clk.base_q16,clock=z?0:at_tempo;
+
+== J59_onerun jumpwait_test 12
+... or, just pressed, in what was rendered before it too
+in mdj_kl_run_add
+- if(same){
+- d->kl_run[n-1].end=end;
++ if(n){
++ memcpy(d->kl_run[n-1].went,went,sizeof d->kl_run[0].went);
++ d->kl_run[n-1].end=end;
+
+== J60_held jumpwait_test 6
+SLIP: a hot loop tapped counts as held for good: a hot cue tapped after it does not bring the track back
+in mdj_hot_go
+- d->slip_pad=(uint8_t)(pad==MDJ_PAD_HELD?n+1:0);
++ d->slip_pad=(uint8_t)(n+1);
+
+== J61_onceagain jumpwait_test 6
+the same button let go and pressed once more before its turn: no finger is said to be there
+in mdj_hot_press
+- if(d->jump.what==n+1)
+- d->jump.pad=MDJ_PAD_HELD;
+
+== J62_autoloop jumpwait_test 5
+AUTO LOOP or LOOP ROLL while a hot cue waits: a loop at the old place, and it is over as the cue comes
+in mdj_auto_loop
+- if(mdj_jump_asked(d))
+- return 0;
+
+== J63_loopin jumpwait_test 5
+... LOOP IN: the in-point at the old place
+in mdj_loop_in
+- if(mdj_jump_asked(d)||mdj_adjust_key(d,MDJ_ADJUST_IN))
++ if(mdj_adjust_key(d,MDJ_ADJUST_IN))
+
+== J64_loopout jumpwait_test 5
+... LOOP OUT: a loop that ends where the music leaves
+in mdj_loop_out
+- if(mdj_jump_asked(d)||d->loop_in==MDJ_NOCUE||mdj_adjust_key(d,MDJ_ADJUST_OUT))
++ if(d->loop_in==MDJ_NOCUE||mdj_adjust_key(d,MDJ_ADJUST_OUT))
+
+== J65_half jumpwait_test 5
+... LOOP 1/2X: the stored loop is halved
+in mdj_loop_halve
+- if(mdj_hot_waits(d))
+- return;
+
+== J66_double jumpwait_test 5
+... LOOP 2X
+in mdj_loop_double
+- if(mdj_hot_waits(d))
+- return;
+
+== J67_size jumpwait_test 5
+... AUTO LOOP in a loop that has to turn round before the cue comes: that loop has another length then
+in mdj_auto_loop_key
+- if(mdj_jump_asked(d))
+- return 0;
+
+== J68_exit jumpwait_test 5
+... RELOOP/EXIT there: the music does not turn round any more, and the cue comes beside the beat
+in mdj_loop_leave
+- if(!mdj_hot_waits(d))
+- mdj_loop_exit(d);
++ mdj_loop_exit(d);
+
+== J69_turn jumpwait_test 5
+a hot cue out of a loop of half a beat: the turn of the loop is not reckoned with, and the cue comes half a beat later than on a CDJ
+in mdj_hot_press
+- if(mdj_jump_in_loop(d))
+- return;
+
+== J70_oversoon jumpwait_test 5
+... or it is, but the loop is over with the key: the music plays on past its end, and is not where the cue stands in its beat
+in mdj_hot_press
+- if(mdj_jump_in_loop(d))
+- return;
++ mdj_jump_in_loop(d);
+
+== J72_backauto jumpwait_test 6
+SLIP: AUTO LOOP before the way back to the track loops the cue's music
+in mdj_auto_loop
+- mdj_slip_back_now(d);
+
+== J73_backin jumpwait_test 6
+... LOOP IN
+in mdj_loop_in
+- mdj_slip_back_now(d);
+
+== J74_backout jumpwait_test 6
+... LOOP OUT
+in mdj_loop_out
+- mdj_slip_back_now(d);
+
+== J75_handlate jumpwait_test 10
+a hand on the platter after the jump was put off for want of its sound: the jump is lost
+in mdj_jog
+- else if(d->vinyl&&!d->touched&&mdj_jump_asked(d)){
++ else if(d->vinyl&&!d->touched&&mdj_jump_first(d)){
+
+== J76_handoff jumpwait_test 10
+... or it is put off once more, though the deck needs no sound to stand there
+in mdj_jump_put_off
+- if(in>=n+MDJ_SEAM||d->jump.down||d->jump.hand||d->jump.put_off>=3<<(d->quantize_beat&3)||!d->jump.sound)
++ if(in>=n+MDJ_SEAM||d->jump.down||d->jump.put_off>=3<<(d->quantize_beat&3)||!d->jump.sound)
+
+== J77_switched jumpwait_test 5
+MASTER TEMPO switched off while one waits: up to 9 ms beside the beat
+in mdj_master_tempo
+- mdj_jump_moved(d);
+
+== J78_shifted jumpwait_test 5
+... KEY SHIFT back to 0, without MASTER TEMPO: up to 25
+in mdj_key_shift_set
+- if(other_path)
+- mdj_jump_moved(d);
+
+== J79_revived jumpwait_test 5
+a jump that TRACK SEARCH has ended is timed anew by MASTER TEMPO, and comes
+in mdj_jump_moved
+- if(d->jump.what!=MDJ_JUMP_NONE&&d->jump.gen==d->jump_gen)
++ if(d->jump.what!=MDJ_JUMP_NONE)
+
+== J80_turncue jumpwait_test 7
+a hot cue pressed in a loop's last millisecond: a click, its end's fade cut off
+in mdj_hot_press
+- mdj_dip_turn(d);
+
+== J81_turnexit jumpwait_test 7
+... EXIT
+in mdj_loop_exit
+- if(!sl)
+- mdj_dip_turn(d);
+
+== J82_turnin jumpwait_test 7
+... LOOP IN, where it ends a loop: CUE is held, or PAUSE brakes
+in mdj_loop_in
+- mdj_dip_turn(d);
+
+== J83_turnauto jumpwait_test 7
+... LOOP ROLL
+in mdj_auto_loop
+- mdj_dip_turn(d);
+
+== J93_stays jumpwait_test 7
+... or cut off by LOOP 2X though the loop, halved before, still ends there
+in mdj_loop_resize
+- if(d->loop_in+len>was)
++ if(d->loop_in+len>d->loop_out)
+
+== J85_turnbigger jumpwait_test 7
+... LOOP 2X, a bigger BEAT LOOP, AUTO LOOP
+in mdj_loop_resize
+- if(d->loop_in+len>was)
+- mdj_dip_turn(d);
+
+== J86_silent jumpwait_test 7
+... at its very last frame, the silent one
+in mdj_dip_turn
+- if(up<one)
+- up=one;
+
+== J87_later jumpwait_test 7
+a fade-in that the music was taken back before sounds as it comes by there again
+in mdj_dip_apply
+- if(p<d->dip_land)
+- d->dip_in=0;
+
+== J88_spin jumpwait_test 6
+the track behind a slip loop spins up with the deck, in the start in which the slip began or after a hand: a CDJ's runs at the tempo
+in mdj_slip_runs_on
+- d->slip_pos+=mdj_slip_rate(d)*n;
++ d->slip_pos+=mdj_slip_rate(d)/65536*(d->ramp_dir>0?d->ramp_q16:65536)*n;
+
+== J89_dear jumpwait_test 1
+the stretcher's sequence played out just before the jump: a new one for a few frames, which costs as much as the jump
+in mdj_stretch_rest
+- return dear&&!b->beginning&&n-rest<=(uint32_t)b->ovl?rest:n;
++ return n;
+
+== J90_here jumpwait_test 11
+... and what goes straight on instead is not counted: BEAT JUMP starts from before it
+in mdj_jump_render
+- here=from+on;
++ here=from;
+
+== J91_behind jumpwait_test 6
+... nor in SLIP's background
+in mdj_jump_render
+- if(d->slipping)
+- mdj_slip_runs_on(d,part);
+
+== J92_begins jumpwait_test 6
+... nor in that of a slip which the jump begins
+in mdj_jump_render
+- d->clk.pos+=on;
+
+== J71_never jumpwait_test 5
+... a loop that never comes by such a place, made shorter just before: a jump there all the same
+in mdj_jump_in_loop
+- if(after>=len||rest+after+clear>=d->jump.left)
++ if(rest+after+clear>=d->jump.left)
+
+== J95_nosooner jumpwait_test 5
+... a loop of whole beats, in which it is no sooner: that loop runs on too
+in mdj_jump_in_loop
+- if(after>=len||rest+after+clear>=d->jump.left)
++ if(after>=len)
+
+== J96_ahead jumpwait_test 5
+... KEYLOCK on: the end of the pass that the clock is in, not of the one that is heard
+in mdj_loop_rest
+- const int64_t len=(int64_t)(d->loop_out-d->loop_in)<<32,ear=d->clk.pos-mdj_deck_stretch_lag(d);
++ const int64_t len=(int64_t)(d->loop_out-d->loop_in)<<32,ear=d->clk.pos;
+
+== J97_twopasses jumpwait_test 5
+... the clock two passes of a very short loop ahead: both reckoned as one
+in mdj_loop_rest
+- return back>since?back-since:(back-1)%len+1;
++ return back;
+
+== J98_longpass jumpwait_test 5
+... the pass that is heard is longer than the loop is now, which was made shorter: reckoned as a short one
+in mdj_loop_rest
+- return back>since?back-since:(back-1)%len+1;
++ return (back-1)%len+1;
+
+== J99_notinyet jumpwait_test 5
+... a loop set behind the playhead just now, with KEYLOCK: the music has not come into it yet, and its turn is reckoned with
+in mdj_jump_in_loop
+- if(mdj_clock_frame(&d->clk)>mdj_loop_end(d))
+- return 0;
+
+== J100_anew jumpwait_test 5
+... KEYLOCK switched meanwhile: timed anew for music that plays on past the loop's end, while the loop runs
+in mdj_jump_anew
+- if(mdj_jump_time(d,0)&&d->jump.what<=MDJ_HOTCUES)
+- mdj_jump_in_loop(d);
++ mdj_jump_time(d,0);
+
+== J94_overfirst jumpwait_test 5
+... the loop is over before the jump is timed, which goes by a place that he did not hear then
+in mdj_hot_press
+- if(!mdj_jump_ask(d,n+1,d->hot[n])){
++ d->loop_active=0;
++ if(!mdj_jump_ask(d,n+1,d->hot[n])){
+
+== A1_atonce jumpwait_test 9
+a loop halved behind the playhead jumps at once, in phase
+in mdj_dip_shrunk
+- d->loop_last=past<0?mdj_loop_beat_end(d,old_out):old_out;
++ d->loop_last=0;
+
+== A2_oldend jumpwait_test 9
+the music plays to the old loop's end, not to the end of the beat
+in mdj_loop_beat_end
+- return end<old_out?(uint32_t)end:old_out;
++ return old_out;
+
+== A3_near jumpwait_test 9
+a beat's end too near for the edge taken all the same
+in mdj_loop_beat_end
+- const int64_t from=d->clk.pos+((int64_t)MDJ_DIP_N(d->rate)<<32);
++ const int64_t from=d->clk.pos;
+
+== A4_inside jumpwait_test 9
+the playhead inside the loop again, and the longer pass still runs
+in mdj_deck_render_raw
+- if(d->clk.pos<mdj_loop_turns_near(d))
++ if(0)
+
+== A5_wrap jumpwait_test 9
+every pass as long as the one that played its beat out
+in mdj_deck_render_raw
+- d->loop_ran=d->loop_from=d->loop_last;
+- d->loop_since=0;
+- d->loop_last=0;
++ d->loop_ran=d->loop_from=d->loop_last;
++ d->loop_since=0;
+
+== A6_left jumpwait_test 11
+a loop left while its beat plays out leaves its end behind
+in mdj_loop_exit
+- d->loop_last=0;
+
+== A7_doubled jumpwait_test 9
+halved twice and doubled: the beat that runs is cut off
+in mdj_loop_resize
+- const uint32_t was=mdj_loop_end(d);
++ const uint32_t was=d->loop_out;
+
+== A8_parts jumpwait_test 9
+a loop of a beat or less jumps at once, in phase
+in mdj_loop_beat_end
+- if(!d->quantize||d->clk.pos<((int64_t)d->loop_out<<32))
++ if(!d->quantize||d->clk.pos<((int64_t)d->loop_out<<32)||d->loop_out-d->loop_in<d->rate*3/10)
+
+== A9_own jumpwait_test 9
+a halving taken for the DJ's own timing: SYNC would let the beat be for good
+in mdj_dip_shrunk
+- if(!d->loop_last)
++ mdj_deck_own_timing(d);
++ if(!d->loop_last)
+
+== A10_button jumpwait_test 9
+an AUTO LOOP button in a running loop: a new loop where the music is
+in mdj_auto_loop_key
+- if(!mdj_deck_loops(d))
+- return mdj_auto_loop(d,beats);
++ return mdj_auto_loop(d,beats);
+
+== A11_bigger jumpwait_test 9
+... of a bigger size, or the same: a new loop then
+in mdj_auto_loop_key
+- if(!mdj_deck_loops(d))
++ if(!mdj_deck_loops(d)||mdj_beats_len(mdj_beatlen_at(d,d->loop_in),beats)>=(int64_t)d->loop_out-d->loop_in)
+
+== A18_playson jumpwait_test 9
+... QUANTIZE off: the music plays on to the new end, where a CDJ goes back to the loop's start at once
+in mdj_loop_resize
+- if(!(d->quantize&&d->grid.n)&&mdj_loop_plays(d))
+- mdj_loop_jump(d,mdj_loop_land(d),was);
+
+== A19_nogrid jumpwait_test 9
+... only with QUANTIZE off, not without a beat grid
+in mdj_loop_resize
+- if(!(d->quantize&&d->grid.n)&&mdj_loop_plays(d))
++ if(!d->quantize&&mdj_loop_plays(d))
+
+== A21_from jumpwait_test 12
+... KEYLOCK on: what is still heard of the music before that is taken for the loop's end, and the screen shows it there
+in mdj_deck_render_raw
+- d->loop_from=mdj_pos(d);
+
+== A20_always jumpwait_test 9
+... with QUANTIZE on too
+in mdj_loop_resize
+- if(!(d->quantize&&d->grid.n)&&mdj_loop_plays(d))
++ if(mdj_loop_plays(d))
+
+== A12_roll deck_check waits
+LOOP ROLL in a longer loop goes to that loop's start
+in act_loop_roll
+- mdj_auto_loop(d,q>=4?q/4:-(4/q));
++ mdj_auto_loop_key(d,q>=4?q/4:-(4/q));
+
+== A13_before jumpwait_test 12
+KEYLOCK on, a loop just turned round after the beat it played out: the ear, still in the music before the loop, is taken to be in a pass of it
+in mdj_loop_before
+- return back>since?d->loop_from-(back-since):d->loop_out-1-(back-1)%len;
++ return d->loop_out-1-(back-1)%len;
+
+== A14_since jumpwait_test 12
+... or in no pass of it, however often it has turned round
+in mdj_deck_render_raw
+- else if(d->loop_since<UINT8_MAX)
+- d->loop_since++;
+
+== A15_resized jumpwait_test 12
+... a loop made shorter or longer: the pass before it taken for one as long as it is now
+in mdj_loop_ends
+- else if(d->loop_since)
+- d->loop_from=d->loop_out;
+
+== A16_restart jumpwait_test 12
+... a loop put before the playhead again: it is played into, and the ear taken for being at the end of an earlier pass
+in mdj_stretch_restart
+- d->loop_from=d->loop_began=d->loop_in;
+- d->loop_since=0;
+
+== A17_atend jumpwait_test 12
+... the clock at the loop's end, not turned round yet
+in mdj_deck_shown_pos
+- if(mdj_deck_loops(d)&&out>in&&pos>=began&&pos<=mdj_loop_end(d)){
++ if(mdj_deck_loops(d)&&out>in&&pos>=began&&pos<out){
+
+== P1_pin jumpwait_test 10
+what the window holds of the target is dropped while the music plays on
+in mdj_pcm_next_inline
+- if(from<p->pin)
+- p->pin=from;
+
+== P2_unasked jumpwait_test 10
+the decoder is not asked for a loop far back
+in mdj_pcm_next_inline
+- p->next=to;
+
+== P3_unhurried farjump_test -
+... and does not hurry
+in mdj_pcm_next_inline
+- p->hurry=have<whole;
+
+== P4_whole farjump_test -
+all of it in one step: there too late for many
+in no function
+- #define MDJ_PCM_NEXTPIECE (4*1152)
++ #define MDJ_PCM_NEXTPIECE (200*1152)
+
+== P5_slot jumpwait_test 10
+in the slot that SLIP's return needs
+in no function
+- #define MDJ_PCM_NEXT_SLOT (MDJ_PCM_NCUE-1)
++ #define MDJ_PCM_NEXT_SLOT MDJ_PCM_SHADOW_SLOT
+
+== P6_kept jumpwait_test 10
+its memory not given back
+in mdj_pcm_fill_step
+- if(!p->next)
+- mdj_pcm_next_over(p);
++ if(!p->next){
++ }
+
+== P10_inuse jumpwait_test 10
+... or given back while the audio thread may be reading it
+in mdj_pcm_next_over
+- if(!c->buf||(p->rt&&MDJ_LOAD(*p->rt)!=1)||!mdj_pcm_plays_window(p))
++ if(!c->buf||!mdj_pcm_plays_window(p))
+
+== P7_ready jumpwait_test 10
+the jump comes in its beat though its sound is not there
+in mdj_jump_render
+- if(mdj_jump_put_off(d,n-done,in))
+- in=mdj_jump_in(d,&pace);
+
+== P8_forever jumpwait_test 10
+put off for as long as the sound is not there: the stick gone, it never comes
+in mdj_jump_put_off
+- if(in>=n+MDJ_SEAM||d->jump.down||d->jump.hand||d->jump.put_off>=3<<(d->quantize_beat&3)||!d->jump.sound)
++ if(in>=n+MDJ_SEAM||d->jump.down||d->jump.hand||!d->jump.sound)
+
+== P9_thrice jumpwait_test 10
+put off three times, not for three beats: with parts of a beat that is over before the sound is there
+in mdj_jump_put_off
+- if(in>=n+MDJ_SEAM||d->jump.down||d->jump.hand||d->jump.put_off>=3<<(d->quantize_beat&3)||!d->jump.sound)
++ if(in>=n+MDJ_SEAM||d->jump.down||d->jump.hand||d->jump.put_off>=3||!d->jump.sound)
+
+== P11_same jumpwait_test 10
+put off to the place that was just missed: the heard place is a few frames off the count
+in mdj_jump_put_off
+- const int64_t clear_of_it=(int64_t)MDJ_SEAM<<32;
++ const int64_t clear_of_it=(int64_t)1<<32;
+
+== P12_wayback jumpwait_test 10
+the sound of the place SLIP goes back to is not asked for: a gap
+in mdj_jump_sound
+- if(d->jump.what==MDJ_JUMP_SLIP)
+- from=((d->slip_pos+d->jump.left-mdj_stretch_held_lag(d))>>32)-mdj_slip_lead(d);
++ if(d->jump.what==MDJ_JUMP_SLIP)
++ from=d->jump.to;
+
+== P13_lands jumpwait_test 10
+... or, put off, for the place it would have landed on before
+in mdj_jump_put_off
+- mdj_jump_sound(d);
+
+== P14_first jumpwait_test 10
+a loop from the track's first frame: its sound is not asked for
+in mdj_jump_sound
+- d->jump.sound=from>1?(uint32_t)from:1;
++ d->jump.sound=(uint32_t)from;
+
+== P15_toosoon jumpwait_test 10
+its memory given back as soon as the jump is made, though it is what plays: up to half a second of silence below the window
+in mdj_pcm_next_over
+- if(!c->buf||(p->rt&&MDJ_LOAD(*p->rt)!=1)||!mdj_pcm_plays_window(p))
++ if(!c->buf||(p->rt&&MDJ_LOAD(*p->rt)!=1))
+
+== P16_apart farjump_test -
+a jump that lands below the window: the window filled down to it, however far that is
+in mdj_pcm_fill_step
+- int under=w<=p->base&&p->base-w<=p->near&&p->len>0&&!mdj_pcm_apart(p,w);
++ int under=w<=p->base&&p->base-w<=p->near&&p->len>0;
+
+== P16_apartcue farjump_test -
+the same for a hot cue: only a jump's own sound and the slip shadow's count
+in mdj_pcm_apart
+- for(int i=0;i<MDJ_PCM_NCUE;i++){
++ for(int i=MDJ_PCM_SHADOW_SLOT;i<MDJ_PCM_NCUE;i++){
+
+== P17_seesaw farjump_test -
+a piece of it fetched only while the playhead has its full margin: two seeks for each
+in mdj_pcm_fill_step
+- if(ahead_now>=(mdj_pcm_next_begun(p)?p->near/2:p->near)||!fwd_ok){
++ if(ahead_now>=p->near||!fwd_ok){
+
+== P18_toolittle farjump_test -
+FLAC 24/192: a third of it is enough to begin with, and the window is not there in time
+in mdj_pcm_next_inline
+- const uint32_t enough=(p->mp3->rate>96000?whole/4*3:whole/3)+lead;
++ const uint32_t enough=whole/3+lead;
+
+== P19_beats farjump_test -
+BEAT JUMP's sound asked for from the place at the press, and the jump put off for a beat
+in mdj_jump_sound
+- from=mdj_beats_on(d,mdj_loop_turned(d,(mdj_deck_heard_fx(d)+d->jump.left)>>32),d->jump.beats);
++ from=mdj_beats_on(d,d->jump.to,d->jump.beats);
+
+== P20_turned jumpwait_test 10
+... or from behind the loop that turns round on that beat
+in mdj_loop_turned
+- return mdj_deck_loops(d)&&len>0&&at>=end?d->loop_in+(at-end)%len:at;
++ return at;
+
+== P21_background jumpwait_test 10
+KEYLOCK on: the sound kept for SLIP's way back begins at the background, not where the deck lands, a little before that: a hole when it has just been renewed
+in mdj_deck_render_raw
+- const int64_t back=(d->slip_pos-mdj_stretch_held_lag(d))>>32;
++ const int64_t back=d->slip_pos>>32;
+
+== R1_period jumprace_test -
+the output clock takes a period with a jump in it for one piece: a beat in it is sent at the wrong time
+in app_oc_period
+- if(d->jump.at<n)
+- return app_oc_jumped(d,h0,n,pc);
+
+== R2_depth jumprace_test -
+the deck does not learn how deep the buffer is
+in app_au_deck_frames
+- d->lead=(unsigned)periods*n+n/2;
+
+== R3_landed jumprace_test -
+the output clock takes SLIP's way back and BEAT JUMP for landed on the beat they were timed for
+in app_oc_jumped
+- pc[1].h0=d->jump.landed;
++ pc[1].h0=d->jump.to+d->jump.on;
+
+== R4_drawn deck_check waits
+the screen says RELOOP until the loop runs
+in app_deck_snap
+- if(mdj_reloop_waits(d))
+- s->loop_active=1;
+
+== R5_status jumprace_test -
+the status for other players says that no loop runs until the jump
+in app_pl_status_fill
+- st->play_state=!ht?0:d->clk.ended||mdj_deck_at_end(d)?0x11:moving?(d->cue_held?7:d->scan?MDJ_PL_SEARCHING:mdj_loop_runs(d)?MDJ_PL_LOOPING:MDJ_PL_PLAYING):(mdj_pos(d)==d->cue?6:5);
++ st->play_state=!ht?0:d->clk.ended||mdj_deck_at_end(d)?0x11:moving?(d->cue_held?7:d->scan?MDJ_PL_SEARCHING:d->loop_active?MDJ_PL_LOOPING:MDJ_PL_PLAYING):(mdj_pos(d)==d->cue?6:5);
+
+== R6_folded deck_check waits
+the first beat we send after a jump into a loop is the loop's second: the music before it taken for the loop's
+in app_pl_next_beat
+- if(lp&&k==ns-1&&p>=le)
++ if(lp&&p>=le)
+
+== R7_number deck_check waits
+the beat we send as a halved loop begins has the wrong number: the beat that is played out taken for the loop's
+in app_pl_next_beat
+- const uint32_t le=mdj_loop_end_heard(d,sg[ns-1].pos);
++ const uint32_t le=d->loop_out;
+
+== R8_queued deck_check waits
+... from the moment on that the clock has turned round, though the queue still holds that beat
+in mdj_deck_render_raw
+- d->loop_ran=d->loop_from=d->loop_last;
++ d->loop_from=d->loop_last;
+
+== R9_nobutton deck_check waits
+AUTO LOOP's button does not know the loop it made shorter: not lit, and pressed again it does not end it
+in mdj_auto_loop_key
+- d->auto_in=d->loop_in;
+
+== R10_whoseloop deck_check waits
+... nor the one it set
+in mdj_auto_loop
+- d->auto_in=in;
+
+== M1_again syncdeck_test both
+SYNC pressed while a hot cue waits: the skip, and the hot cue never comes, for it is not timed anew
+in mdj_deck_skip
+- mdj_jump_again(d);
+
+== M2_quiet syncdeck_test both
+a hot cue on a deck that keeps silent until it is aimed waits for a beat, as if the music ran
+in mdj_deck_runs_on
+- return d->clk.playing&&!d->quiet&&!d->ramp_dir&&!d->cue_held&&!d->slip_paused&&!d->scan&&!mdj_deck_held(d);
++ return d->clk.playing&&!d->ramp_dir&&!d->cue_held&&!d->slip_paused&&!d->scan&&!mdj_deck_held(d);
+
+== M3_aim syncdeck_test start
+RELOOP starts a deck in SYNC wherever the beat is
+in app_reloop_press
+- if(stood)
+- app_key_started(d,MDJ_QUIET_AIM_LOOP);
+
+== M4_beside syncdeck_test both
+a hot cue that kept the beat is taken for the DJ's own timing: the deck leaves BEAT SYNC
+in mdj_jump_make
+- d->jump_kept_beat=1;
+
+== M5_early syncdeck_test both
+a loop halved in SYNC jumps at once, beside the master's beat
+in mdj_dip_shrunk
+- d->loop_last=past<0?mdj_loop_beat_end(d,old_out):old_out;
++ d->loop_last=0;
+
+== T1_ramp calldip_test -
+a stop leaves the ramp of PLAY or PAUSE on the deck: the next hot cue slows down with it and dies
+in mdj_deck_stop
+- mdj_ramp_end(d);
+
+== T2_spin calldip_test -
+... or the platter's spin: PLAY right after it is taken for PAUSE
+in mdj_deck_stop
+- if(d->coast)
+- mdj_plat_quit(d,0);
+
+== T3_silence deckplay_test -
+... or the silence until the deck is aimed, which only a deck that plays has
+in mdj_deck_stop
+- mdj_quiet_none(d);
+
+== T4_stutters deckskip_test quiet
+VINYL off in SLIP PAUSE, or while the deck waits for the beat: it stutters aloud until then, and starts late
+in mdj_quiet_wait
+- mdj_deck_stop(d,MDJ_STANDS_ON_CUE);
++ mdj_deck_stop(d,MDJ_STANDS_HERE);
++ if(!d->vinyl)
++ d->stut_cue=1;
+
+== T5_slippause calldip_test -
+... in SLIP PAUSE alone, when a hot cue is let go while it brakes, as up to release A64
+in mdj_deck_stop
+- mdj_ramp_end(d);
++ if(!d->slip_paused||d->ramp_dir>=0)
++ mdj_ramp_end(d);
+
+== T6_before transport_test -
+SEARCH back or REV at the track's start: for one block the deck is before it, and AUTO LOOP gets no in-point there
+in mdj_frame_at
+- return place<(int64_t)1<<32?1:(uint32_t)(place>>32);
++ return(uint32_t)(place>>32);
+
+== T7_buzz transport_test -
+held at the track's start by SEARCH back, REV or a hand: one frame of the track in each block, a buzz
+in mdj_held_at_start
+- return d->clk.rate_q32<0&&d->clk.pos<=(int64_t)1<<32&&!turns;
++ return 0;
+
+== T8_startloop transport_test -
+... and a loop that begins at the track's start does not turn round there: the deck stands in it, silent
+in mdj_held_at_start
+- return d->clk.rate_q32<0&&d->clk.pos<=(int64_t)1<<32&&!turns;
++ return d->clk.rate_q32<0&&d->clk.pos<=(int64_t)1<<32;
+
+== T9_loopsend deck_test -
+MASTER TEMPO off, a hand or PAUSE just after the music has run into a loop: the deck goes on at the loop's end, up to a loop's length on
+in mdj_loop_land_heard
+- if(d->reverse||to>=out)
+- return mdj_loop_fold(to,in,out-in);
++ return mdj_loop_fold(to,in,out-in);
+
+== T10_skipsin deck_test -
+... or it skips what is left before the loop
+in mdj_loop_land_heard
+- d->loop_pend=d->loop_in;
+
+== T11_cutshort deck_test -
+... or what is left of the longer pass that a halved loop still plays out
+in mdj_loop_land_heard
+- d->loop_last=d->loop_ran;
+
+== T12_resting jumpwait_test 6
+a hand that rests on the platter without a count is no slip: with a STOP TIME the track is late by as long as it rests
+in mdj_jog
+- mdj_jump_drop(d);
+- if(!d->from_end)
+- mdj_slip_begins(d);
++ mdj_jump_drop(d);
+in mdj_jog
+- if(!d->from_end)
+- mdj_slip_begins(d);
+- if(d->tb){
++ if(delta)
++ mdj_slip_begins(d);
++ if(d->tb){
+
+== T13_stillspins jumpwait_test 6
+out of a loop just after a hand in it: the track comes back in the deck's spin-up, and is late for good
+in mdj_slip_exit
+- if(d->ramp_dir>0)
+- mdj_ramp_end(d);
+
+== T14_stillslips transport_test -
+a slip outlives the deck: after CUE, or a pause in CDJ mode, the next loop brings the music to the line that ran before
+in mdj_deck_stop
+- if(!d->slip_paused)
+- mdj_slip_over(d);
+
+== T15_cuepause transport_test -
+CUE in a slip pause: PLAY does not play from the CUE point, but on where the track would be
+in mdj_cue_press
+- mdj_slip_over(d);
+
+== T16_undone transport_test -
+TRACK SEARCH back in a slip: the next way back undoes it
+in mdj_deck_search
+- mdj_slip_over(d);
+
+== T17_farahead transport_test -
+LOOP OUT for a loop that begins far ahead makes one of a beat there, that nobody comes to, and a slip that nothing ends
+in mdj_loop_out
+- if((int64_t)d->loop_in-pos>bl||(!d->clk.playing&&d->clk.pos>=mdj_clock_end(&d->clk)))
++ if(!d->clk.playing&&d->clk.pos>=mdj_clock_end(&d->clk))
+
+== T18_unheld deckplay_test -
+what held a slip is gone, a loop that was left far behind or VINYL mode under a hand, and it goes on for ever
+in mdj_deck_render_part
+- if(d->slipping&&!mdj_slip_held(d))
+- mdj_slip_over(d);
+
+== T19_waitslip deckskip_test quiet
+a slip that PLAY begins ends as the deck waits for the beat: out of the loop the deck stays where the loop has it
+in mdj_quiet_wait
+- d->slipping=1;
+
+== T20_endstops transport_test -
+a hot cue held in SLIP to the track's end: silence, the deck stands, and the next track comes
+in mdj_deck_render_raw
+- if(was_playing&&d->clk.ended&&!had_ended&&mdj_slip_from_the_end(d,done+got)){
++ if(0){
+
+== T21_endsounds slipkeys_test stand
+SLIP PAUSE brakes, and comes to the track's end: the track sounds from there on
+in mdj_slip_from_the_end
+- if(d->slip_paused)
+- return 0;
+
+== T22_loopin transport_test -
+LOOP IN in a slip loop ends that, as until release A65: the music goes on beside the track, and the slip nowhere
+in mdj_loop_in
+- if(mdj_jump_asked(d)||mdj_adjust_key(d,MDJ_ADJUST_IN))
++ if(mdj_jump_asked(d))
+
+== T23_letsgo deckplay_test -
+the track ends, or the stick runs dry, while CUE is held: the stop lets go of it, and CUE let go does not go back to its point
+in mdj_deck_stop
+- d->clk.playing=0;
++ d->clk.playing=0;
++ d->cue_held=0;
+
+== T24_heldstill jumpwait_test 12
+KEYLOCK on, a loop's jump: the time that holds a frame and is silent is none for the track: what is heard then is said to be 87 frames off
+in mdj_deck_render_raw
+- d->went+=(int64_t)k*d->clk.rate_q32;
+
+== T25_slipsway jumpwait_test 6
+KEYLOCK on, SLIP: what the clock went in front of the track, backwards or in a start, is taken for the track's own way: it comes back beside its place
+in mdj_deck_render_stretch
+- const int64_t went[MDJ_WAYS]={clock,d->slipping?mdj_slip_rate(d):clock,ramps&&!z?at_tempo:clock};
++ const int64_t went[MDJ_WAYS]={clock,clock,ramps&&!z?at_tempo:clock};
+
+== T26_nostart jumpwait_test 6
+... and before the slip the track is said to have been at the tempo, though it was spinning up
+in mdj_deck_render_stretch
+- const int64_t went[MDJ_WAYS]={clock,d->slipping?mdj_slip_rate(d):clock,ramps&&!z?at_tempo:clock};
++ const int64_t went[MDJ_WAYS]={clock,at_tempo,ramps&&!z?at_tempo:clock};
+
+== T27_straighton jumpwait_test 10
+a hot cue out of a loop that runs on, put off: to where it would be right if the loop did not turn round
+in mdj_jump_after
+- if(m.ahead<pass)
+- return m.ahead;
++ if(1)
++ return m.ahead;
+
+== T28_thispass jumpwait_test 10
+... or reckoned from the pass that is heard now, and not from the one in which the jump would have been
+in mdj_jump_after
+- if(turned>=0)
+- place=in+turned%len;
+
+== T29_early jumpwait_test 5
+a hot cue some ms before its beat, out of a loop of half a beat: the loop is left, and the cue comes half a beat later
+in mdj_jump_in_loop
+- const int64_t after=m.past<=early?-m.past:m.ahead;
++ const int64_t after=m.ahead;
+
+== T30_firstblock deckskip_test active
+a hot cue just before an ACTIVE LOOP: the first block after it does not count, 95 ms of the track with MASTER TEMPO, and the loop is passed over
+in mdj_active_loop_check
+- if(p_after>=p_before&&!d->loop_active&&d->clk.playing&&d->clk.rate_q32>0&&!mdj_deck_held(d)&&!d->reverse)
++ if(!put&&p_after>=p_before&&!d->loop_active&&d->clk.playing&&d->clk.rate_q32>0&&!mdj_deck_held(d)&&!d->reverse)
+
+== T31_onthestart deckskip_test active
+... or exactly on its start: that is behind the deck already
+in mdj_active_loop_check
+- const uint32_t from=put?p_before-1:p_before>d->al_from?p_before:d->al_from;
++ const uint32_t from=p_before>d->al_from?p_before:d->al_from;
+
+== T32_itstood deckskip_test active
+PLAY from an ACTIVE LOOP's start: a deck that stood there is taken for one that has come by
+in mdj_active_loop_check
+- if(d->clk.playing)
+- d->al_jump_gen=d->jump_gen;
++ d->al_jump_gen=d->jump_gen;
+
+== T33_leftthere deckskip_test active
+the DJ leaves an ACTIVE LOOP while the deck stands on its start: with PLAY it begins again
+in mdj_loop_exit
+- d->al_jump_gen=d->jump_gen;
+- d->al_from=mdj_pos(d);
+
+== T34_behind jumpwait_test 6
+KEYLOCK on, a slip right behind another one, or behind BEAT JUMP: the track runs on from where it was before that, up to 82 ms ahead, or 8 beats back
+in mdj_slip_begins
+- d->slip_pos=d->clk.pos;
+
+== T35_halfpush jumpwait_test 6
+SLIP PAUSE with a STOP TIME, KEYLOCK on: the brake ends in the middle of what the stretcher asked for, and the shadow counts the rest twice: up to 61 ms ahead
+in mdj_deck_render_stretch
+- if(got<(uint32_t)need&&d->slipping)
+- d->slip_pos-=mdj_slip_rate(d)*(need-(int)got);
+
+== T36_silentrest jumpwait_test 12
+... or that rest is taken for silence: SEARCH, held as PAUSE brakes, has a hole of up to 95 ms where the brake ends
+in mdj_deck_render_stretch
+- if(z){
+- memset(d->kl_src,0,(size_t)need*4);
+- got=(uint32_t)need;
+- }
++ memset(d->kl_src+(size_t)got*2,0,((size_t)need-got)*4);
++ got=(uint32_t)need;
+
+== T37_underhand jumpwait_test 6
+EXIT, or a hot cue's button up, under a hand on the platter: the slip is over until the hand is read again, and the track a block late
+in mdj_slip_back
+- if(mdj_deck_held(d)||d->reverse)
+- mdj_slip_begins(d);
+
+== T38_slipon jumpwait_test 6
+SLIP comes on under a hand that rests on the platter: no slip until that moves, and with a STOP TIME the track is late by as long as it rests
+in mdj_jog
+- mdj_slip_begins(d);
+- if(d->tb){
++ if(d->tb){
+
+== I1_shiftjump rdmain_test -
+SHIFT and BEAT JUMP jumps as far as without SHIFT
+in act_deck_key
+- const int jump=BEATJUMP_BEATS[a->inp.rd.beatjump&7]*(shift?4:1);
++ const int jump=BEATJUMP_BEATS[a->inp.rd.beatjump&7];
+
+== I2_otherstrack rdmain_test -
+LOOP ROLL let go on another track than it was pressed on ends that one's loop
+in act_loop_roll_ends
+- if(a->dk.roll&&a->dk.roll_gen==a->dk.load_gen){
++ if(a->dk.roll){
+
+== I3_shiftmemory rdmain_test -
+SHIFT and MEMORY stores a memory cue instead of deleting it
+in act_deck_key
+- if(shift)
+- mdj_mem_delete(d);
+- else
+- mdj_mem_store(d);
++ mdj_mem_store(d);
+
+== I4_setting rdmain_test -
+BEAT JUMP goes by the main loop's setting and not by the reader's copy of it
+in act_deck_key
+- const int jump=BEATJUMP_BEATS[a->inp.rd.beatjump&7]*(shift?4:1);
++ const int jump=BEATJUMP_BEATS[a->cfg.set.beatjump&7]*(shift?4:1);
+
+== I5_playuntimed rdmain_test -
+PLAY is not timed: the latency probe misses it, and the other players hear of it up to 0.2 s later
+in app_key_is
+- return KEY_IS[key]&what;
++ return KEY_IS[key]&what&(key==K_PLAY?~KEY_TIMED:~0);
+
+== I6_shiftmenu rdmain_test -
+SHIFT and MENU counts as the browser's: rekordbox's settings are not read once more
+in app_key_browser
+- return app_key_is(key,KEY_LISTS)&&!(key==K_MENU&&shift);
++ return app_key_is(key,KEY_LISTS);
+
+== X1_depth aurules_test -
+the deck does not learn that the buffer is another one: what SYNC and QUANTIZE put on the beat is a period off
+in audio_thread
+- period.told=MDJ_NOT_TOLD;
+
+== X2_reopened aurules_test -
+the output clock keeps its history over an opening of the card
+in audio_thread
+- app_au_queue_gone(a,&period,out.periods);
+
+== X3_underrun aurules_test -
+... and over an underrun
+in app_au_period_written
+- if(g_alsa.xruns!=p->xruns)
+- app_au_queue_gone(a,p,periods);
+
+== X4_unmuted aurules_test -
+the outputs are not muted before the card is opened again
+in app_au_reopen
+- if(a->ui.have_out)
+- mdj_out_ext_mute(&a->ui.out,1);
+
+== X5_rewound aurules_test -
+the output clock is not told what a jump has taken back
+in audio_thread
+- mdj_oc_rewound(&a->au.oc,back);
+
+== X6_mirror aurules_test -
+the digital output gives nothing back at a jump
+in app_au_take_back
+- mdj_mirror_rewind(&g_mirror,back);
+
+== X7_softjump aurules_test -
+a jump that was timed for the queue as it is takes it back
+in app_au_deck_frames
+- p->may_rewind=jumped&&!d->jump_soft;
++ p->may_rewind=jumped;
+
+== X8_secondpiece aurules_test -
+the output clock is not told of the second part of a period with a jump in it
+in app_au_deck_frames
+- p->npiece=app_oc_period(d,heard,n,jumped,p->piece);
++ app_oc_period(d,heard,n,jumped,p->piece);
++ p->npiece=1;
+
+== X9_refused aurules_test -
+a buffer that the card has refused is asked for again with every period
+in app_au_reopen
+- if(o->periods!=want)
+- MDJ_STORE(a->au.au_periods_want,0);
+
+== X10_unrepaired aurules_test -
+the DAC is not repaired after an opening
+in app_au_reopen
+- if(a->ui.have_out)
+- mdj_out_dac_fix(&a->ui.out);
+
+== X11_spins aurules_test -
+after two writes that took nothing the thread does not sleep
+in app_au_wrote
+- if(o->idle>=2)
+- usleep(2000);
+
+== X12_mainloop aurules_test -
+the main loop is told a buffer that is half a period too small
+in app_au_depth
+- MDJ_STORE(a->au.au_lat_frames,(uint32_t)o->periods*g_alsa.period+g_alsa.period/2);
++ MDJ_STORE(a->au.au_lat_frames,(uint32_t)o->periods*g_alsa.period);
+
+== X13_stilllost aurules_test -
+the sound is back, and the main loop goes on saying that there is none
+in app_au_found
+- MDJ_STORE(a->au.au_lost,0);
+
+== X14_silentback aurules_test -
+a hot cue held in SLIP lets go in front of a period, and the output clock is not told where
+in mdj_pad_lets_go
+- mdj_jump_back_in(d,MDJ_JUMP_SLIP,left);
++ mdj_slip_back(d);
+
+== Y1_rampgoeson slipkeys_test ramp
+a hot cue while PLAY spins the deck up goes on spinning up; while PAUSE brakes, it comes to a stand in the cue
+in mdj_hot_go
+- mdj_ramp_end(d);
+
+== Y2_startpause slipkeys_test pause
+SLIP, PAUSE while PLAY spins the deck up is a plain pause: PLAY goes on from where it stopped
+in mdj_play_pause
+- if(d->ramp_dir<0){
+- mdj_slip_pause(d);
++ if(d->ramp_dir<0){
+
+== Y3_spinpause slipkeys_test pause
+SLIP, PAUSE while the platter still spins after a hand is a plain pause
+in mdj_play_pause
+- if(d->coast){
+- mdj_slip_pause(d);
++ if(d->coast){
+
+== Y4_handkeeps slipkeys_test mode
+SLIP, VINYL switched off under a hand: the deck plays on from where the hand held it, and never comes back
+in mdj_vinyl_set
+- if(mdj_deck_held(d))
++ if(d->coast)
+
+== Y5_modepause slipkeys_test mode
+VINYL switched off in a slip pause leaves the slip: PLAY goes on where the music would have been
+in mdj_vinyl_set
+- if(d->slip_paused)
+- mdj_slip_over(d);
+
+== Y6_handends slipkeys_test scratch
+SLIP, a hot cue held and scratched: as the hand goes the track is back, with the finger still on the button
+in mdj_plat_quit
+- if(slip&&d->slip&&d->slipping&&!d->loop_active&&!d->slip_paused&&!d->slip_pad)
++ if(slip&&d->slip&&d->slipping&&!d->loop_active&&!d->slip_paused)
+
+== Y7_padisnoplay slipkeys_test stand
+SLIP, a hot cue on a deck that stands: no slip, the music plays on from the cue
+in mdj_hot_go
+- d->clk.playing=1;
+- d->slip_paused=0;
++ if(stood)
++ pad=MDJ_PAD_UP;
++ d->clk.playing=1;
++ d->slip_paused=0;
+
+== Y8_silentagain slipkeys_test stand
+a hot cue in a slip pause: after the button it is silent again
+in mdj_hot_go
+- d->slip_paused=0;
+
+== Y9_ownplace slipkeys_test stand
+SLIP, a hot cue on a deck that stands in SYNC: the track behind it sets out from the cue's place
+in mdj_slip_sets_out
+- if(!d->slip_pad){
++ if(1){
+
+== Y10_waitlosespad slipkeys_test stand
+... and while the deck waits for the master's beat the slip has gone: the button's let-go does nothing
+in mdj_quiet_wait
+- d->slip_pos=shadow;
+- d->slip_pad=pad;
+
+== Y11_fourbeats slipkeys_test held
+a hot cue held in SLIP plays four beats at any tempo
+in mdj_pad_beats
+- return fit<1?1:fit<MDJ_PAD_BEATS?fit:MDJ_PAD_BEATS;
++ return MDJ_PAD_BEATS;
+
+== Y12_nobeats slipkeys_test held
+... or as many as fit into 2 s, four or more
+in mdj_pad_beats
+- return fit<1?1:fit<MDJ_PAD_BEATS?fit:MDJ_PAD_BEATS;
++ return fit<1?1:fit;
+
+== Y13_nextblock slipkeys_test held
+... and it lets go with a block of sound, not at its frame
+in mdj_pad_lets_go
+- mdj_jump_back_in(d,MDJ_JUMP_SLIP,left);
++ mdj_slip_exit(d);
+
+== Y14_hotloops slipkeys_test held
+a hot loop loops in SLIP
+in mdj_hot_go
+- if(d->hot_out[n]!=MDJ_NOCUE&&!d->slipping){
++ if(d->hot_out[n]!=MDJ_NOCUE){
+
+== Y15_oldfinger slipkeys_test held
+the button of a cue that was over by itself still ends what is there by then
+in mdj_hot_release
+- if(!d->slip||(d->slip_pad!=n+1&&!waits))
++ if(!d->slip)
+
+== Y16_turnsatonce slipkeys_test turn
+REV with QUANTIZE on turns the deck at once
+in mdj_reverse
+- if(!mdj_jump_ask_beat(d,mdj_rev_slips(d)?MDJ_JUMP_SLIP:MDJ_JUMP_TURN))
+- mdj_turn(d);
++ mdj_turn(d);
+
+== Y17_latebeside slipkeys_test turn
+REV pressed just past a mark: the deck turns there, and its beat falls beside the master's by twice as much
+in mdj_turn_on_mark
+- const int64_t first=(int64_t)1<<32,turned=here-2*mdj_deck_way(d)*past;
++ const int64_t first=(int64_t)1<<32,turned=here;
+
+== Y18_wrongmark slipkeys_test turn
+REV off: the mark behind the music is taken for the next one
+in mdj_deck_meets
+- if(way<0&&m->ahead){
++ if(0){
+
+== Y19_neverturned slipkeys_test turn
+REV that waits for its mark is forgotten when another key takes the deck elsewhere
+in mdj_turn_due
+- if(d->reverse!=d->rev_asked&&d->jump.what==MDJ_JUMP_NONE)
+- mdj_turn(d);
+
+== Y20_heldforgood slipkeys_test turn
+KEYLOCK on, REV held at the track's start and switched off there: the deck never plays again, for the music does not come to its mark
+in mdj_jump_measure
+- const int stands=clock+2>=d->clk.src_frames||(d->reverse&&clock<=1);
++ const int stands=clock+2>=d->clk.src_frames;
+
+== Y21_turnedline slipkeys_test turn
+SLIP, REV pressed just past a mark: the track behind it is turned back as well
+in mdj_turn_on_mark
+- d->clk.pos=here;
++ d->clk.pos=turned;
+
+== Y22_wronglymeasured slipkeys_test turn
+KEYLOCK on, REV off: the music that goes backwards is held against the count as if it went forwards
+in mdj_deck_gone
+- return mdj_deck_way(d)*(d->went-mdj_deck_stretch_lag(d));
++ return d->went-mdj_deck_stretch_lag(d);
+
+== Y23_straightforwards slipkeys_test turn
+KEYLOCK on, REV off: the last frames before the turn go straight on forwards, though the music goes backwards
+in mdj_jump_render
+- const int64_t on=mdj_deck_way(d)*(part*pace);
++ const int64_t on=part*pace;
+
+== Y24_forever slipkeys_test rev
+SLIP: REV goes on until its key is pressed
+in mdj_deck_render
+- if(d->reverse&&d->slipping)
+- mdj_rev_lets_go(d,n);
+
+== Y25_nextbeat slipkeys_test rev
+... or for one beat more than on a CDJ
+in mdj_rev_counts
+- const int64_t lasts=MDJ_REV_BEATS*(int64_t)mdj_beatlen_at(d,mdj_frame_at(line));
++ const int64_t lasts=(MDJ_REV_BEATS+1)*(int64_t)mdj_beatlen_at(d,mdj_frame_at(line));
+
+== Y26_fromtheturn slipkeys_test rev
+... its eight beats begin with a late press, not with the mark that the press was for
+in mdj_turn_on_mark
+- if(d->reverse&&d->slipping)
+- mdj_rev_counts(d,d->slip_pos-past);
+
+== Y27_withablock slipkeys_test rev
+... it is over with a block of sound, not at its frame
+in mdj_rev_lets_go
+- if(mdj_deck_runs_on(d))
+- mdj_jump_back_in(d,mdj_rev_slips(d)?MDJ_JUMP_SLIP:MDJ_JUMP_TURN,left>0?left:0);
+
+== Y28_itsloop slipkeys_test rev
+... and so in a loop alone: for the way back is asked, and there is none out of a loop
+in mdj_rev_lets_go
+- mdj_jump_back_in(d,mdj_rev_slips(d)?MDJ_JUMP_SLIP:MDJ_JUMP_TURN,left>0?left:0);
++ mdj_jump_back_in(d,MDJ_JUMP_SLIP,left>0?left:0);
+
+== Y29_notanew slipkeys_test rev
+... pressed again after that, it is over at once
+in mdj_turn
+- d->rev_end=MDJ_NOWHERE;
+
+== Y30_noline slipkeys_test rev
+... after a slip pause, a hot cue or a loop in it the deck plays backwards without a track behind it
+in mdj_slip_back
+- if(mdj_deck_held(d)||d->reverse)
++ if(mdj_deck_held(d))
+
+== Y31_underasearch slipkeys_test rev
+... and SEARCH, held at its end, goes the other way from one moment to the next
+in mdj_rev_lets_go
+- if(!d->rev_asked||mdj_deck_held(d)||d->scan||left>(int64_t)(n+MDJ_SEAM)*mdj_deck_pace(d))
++ if(!d->rev_asked||mdj_deck_held(d)||left>(int64_t)(n+MDJ_SEAM)*mdj_deck_pace(d))
+
+== Y59_backtwice slipkeys_test turn
+SLIP, a hot cue let go and REV before the track's beat has come: the deck goes backwards at once, and jumps to its track on that beat
+in mdj_reverse
+- mdj_slip_back_now(d);
+- d->rev_asked=on;
++ d->rev_asked=on;
++ mdj_slip_back_now(d);
+
+== Y60_besideit slipkeys_test turn
+SLIP, REV off in a loop, and EXIT before the turn: the deck goes forwards beside its track
+in mdj_turn_on_mark
+- if(!d->rev_asked&&mdj_rev_slips(d)){
++ if(0){
+
+== Y32_leverstays slipkeys_test rev
+SLIP, REV, a hand on the platter and off again: the deck goes on backwards, on its track
+in mdj_plat_quit
+- if(d->reverse&&d->slipping)
+- d->reverse=d->rev_asked=0;
+
+== Y33_without slipkeys_test rev
+... and with SLIP off a hand ends REV as well
+in mdj_plat_quit
+- if(d->reverse&&d->slipping)
++ if(d->reverse)
+
+== Y34_slowhand slipkeys_test leaves
+a hand that leaves the platter turning forwards, slower than the tempo: the deck spins up from there
+in mdj_vinyl_let_go
+- mdj_vinyl_start(d,moved&&dir>0?16*65536:mdj_plat_q16(w));
++ mdj_vinyl_start(d,mdj_plat_q16(w));
+
+== Y35_stillhand slipkeys_test leaves
+... and one that leaves it standing, or turning backwards: the deck is at its tempo at once
+in mdj_vinyl_let_go
+- mdj_vinyl_start(d,moved&&dir>0?16*65536:mdj_plat_q16(w));
++ mdj_vinyl_start(d,16*65536);
+
+== Y36_itsownpoint slipkeys_test cue
+the CUE point stays where it was when he makes a loop
+in mdj_loop_cues
+- d->cue=d->loop_in;
+
+== Y37_inalone slipkeys_test cue
+... but for LOOP IN alone
+in mdj_loop_in
+- mdj_loop_cues(d);
+
+== Y38_byitself slipkeys_test cue
+... but for an active loop
+in mdj_active_loop_check
+- mdj_loop_cues(d);
+
+== Y39_leftbehind slipkeys_test cue
+BEAT JUMP moves the loop, and the CUE point stays where its start was
+in mdj_beat_jump_go
+- if(cued)
+- mdj_loop_cues(d);
+
+== Y40_hottoo slipkeys_test cue
+a hot loop moves the CUE point too
+in mdj_hot_go
+- mdj_loop_set(d,d->hot[n],d->hot_out[n]);
++ mdj_loop_set(d,d->hot[n],d->hot_out[n]);
++ mdj_loop_cues(d);
+
+== Y43_toofast slipkeys_test adjust
+... the jog moves the loop's end by 10 ms a degree
+in mdj_adjust_turns
+- mdj_adjust_counts(d,(int64_t)delta*MDJ_ADJUST_TURN);
++ mdj_adjust_counts(d,(int64_t)delta*2*MDJ_ADJUST_TURN);
+
+== Y44_nolimit slipkeys_test adjust
+... LOOP IN goes as far as LOOP OUT
+in mdj_adjust_moves
+- if(starts&&back>MDJ_ADJUST_IN_MOST)
+- back=MDJ_ADJUST_IN_MOST;
+- if(starts&&on>MDJ_ADJUST_IN_MOST)
+- on=MDJ_ADJUST_IN_MOST;
+
+== Y45_overshoots slipkeys_test adjust
+... beyond its limit the hand has to turn back as far before the start moves again
+in mdj_adjust_moves
+- d->adjust_steps=(int32_t)to;
++ d->adjust_steps+=steps;
+
+== Y46_scans slipkeys_test adjust
+... SEARCH goes through the track
+in mdj_search
+- if(mdj_adjusts(d)){
++ if(0){
+
+== Y47_scratches slipkeys_test adjust
+... and the hand scratches or nudges the music
+in mdj_jog
+- if(mdj_adjust_turns(d,delta,touched))
+- return;
+
+== Y48_nosound slipkeys_test sound
+... the end comes to lie behind the playhead: the deck goes back from there at its full level
+in mdj_adjust_end
+- if(out<was&&d->clk.pos>=mdj_loop_turns_near(d)&&d->clk.pos<((int64_t)was<<32))
+- d->loop_last=was;
+
+== Y49_inthefade slipkeys_test sound
+... it moves in the milliseconds in which the sound comes down to it
+in mdj_adjust_moves
+- if(!steps||(!d->reverse&&left<2*mdj_dip_len(d)&&left>-MDJ_SEAM))
++ if(!steps)
+
+== Y50_tooshort slipkeys_test adjust
+... down to a loop of a single step
+in mdj_adjust_moves
+- const int64_t rate=d->rate,from=d->adjust_from,least=MDJ_ADJUST_LEAST*rate/MDJ_SEARCH_STEP_DEN;
++ const int64_t rate=d->rate,from=d->adjust_from,least=rate/MDJ_SEARCH_STEP_DEN;
+
+== Y51_forgood slipkeys_test over
+... without a hand it lasts for good
+in mdj_adjust_waits
+- if(!mdj_adjusts(d)||d->adjust_idle>=MDJ_ADJUST_IDLE)
++ if(!mdj_adjusts(d))
+
+== Y52_resting slipkeys_test over
+... a hand that rests on the platter counts as none
+in mdj_adjust_turns
+- if(on&&(delta||touched))
++ if(on&&delta)
+
+== Y53_grabs slipkeys_test over
+... and as it is over the music stops under the hand that did it
+in mdj_adjust_turns
+- if(!on&&!d->adjust_hand)
++ if(!on)
+
+== Y54_pointstays slipkeys_test over
+... the CUE point stays where the loop's start was
+in mdj_adjust_over
+- if(d->adjusts==MDJ_ADJUST_IN&&d->cue==d->adjust_from)
+- mdj_loop_cues(d);
+
+== Y55_buttondark slipkeys_test over
+... and the AUTO LOOP button does not leave the loop any more
+in mdj_adjust_start
+- if(d->auto_in==d->loop_in)
+- d->auto_in=in;
+
+== Y56_stillheld slipkeys_test over
+... a hand that holds the music as the key is pressed goes on holding it
+in mdj_adjust_key
+- if(mdj_deck_held(d)){
++ if(0){
+
+== Y57_itsownpass jumpwait_test 12
+KEYLOCK on, the loop's start moved: the pass that runs counts as begun there, and the frame that is heard is taken for another
+in mdj_adjust_start
+- d->loop_in=in;
++ d->loop_in=in;
++ d->loop_began=in;
+
+== Y58_sizestays slipkeys_test over
+AUTO LOOP, LOOP 1/2X or 2X gives the loop another length, and its end stays in his hand
+in mdj_loop_set
+- mdj_adjust_over(d);
+
+== Y62_outlives slipkeys_test over
+... it outlives the deck, which has stopped by itself
+in mdj_deck_stop
+- mdj_adjust_over(d);
+
+== Y61_landsnot slipkeys_test mode
+VINYL switched on under a hand, KEYLOCK on: the track jumps on by what the stretcher holds, and in SLIP it is that much off at the end
+in mdj_vinyl_set
+- if(on&&!d->vinyl)
+- d->touched=0;
+
+== Y63_noend slipkeys_test short
+SLIP on a track of a frame or two, off a damaged file, and a start timed by BEAT SYNC: the render never comes back, and with it the player
+in mdj_slip_from_the_end
+- const int64_t track=line<first?first:line;
++ const int64_t track=line;
+
+== Y64_unasked slipkeys_test far
+the sound for the way back of a hot cue held in SLIP is asked for in its last block alone: one that lies a long way off ends a beat late
+in mdj_deck_render
+- if(d->slip_pad||d->pad_sound)
+- mdj_pad_fetches(d);
+
+== Y65_once slipkeys_test far
+... it is not asked for anew as a nudge moves the place: no sound, or a beat late
+in mdj_pad_fetches
+- if(!d->pad_sound||moved>lead/2||moved< -lead/2)
++ if(!d->pad_sound)
+
+== Y66_another slipkeys_test far
+... at the cue's end another place is asked for than the one that has been fetched
+in mdj_pad_lets_go
+- if(d->pad_sound)
+- d->jump.sound=d->pad_sound;
+
+== Y67_line slipkeys_test pause
+SLIP, a loop, PAUSE, PLAY: the music goes on where the track would have been, as elsewhere, and not where it stood
+in mdj_play_pause
+- if(!mdj_deck_loops(d))
+- mdj_slip_back(d);
++ if(1)
++ mdj_slip_back(d);
+
+== Y68_silence slipkeys_test pause
+... with KEYLOCK it goes on a tenth of a second late: the pause's silence comes first
+in mdj_play_pause
+- else if(!braking)
+- mdj_stretch_land(d);
+
+== Y70_taken slipkeys_test turn
+SLIP, a hot cue held, within a beat REV on, the button up, REV off: the cue's way back is dropped with REV's turn, and the music stays at the cue
+in mdj_reverse
+- if(d->slipping&&!mdj_slip_held(d)&&!mdj_jump_ask_beat(d,MDJ_JUMP_SLIP))
+- mdj_slip_back(d);
+
+== Y71_replaced slipkeys_test turn
+... its button up, another cue that waits in the place of its way back, and SEARCH, which ends that: the music stays at the first
+in mdj_search
+- if(d->slipping&&!mdj_slip_held(d))
+- mdj_slip_back(d);
+
+== A22_rollcue deck_check waits
+LOOP ROLL moves the CUE point, as his own loops do
+in act_loop_roll
+- d->cue=cue;
+
+== Y72_eachframe span_test -
+backwards the ring is looked up anew for every frame: REV's turn on its mark costs a fifth more
+in mdj_clock_render
+- if(c->rate_q32<0&&from>=0){
++ if(0){
+
+== Y73_overtheend span_test -
+... and so it is where the ring begins anew in what is read
+in mdj_clock_render
+- if(k&&k<w){
++ if(0){
+
+== P22_lead farjump_test -
+SLIP's way back: what lies before its place counts as enough to begin with, and with FLAC 24/96 the sound is out before the window has come
+in mdj_jump_fetch
+- return mdj_pcm_next(d->clk.win,d->jump.sound,d->jump.what==MDJ_JUMP_SLIP?mdj_slip_lead(d):0);
++ return mdj_pcm_next(d->clk.win,d->jump.sound,0);
+
+== Y75_noslip slipkeys_test late
+SLIP switched on in a loop that runs begins no slip: EXIT leaves the music in the loop's time
+in mdj_slip_set
+- if(mdj_deck_loops(d))
+- mdj_slip_begins(d);
+
+== Y74_turned slipkeys_test late
+... or one from where the clock is, that has turned round before the ear
+in mdj_slip_set
+- if(d->slipping)
+- d->slip_pos=mdj_deck_heard_fx(d)+mdj_stretch_held_lag(d);
+
+== Y76_untouched slipkeys_test push
+a nudge in a slip is not for the track behind it, without KEYLOCK: out of the loop the music is where it would have been without it
+in mdj_slip_rate
+- return mdj_clock_frames(&d->clk,(int64_t)d->clk.pitch_q16*(65536+mdj_clock_bend(d)));
++ return mdj_clock_frames(&d->clk,(int64_t)d->clk.pitch_q16*65536);
+
+== Y77_atempo slipkeys_test push
+... KEYLOCK: what the stretcher still holds of the track is counted without PITCH BEND: 4 ms beside as the deck comes back
+in mdj_deck_render_stretch
+- const int64_t went[MDJ_WAYS]={clock,d->slipping?mdj_slip_rate(d):clock,ramps&&!z?at_tempo:clock};
++ const int64_t went[MDJ_WAYS]={clock,d->slipping?at_tempo:clock,ramps&&!z?at_tempo:clock};
+
+== Y78_backwards slipkeys_test late
+KEYLOCK on, a slip that begins while REV plays: what the stretcher still holds goes backwards for the track, too, and that is late for good by 0.16 to 0.2 s
+in mdj_slip_begins
+- mdj_slip_forwards(d);
+
+== Y79_theline slipkeys_test end
+SLIP's track goes on behind its end: the lamp, the marks and the way back would go by a place that is not there
+in mdj_slip_line
+- return mdj_clock_within(&d->clk,d->slip_pos-mdj_stretch_held_lag(d));
++ return d->slip_pos-mdj_stretch_held_lag(d);
+
+== Y80_lamp slipkeys_test end
+SLIP's lamp blinks on though the track behind it has ended
+in mdj_slip_away
+- return d->slip&&d->slipping&&mdj_slip_line(d)<mdj_clock_end(&d->clk);
++ return d->slip&&d->slipping;
+
+== Y81_stops slipkeys_test end
+the clock stops where a jump has put it, behind the track's end: nothing on the screen there
+in mdj_clock_render
+- c->pos=mdj_clock_within(c,c->pos);
+
+== Y82_calledout slipkeys_test inside
+a cue point off the stick puts the deck behind the track's end
+in mdj_clock_seek
+- c->pos=mdj_clock_within(c,(int64_t)frame<<32);
++ c->pos=(int64_t)(frame<1?1:frame)<<32;
+
+== Y83_cueout slipkeys_test inside
+the CUE point itself stays behind the end after CALL, and the deck does not stand on it
+in mdj_mem_call
+- d->cue=d->call_cue=mdj_pos(d);
++ d->cue=d->call_cue=d->mem_in[k];
+
+== Y84_nextbeat slipkeys_test inside
+QUANTIZE puts a cue on a beat that lies behind the track's end
+in mdj_snap
+- int64_t r=prev>=0&&(frame-prev<=next-frame||next>end||past)?prev:next;
++ int64_t r=prev>=0&&(frame-prev<=next-frame||past)?prev:next;
+
+== Y85_nextpart slipkeys_test inside
+the same by parts of a beat
+in mdj_snap
+- if(prev+k*beat/n>end||(past&&k==n))
++ if(past&&k==n)
+
+== Y86_laststep slipkeys_test inside
+the last step of a fast deck goes past the end, and LOOP IN stays there
+in mdj_snap
+- if(frame>end)
+- frame=end;
+
+== Y87_landed slipkeys_test inside
+KEYLOCK: what the stretcher holds of a loop, gone round backwards, puts the paused deck behind the end
+in mdj_stretch_land
+- to=mdj_clock_within(&d->clk,to);
++ if(to<((int64_t)1<<32))
++ to=(int64_t)1<<32;
+
+== Y88_uncut slipkeys_test cut
+a loop longer than what is left keeps its length and never comes round: the music ends
+in mdj_loop_ends
+- const int64_t end=out<=last?out:first<=last?last:in;
++ const int64_t end=out;
+
+== Y88b_memory slipkeys_test cut
+MEMORY on a called loop that ends behind the track makes the stored one as short as the track has room for
+in mdj_mem_store
+- whole=out+d->loop_cut;
++ whole=out;
+
+== Y89_noroom slipkeys_test cut
+in the track's last milliseconds a loop of a few frames begins, which is a whistle
+in mdj_loop_ends
+- const int64_t end=out<=last?out:first<=last?last:in;
++ const int64_t end=out<=last?out:last;
+
+== Y90_calledloop slipkeys_test inside
+a memory loop behind the track keeps its beginning there
+in mdj_loop_ends
+- if(in>last)
+- in=last;
+
+== Y91_size slipkeys_test cut
+a loop that was cut forgets how long it was to be
+in mdj_loop_ends
+- d->loop_cut=out>end?(uint32_t)(out-end):0;
++ d->loop_cut=0;
+
+== Y92_halfcut slipkeys_test cut
+LOOP 1/2X halves what is left of a cut loop, and not its size
+in mdj_loop_halve
+- mdj_loop_resize(d,mdj_loop_size(d)/2);
++ mdj_loop_resize(d,(d->loop_out-d->loop_in)/2);
+
+== Y93_twicecut slipkeys_test cut
+LOOP 2X doubles what is left of a cut loop, and not its size
+in mdj_loop_double
+- mdj_loop_resize(d,2*mdj_loop_size(d));
++ mdj_loop_resize(d,2*((int64_t)d->loop_out-d->loop_in));
+
+== Y94_backcut slipkeys_test cut
+BEAT JUMP back leaves a loop that was cut where it is
+in mdj_beat_jump_go
+- if(in>=1&&(beats<0||out<=mdj_clock_end(&d->clk)>>32)){
++ if(in>=1&&out<=mdj_clock_end(&d->clk)>>32){
+
+== Y95_shorter slipkeys_test cut
+a track that turns out shorter than promised leaves its loop uncut, and the music ends
+in mdj_deck_shorter
+- if(d->loop_out!=MDJ_NOCUE)
+- mdj_loop_ends(d,d->loop_in,(int64_t)d->loop_out+d->loop_cut);
+
+== Y95b_earlyend rdmain_test -
+the decoder meets the track's end early, and the player does not tell the loop
+in app_track_ended
+- mdj_deck_shorter(a->dk.deck,a->dec.win.total);
++ a->dk.deck->clk.src_frames=a->dec.win.total;
+
+== Y96_lastframes slipkeys_test cut
+AUTO LOOP in the last frames of a loop that ends with the track: the CDJ's jump plays into the end, and the music stops
+in mdj_deck_render_raw
+- if(d->clk.ended&&!had_ended){
+- d->clk.ended=0;
+- d->clk.playing=1;
+- }
+
+== Y97_outatend slipkeys_test cut
+LOOP OUT once the track has ended makes a loop
+in mdj_loop_out
+- if((int64_t)d->loop_in-pos>bl||(!d->clk.playing&&d->clk.pos>=mdj_clock_end(&d->clk)))
++ if((int64_t)d->loop_in-pos>bl)
+
+== Y98_words deck_check track_end
+the screen gives a cut loop the length that is left of it
+in mdj_ui_loop_text
+- const int64_t size=mdj_loop_size(d);
++ const int64_t size=(int64_t)d->loop_out-d->loop_in;
+
+== Y99_light deck_check track_end
+SLIP's light on the unit blinks on though the track behind it has ended
+in app_led_state
+- mdj_led(o,LED_SLIP,d->slip?(mdj_slip_away(d)?blink:1):0);
++ mdj_led(o,LED_SLIP,d->slip?(d->slipping?blink:1):0);
+
+== Y100_red deck_check track_end
+the word SLIP stays red though the track behind it has ended
+in mdj_ui_words
+- mdj_fb_print(f,&MDJ_F_SMALL,400,206,"SLIP",mdj_slip_away(d)?mdj_rgb565(255,80,80):mdj_rgb565(255,180,0),0);
++ mdj_fb_print(f,&MDJ_F_SMALL,400,206,"SLIP",d->slipping?mdj_rgb565(255,80,80):mdj_rgb565(255,180,0),0);
+
+== Y101_nowhite deck_check track_end
+no mark in the small waveform for the track behind a slip
+in mdj_wave_draw_slip
+- if(line!=pos)
+- mdj_wave_draw_place(f,x0,y0,wd,ht,line,total_frames,mdj_rgb565(255,255,255));
+
+== Y102_edge deck_check track_end
+at the track's end half of that mark lies beyond the screen's edge
+in mdj_wave_draw_place
+- if(x>wd-MDJ_OV_PLACE)
+- x=wd-MDJ_OV_PLACE;
+
+== Y103_played deck_check track_end
+in a slip the small waveform is dark up to the music alone
+in mdj_ui_overview
+- mdj_wave_draw_overview(f,w,0,160,480,40,line>pos?line:pos,total,d->cue,d->loop_active?d->loop_in:MDJ_NOCUE,d->loop_active?d->loop_out:MDJ_NOCUE);
++ mdj_wave_draw_overview(f,w,0,160,480,40,pos,total,d->cue,d->loop_active?d->loop_in:MDJ_NOCUE,d->loop_active?d->loop_out:MDJ_NOCUE);
+
+== Y104_halfon slipkeys_test size
+LOOP 1/2X with QUANTIZE off, pressed before the new end: the music plays on to that, where a CDJ goes back to the loop's start
+in mdj_loop_halve
+- mdj_loop_resize(d,mdj_loop_size(d)/2);
++ mdj_loop_set(d,d->loop_in,d->loop_in+mdj_loop_size(d)/2);
+
+== Y105_twiceon slipkeys_test size
+LOOP 2X with QUANTIZE off: the music plays on
+in mdj_loop_double
+- mdj_loop_resize(d,2*mdj_loop_size(d));
++ mdj_loop_set(d,d->loop_in,d->loop_in+2*mdj_loop_size(d));
+
+== Y106_turndue slipkeys_test size
+a loop halved at the very frame at which its pass ends: the music is out of it
+in mdj_dip_shrunk
+- if(d->clk.pos<=mdj_loop_turns_near(d)||past>=(int64_t)MDJ_SEAM<<32)
++ if(d->clk.pos<=mdj_loop_turns_near(d)||past>=0)
+
+== Y107_onlyon slipkeys_test ended
+the clock stops a deck at the track's end also when it is to go back from there: SEARCH back and the platter are dead
+in mdj_clock_render
+- if(c->rate_q32<=0){
+- out[done*2]=out[done*2+1]=0;
+- c->pos+=c->rate_q32;
+- continue;
+- }
+
+== Y108_cuelost slipkeys_test ended
+CUE at the track's end sets a new CUE point there, and the DJ's is lost
+in mdj_deck_goes
+- return d->clk.playing||mdj_deck_waits(d)||mdj_deck_at_end(d);
++ return d->clk.playing||mdj_deck_waits(d);
+
+== Y109_searchstays slipkeys_test ended
+SEARCH back from the track's end leaves the deck paused
+in mdj_search
+- if(mdj_deck_at_end(d)){
+- if(d->reverse?dir<0:dir>0)
+- return;
+- d->clk.playing=1;
+- }
+
+== Y110_searchon slipkeys_test ended
+SEARCH forward at the track's end ends the track anew: with CONTINUE the player looks for the next one with each press
+in mdj_search
+- if(d->reverse?dir<0:dir>0)
+- return;
+
+== Y111_handstays slipkeys_test ended
+the platter turned back at the track's end: the deck stays paused as the hand goes
+in mdj_jog
+- if((d->reverse?delta>0:delta<0)&&mdj_deck_at_end(d))
+- d->clk.playing=d->from_end=1;
+
+== Y112_handslips slipkeys_test ended
+... in SLIP it is back at the end as the hand goes
+in mdj_jog
+- d->clk.playing=d->from_end=1;
++ d->clk.playing=1;
+
+== Y113_forgets slipkeys_test ended
+... and no hand slips any more after that
+in mdj_plat_quit
+- d->from_end=0;
+
+== Y114_endsagain slipkeys_test ended
+a hand that lies on the platter at the track's end ends the track again with each block
+in mdj_deck_render_raw
+- if(d->clk.ended&&!had_ended&&at_end)
+- d->clk.ended=0;
+- else if(d->clk.ended&&!had_ended)
++ if(d->clk.ended&&!had_ended)
+
+== Y115_paused slipkeys_test ended
+CUE held until the preview has come to the track's end counts as a track played through
+in mdj_deck_at_end
+- return!d->clk.playing&&!d->end_stopped&&!d->stut&&!d->stut_cue&&d->clk.pos>=mdj_clock_end(&d->clk);
++ return!d->clk.playing&&!d->stut&&!d->stut_cue&&d->clk.pos>=mdj_clock_end(&d->clk);
+
+== Y116_pausedthere slipkeys_test ended
+... and one that he has paused right at the end
+in mdj_deck_at_end
+- return!d->clk.playing&&!d->end_stopped&&!d->stut&&!d->stut_cue&&d->clk.pos>=mdj_clock_end(&d->clk);
++ return!d->clk.playing&&!d->end_stopped&&!d->stut_cue&&d->clk.pos>=mdj_clock_end(&d->clk);
+
+== Y117_oncue slipkeys_test inside
+... and one that CALL has stood there
+in mdj_deck_at_end
+- return!d->clk.playing&&!d->end_stopped&&!d->stut&&!d->stut_cue&&d->clk.pos>=mdj_clock_end(&d->clk);
++ return!d->clk.playing&&!d->end_stopped&&!d->stut&&d->clk.pos>=mdj_clock_end(&d->clk);
+
+== Y118_noend deck_check at_its_end
+the screen says PAUSE at the track's end, and PLAY seems to be dead
+in mdj_ui_words
+- if(mdj_deck_at_end(d))
++ if(0)
+
+== Y119_steady deck_check at_its_end
+END does not blink
+in mdj_ui_words
+- mdj_fb_print(f,&MDJ_F_SMALL,250,206,"END",((t_ms/250)&1)?mdj_rgb565(90,45,30):mdj_rgb565(255,120,80),0);
++ mdj_fb_print(f,&MDJ_F_SMALL,250,206,"END",mdj_rgb565(255,120,80),0);
+
+== Y120_blinks deck_check at_its_end
+the lights of PLAY and CUE blink at the track's end as in a pause
+in app_led_state
+- const int plays=mdj_deck_goes(d);
++ const int plays=d->clk.playing||mdj_deck_waits(d);
+
+== Y121_status syncdeck_test hand
+other players are told that a deck at its track's end is paused
+in app_pl_status_fill
+- st->play_state=!ht?0:d->clk.ended||mdj_deck_at_end(d)?0x11:moving?(d->cue_held?7:d->scan?MDJ_PL_SEARCHING:mdj_loop_runs(d)?MDJ_PL_LOOPING:MDJ_PL_PLAYING):(mdj_pos(d)==d->cue?6:5);
++ st->play_state=!ht?0:d->clk.ended?0x11:moving?(d->cue_held?7:d->scan?MDJ_PL_SEARCHING:mdj_loop_runs(d)?MDJ_PL_LOOPING:MDJ_PL_PLAYING):(mdj_pos(d)==d->cue?6:5);
+
+== Y122_thoughton slipkeys_test inside
+QUANTIZE thinks beats on behind the grid's last one, and puts a cue on them
+in mdj_snap
+- if(past&&past>=mdj_grid_beatlen(last,d->rate))
+- return frame;
+
+== Y123_beatafter slipkeys_test inside
+... on the first of them
+in mdj_snap
+- int64_t r=prev>=0&&(frame-prev<=next-frame||next>end||past)?prev:next;
++ int64_t r=prev>=0&&(frame-prev<=next-frame||next>end)?prev:next;
+
+== Y124_partafter slipkeys_test inside
+... by parts of a beat
+in mdj_snap
+- if(prev+k*beat/n>end||(past&&k==n))
++ if(prev+k*beat/n>end)
+
+== Y125_onecount slipkeys_test ended
+one count of the platter at the track's end, by its rim or in CDJ mode, takes the deck a frame back: it says PAUSE, and CUE sets a new CUE point there
+in mdj_jog
+- if(delta&&!mdj_deck_at_end(d)){
++ if(delta){
+
+== Y126_lastloop slipkeys_test ended
+KEYLOCK: AUTO LOOP in the last tenth of a second that is heard of a track: the clock is at the end already, and the deck stands silent
+in mdj_auto_loop
+- mdj_deck_still_heard(d,mdj_loop_shortest(d));
+
+== Y127_lastout slipkeys_test ended
+... LOOP OUT
+in mdj_loop_out
+- mdj_deck_still_heard(d,0);
+
+== Y128_lastreloop slipkeys_test ended
+... RELOOP
+in mdj_reloop
+- mdj_deck_still_heard(d,0);
+
+== Y129_lastrev slipkeys_test ended
+... REV
+in mdj_reverse
+- mdj_deck_still_heard(d,0);
+
+== Y130_noroomthere slipkeys_test ended
+... AUTO LOOP with the clock not at the end yet, but nearer to it than the shortest loop is long
+in mdj_auto_loop
+- mdj_deck_still_heard(d,mdj_loop_shortest(d));
++ mdj_deck_still_heard(d,0);
+
+== Y131_longover slipkeys_test ended
+KEYLOCK: AUTO LOOP on a deck that has long stood at its track's end sets it going
+in mdj_deck_still_heard
+- const int over=mdj_deck_at_end(d)&&mdj_kl_heard(&d->kl)<d->kl_real_end;
++ const int over=mdj_deck_at_end(d);

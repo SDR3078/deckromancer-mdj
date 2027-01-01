@@ -1,5 +1,5 @@
 # a far hot cue, then a big backspin 1, 2 and 3 s after it; then reverse play from a full window (test player 6d; the main tree's DECISIONS
-# Q183, Q185; FINDINGS Addendum 81 §1-§2; src/mdj_pcm.h's fill order after a jump, Gemini's way, and behind first while going backwards):
+# Q183, Q185; FINDINGS Addendum 81 §1-§2; src/dj/mdj_pcm.h's fill order after a jump, Gemini's way, and behind first while going backwards):
 # verify.sh runs it with MDJ_SIM_TRACE=1, MDJ_SIM_PERIOD=512 and --unit 0x0d (the MDJ-900's jog) on tests/fillorder_check.py --make's 100 s
 # synthetic WAV and its bigspin.csv (beside the shots), with the synthetic analysis; tests/fillorder_check.py LOG SCRIPT reads the log. Each
 # backspin: a far jump back to 5 s, the window round it (it holds 0-48 s), then hot cue A, about 60.1 s, outside the window, and the backspin,

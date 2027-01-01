@@ -1,0 +1,7 @@
+# a track into which a CDJ has saved, over the list that this player wrote without links up to release A64 (FINDINGS Addendum 109;
+# cues_test --cdj makes its files): a memory cue stored on the deck, and one write
+200   SEEK  3000
+300   CUE_DOWN
+400   CUE_UP
+500   MEM
+3000  END

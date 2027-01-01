@@ -20,8 +20,8 @@ Exit 0 and a last line "SHELL PARSE PASSED: N scripts (B under bash -n, D under 
 "SHELL PARSE FAILED: ..." otherwise; 2: usage. verify.sh pins that whole line, so its counts too (35 scripts, 24 under bash -n and
 11 under dash -n, at release A59; Fable's second opinion on A59, its F4): a walk that stopped finding scripts fails, and a
 script added or taken away moves the pin with it. Since release A60 (FINDINGS Addendum 87 §8) the public copy, told by
-release/check_pins.py's marks (no HANDOVER.md, docs/DECISIONS.md or maint/; a docs/DEVELOPING.md), is held to its own count,
-31 (20 and 11): it leaves out maint/'s four bash scripts; every other tree to 35. This script itself is unchanged by that.
+release/check_pins.py's marks (verify.sh's public_copy()), is held to its own count: it leaves out maint/'s scripts, four
+for bash and one for dash at release A65 (36 beside 41). This script itself is unchanged by that.
 Not seen (F4): a file not named *.sh whose first line names its shell another way (`#!/usr/bin/env -S bash -e`: env's first
 word is an option; `#!/bin/busybox sh`: the program is busybox), or a shell this list leaves out (ksh, zsh, mksh); a link (it
 is skipped); a here-document left open (`bash -n` warns and `dash -n` says nothing: both exit 0) — none of these is in the tree

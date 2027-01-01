@@ -15,7 +15,7 @@
 # killall and /proc walk see only this run's processes, so the add-on takeover's `killall -9 cdmp_next` and `pidof
 # kobs-ng` never reach, or stop because of, anything else on the machine (review of Addendum 58). [31]'s wrapper runs
 # nest one more each.
-# Exit code = number of failures. 97 checks in each shell (legs 200 and 202 of verify.sh pin the count).
+# Exit code = number of failures. 97 checks in each shell (verify.sh's checker.box and checker.dash pin the count).
 set -u
 if [ -z "${CK_IN_NS:-}" ] && unshare -p -f --mount-proc true 2>/dev/null; then
   CK_IN_NS=1 exec unshare -p -f --mount-proc bash "$0" "$@"
@@ -672,4 +672,5 @@ done
 if cat "$T"/*/err 2>/dev/null | grep -v "broken.sh" | grep -qiE "not found|syntax error|Illegal|bad number|unexpected|closing paren"; then fail "a shell error in some scenario:"; cat "$T"/*/err | grep -v "broken.sh" | grep -iE "not found|syntax error|Illegal|bad number|unexpected|closing paren" | sort | uniq -c | head
 else pass "no shell errors in any scenario's stderr"; fi
 
-rm -rf "$T"; echo "$([ $fails = 0 ] && echo PASSED || echo FAILED): $npass ok, $fails failure(s)"; exit $fails
+if [ $fails = 0 ]; then rm -rf "$T"; else echo "  its files stay in $T"; fi
+echo "$([ $fails = 0 ] && echo PASSED || echo FAILED): $npass ok, $fails failure(s)"; exit $fails

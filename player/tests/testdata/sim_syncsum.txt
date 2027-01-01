@@ -1,0 +1,14 @@
+# test player 6k (FINDINGS Addendum 98 §5; DECISIONS Q282: "a short logging-only build that measures the real jitter and moves between your two
+# units (A62's sync unchanged)"): BEAT SYNC to the sim's player 2 (130.00 BPM, master) whose beat packets arrive late by up to 6 ms, a different
+# amount at each beat (PEERJITTER: uniform 0..6000 us from a fixed hash, each stamped with its arrival as a kernel stamp is), then on time from
+# 19 s; our track 128.00 BPM on a synthetic stick (tests/synth_stick.py --tracks 9 --long 40: track 9, 40 s and more). The sync's measurement
+# line every 10 s while we follow: the phase error at each of the master's packets, their arrival off the beat (since release A63's first step each
+# packet's own lateness; the sim says each beat it sends and how late), the correction A62's controller applied and the pitch.
+# tests/syncsum_check.py reads the log.
+0     LOAD  9
+100   PEER  13000 150 1 1
+120   PEERJITTER 6000 77
+300   PLAY
+1000  SYNC
+19000 PEERJITTER 0 0
+33000 END

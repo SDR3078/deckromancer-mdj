@@ -22,10 +22,10 @@ it, each with its own message, before any session is traced (Addendum 58 seventh
 one failed with a traceback). --selftest (no qemu, no binary) checks the parser's plants, runs the audit itself on planted --extra traces,
 gives it four malformed command lines (the exit 2 above), and holds the table to the stock kernel's empty slots, the list pinned whole
 since Addendum 75 §17, with planted lists it must refuse. What its summary line pins, and what it does not, is in selftest()'s
-docstring; the gate leg's text and player/README.md's row say the same, and no more than its fix round and fix-up round measured.
+docstring; the check's text in docs/gate-checks.md says the same, and no more than its fix round and fix-up round measured.
 usage: syscall_audit.py PLAYER.armv5 PROBE.armv5 NETD.armv5 REAL_DIR [LINK_TEST.armv5 [PLNET_TEST.armv5]] [--extra NAME=STRACE_FILE ...] [--pdb EXPORT.pdb]
        syscall_audit.py --selftest"""
-import os, re, subprocess, sys, tempfile, time, signal
+import os, re, shutil, subprocess, sys, tempfile, time, signal
 
 # 2.6.31 ARM EABI syscall names (through perf_event_open, the last added in 2.6.31):
 P = set("""restart_syscall exit fork read write open close creat link unlink execve chdir mknod chmod lchown lseek
@@ -324,7 +324,7 @@ for name, f in extra:
 if refused:
     for why in refused: print("  --extra " + why)
     print("SYSCALL AUDIT FAILED"); sys.exit(len(refused))
-T = tempfile.mkdtemp(prefix="scaudit.")
+T = tempfile.mkdtemp(prefix="scaudit.")                                   # about 84 MB: deleted at a pass, left for a look at a failure
 LINES = []
 
 def trace(name, cmd, kill_after=None):
@@ -379,6 +379,8 @@ if unexpected:
     print("  NOT in Linux 2.6.31 and not a known musl fallback:")
     for s in unexpected: print(f"    {s}")
 if unexpected or bad:
+    print(f"  the traces stay in {T}")
     print("SYSCALL AUDIT FAILED"); sys.exit(len(unexpected) + len(bad))
+shutil.rmtree(T, ignore_errors=True)
 print(f"  all {len(used)} are in 2.6.31 (or a musl time64 call with a legacy fallback)")
 print("SYSCALL AUDIT PASSED"); sys.exit(0)

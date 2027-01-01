@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# finish_release.sh — after a release run that passed: checks the run's output (exit 0, no FAIL and no skip line, both
+# finish_release.sh — after a release run that passed: checks the run's output (exit 0, no FAIL and no skip line, a PASS
+# line for every check of this tree's verify.sh by its name, so that none was cut out; both
 # images byte-identical to their pins), checks the images in BUILD_DIR hash to those pins, checks the tree is still exactly
 # what the run saw (release/manifest.sh), then writes the run's output into logs/ under a header naming its inputs and the
 # run's own date (from WORK_DIR/time_run<N>.txt, which release_run.sh writes: the day it started, and the day it ended if
@@ -35,6 +36,7 @@ RDATE="$RSTART"; [ "$REND" = "$RSTART" ] || RDATE="$RSTART to $REND"
 ! grep -q '^  FAIL' "$RUN" || bad "the run has FAIL lines"
 ! grep -q '^  skip' "$RUN" || bad "the run skipped a leg (a release run of an image with the player may skip none)"
 grep -q '^== done: 0 failure(s), 0 skip(s)' "$RUN" || bad "the run's last line is not 0 failures, 0 skips"
+python3 -I -B "$ROOT/tools/gate_checks.py" --log "$RUN" || bad "the run's output does not hold the PASS line of every check (above)"
 grep -q "^  PASS  .*BYTE-IDENTICAL to the released mdj_instrument_v2.gci (sha256 ${V2:0:8}" "$RUN" || bad "v2 not byte-identical to V2_SHA"
 grep -q "^  PASS  .*BYTE-IDENTICAL to the recorded mdj_addon.gci (sha256 ${V3:0:8}" "$RUN" || bad "add-on not byte-identical to V3_SHA"
 [ "$(sha256sum "$B/mdj_instrument_v2.gci" | cut -c1-64)" = "$V2" ] || bad "$B/mdj_instrument_v2.gci is not the pinned v2"

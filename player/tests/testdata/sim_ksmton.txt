@@ -2,7 +2,7 @@
 #                  S2's session (the reviewer's), tests/testdata/sim_kssteps.txt until test player 5, whose Build A2 gave that name to the
 #                  scenarios aimed at the S2 and rest-2 rules (DECISIONS Q133, FINDINGS Addendum 76 §11); kept here, its events unchanged
 #                  (Addendum 76 §19), for what it still reaches: each step leaves up to ~95 ms of the stretcher's look-ahead rendered at
-#                  the pitch before it, which the deck takes at that pitch (mdj_kl_src_q16's runs, Addendum 76 §1); taken at the new
+#                  the pitch before it, which the deck takes at that pitch (mdj_kl_ahead's runs, Addendum 76 §1); taken at the new
 #                  pitch, the heard position jumped by the look-ahead times the step and beat 47 went out 4.56 ms late. Run with
 #                  sync_trim_us=3000 and 20000 at the device's pass rate (MDJ_SIM_PERIOD=96) and at 20000 at the gate's (verify.sh):
 #                  tests/stall_check.py --trim --seams 0 requires every beat at its trimmed heard time, none superseded, none lost.

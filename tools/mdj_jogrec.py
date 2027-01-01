@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mdj_jogrec.py — read the jog recorder's file (test player 6a; player/src/mdj_jogrec.h; FINDINGS Addendum 78 §2).
+"""mdj_jogrec.py — read the jog recorder's file (test player 6a; player/src/dj/mdj_jogrec.h; FINDINGS Addendum 78 §2).
 
 On the unit, `: > /tmp/mdj_jogrec` starts a recording and removing the file stops it; the player then writes /tmp/mdj_jogrec.bin
 (RAM), which `tools/mdj_net.py get /tmp/mdj_jogrec.bin` fetches. This prints its header and a summary: how long it ran, its reads, how

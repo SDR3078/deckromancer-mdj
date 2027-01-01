@@ -8,9 +8,9 @@ it from the in-point on"), and the walk that places our beat packets (app_pl_nex
 Addendum 55's second review found the device recording the period from where the playhead had been: the in-point's beat never went out.
 The loop-beat session (sim_loopbeats.txt, its 1-beat loop pressed before its beat and pulled onto it) was that fix's regression test; since
 test player 4 AUTO LOOP waits for the playhead instead (Addendum 75 §12) and that session pulls no more, so this one reaches the pull
-another way: BEAT JUMP -1 from inside a loop on track A's first beat (0.43 beat into the track) leaves the playhead at frame 1, the loop
-cannot follow (its in-point would fall before the track's start), and the next render pulls the playhead 9260 frames onto the in-point;
-in a 4-beat loop, then in a 1-beat loop.
+another way: BEAT JUMP -1, QUANTIZE off, from inside a loop on track A's first beat (0.43 beat into the track) puts the playhead before
+the loop, which cannot follow (its in-point would fall before the track's start), and the next render pulls the playhead onto the
+in-point; in a 4-beat loop, then in a 1-beat loop.
 Checks, for each of the session's two BEAT JUMPs:
   * the session reaches the pull: the jump leaves the deck playing, its loop active and the playhead before the in-point by less than the
     loop's length (further away, the render would leave the loop), and at the TRACE after it the playhead stands exactly as many frames

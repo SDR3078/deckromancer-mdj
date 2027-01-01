@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """pause_check.py --make DIR | LOG RAW SCRIPT [--48 | --load on|off] — the CDJ's audible pause through the player (test player 6g; DECISIONS Q226, Q241,
-Q243-Q245, W59; FINDINGS Addendum 90 §1; src/mdj_deck.h's mdj_stut_*), against the CDJ-2000NXS2's own rule as measured in its emulator and
+Q243-Q245, W59; FINDINGS Addendum 90 §1; src/dj/mdj_deck.h's mdj_stut_*), against the CDJ-2000NXS2's own rule as measured in its emulator and
 read in its code (work/cdj_pause/REPORT.md's table, CODE_CHECK.md: outside the tree; their numbers only here).
 
 --make DIR  writes DIR/p44.wav and DIR/p48.wav: 30 s of 16-bit stereo at 44.1 and 48 kHz, a ramp that names its frames (left

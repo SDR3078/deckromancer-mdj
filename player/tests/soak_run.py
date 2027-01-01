@@ -47,7 +47,7 @@ print(f"== soak: {a.minutes:g} min sessions, output in {OUT}")
 rc, log, _, _ = sh(f"gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -I../src/mp3 -o {OUT}/mdj_player ../src/mdj_player.c {' '.join(MAD)} ../src/atomics.c -lpthread -lm")
 ok(rc == 0, "host player builds")
 dump = f"{OUT}/mp3dump.c"
-open(dump, "w").write('#include "mdj_mp3.h"\nint main(int c,char**v){(void)c; mdj_mp3_t m; if(mdj_mp3_open(&m,v[1],0))return 1; FILE*o=fopen(v[2],"wb"); int16_t b[4096*2]; for(;;){uint32_t n=mdj_mp3_decode(&m,b,4096); if(!n)break; fwrite(b,4,n,o);} fclose(o); return 0;}\n')
+open(dump, "w").write('#include "dj/mdj_mp3.h"\nint main(int c,char**v){(void)c; mdj_mp3_t m; if(mdj_mp3_open(&m,v[1],0))return 1; FILE*o=fopen(v[2],"wb"); int16_t b[4096*2]; for(;;){uint32_t n=mdj_mp3_decode(&m,b,4096); if(!n)break; fwrite(b,4,n,o);} fclose(o); return 0;}\n')
 rc, log, _, _ = sh(f"gcc -O2 -std=gnu11 -fwrapv -DHAVE_CONFIG_H -I../src -I../src/mp3 -o {OUT}/mp3dump {dump} {' '.join(MAD)}"); ok(rc == 0, "mp3dump builds")
 rc, log, _, _ = sh(f"gcc -O2 -std=gnu11 -o {OUT}/anlz_read anlz_read.c"); ok(rc == 0, "anlz_read builds")
 R = os.path.abspath(a.real); PDB = a.pdb or f"{R}/stick/PIONEER/rekordbox/export.pdb"
